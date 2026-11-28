@@ -22,7 +22,7 @@ import {
   normalizeUuid,
   type GuestTripStatus,
 } from "../contracts/index.ts";
-import { verifyAttachment } from "../locations/selection-service.ts";
+import { verifyPlace } from "../locations/saved-places.ts";
 import { parseStoredSnapshot, type LocationSnapshot } from "../locations/snapshot.ts";
 import { parseSummary, type EstimateSummary } from "./address-evidence.ts";
 import { tripProvider } from "./address-roster.ts";
@@ -270,11 +270,21 @@ export function createTrip(
       if (expectedWorkspaceId !== undefined && expectedWorkspaceId !== workspaceId) {
         throw new TransientFailure("WORKSPACE_CHANGED", "The workspace changed. Confirm where to create this trip.");
       }
-      const trip = isAddressCreateTrip(body)
-        ? await createAddressTrip(client, body, workspaceId)
-        : await repo.insertTrip(client, { ...body, workspaceId });
+      let trip: repo.TripRow;
+      let savedPlace: AppliedResult["savedPlace"];
+      if (isAddressCreateTrip(body)) {
+        const venue = await verifyPlace(client, body.venueSelectionToken, { purpose: "venue", tripId: null });
+        trip = await repo.insertTrip(client, {
+          name: body.name, departAt: body.departAt, destinationLabel: venue.location.label,
+          venueLocation: venue.location, workspaceId,
+        });
+        savedPlace = { ...venue, tripId: trip.id, workspaceId };
+      } else {
+        trip = await repo.insertTrip(client, { ...body, workspaceId });
+      }
       return {
         httpStatus: 201,
+        savedPlace,
         body: {
           id: trip.id,
           mutationVersion: trip.version,
@@ -309,7 +319,7 @@ export async function addDriver(
       const tripId = locked.id;
       requireTripMode(locked, isAddressAddDriver(body) ? "address" : "zone");
       const start = isAddressAddDriver(body)
-        ? await verifyAttachment(client, body.startSelectionToken, {
+        ? await verifyPlace(client, body.startSelectionToken, {
             purpose: "driver_start",
             tripId: scopeId,
             provider: tripProvider(locked),
@@ -326,7 +336,7 @@ export async function addDriver(
           ? {
               tripId,
               guestLeaveHash,
-              location: start,
+              location: start?.location,
               version: locked.version + 1,
               maxDetourMinutes: body.maxDetourMinutes,
               name: body.name,
@@ -335,7 +345,8 @@ export async function addDriver(
           : { tripId, guestLeaveHash, zoneId: body.zoneId, name: body.name, seatCapacity: body.seatCapacity },
       );
       const version = await applyRosterChange(client, locked);
-      return appliedRoster(key, 201, { id: driver.id, mutationVersion: version, ...(leaveToken ? { leaveToken } : {}) });
+      return { ...appliedRoster(key, 201, { id: driver.id, mutationVersion: version, ...(leaveToken ? { leaveToken } : {}) }),
+        savedPlace: !byInvite && start && locked.workspace_id ? { ...start, tripId, workspaceId: locked.workspace_id } : undefined };
     },
     makeRequestId: requestId,
   });
@@ -364,7 +375,7 @@ export async function addRequest(
       const tripId = locked.id;
       requireTripMode(locked, isAddressAddRequest(body) ? "address" : "zone");
       const pickup = isAddressAddRequest(body)
-        ? await verifyAttachment(client, body.pickupSelectionToken, {
+        ? await verifyPlace(client, body.pickupSelectionToken, {
             purpose: "pickup",
             tripId: scopeId,
             provider: tripProvider(locked),
@@ -378,11 +389,12 @@ export async function addRequest(
       const request = await repo.insertRequest(
         client,
         isAddressAddRequest(body)
-          ? { tripId, guestLeaveHash, location: pickup, name: body.name, version: locked.version + 1 }
+          ? { tripId, guestLeaveHash, location: pickup?.location, name: body.name, version: locked.version + 1 }
           : { tripId, guestLeaveHash, zoneId: body.zoneId, name: body.name },
       );
       const version = await applyRosterChange(client, locked);
-      return appliedRoster(key, 201, { id: request.id, mutationVersion: version, ...(leaveToken ? { leaveToken } : {}) });
+      return { ...appliedRoster(key, 201, { id: request.id, mutationVersion: version, ...(leaveToken ? { leaveToken } : {}) }),
+        savedPlace: !byInvite && pickup && locked.workspace_id ? { ...pickup, tripId, workspaceId: locked.workspace_id } : undefined };
     },
     makeRequestId: requestId,
   });
@@ -483,11 +495,12 @@ export async function editDriver(
         const details = body.details;
         const zone = "zoneId" in details;
         requireTripMode(trip, zone ? "zone" : "address");
-        const location = !zone && details.startSelectionToken !== undefined
-          ? await verifyAttachment(client, details.startSelectionToken, {
+        const place = !zone && details.startSelectionToken !== undefined
+          ? await verifyPlace(client, details.startSelectionToken, {
               purpose: "driver_start", tripId, provider: tripProvider(trip),
             })
           : undefined;
+        const location = place?.location;
         const changed = await repo.updateDriverDetails(client, tripId, driverId, { ...details, location });
         const version = changed ? await applyRosterChange(client, trip) : trip.version;
         if (changed && location) {
@@ -496,7 +509,7 @@ export async function editDriver(
             await repo.rememberReplacedLocation(client, tripId, "driver", driverId, previous, version);
           }
         }
-        return appliedRoster(key, 200, { mutationVersion: version });
+        return { ...appliedRoster(key, 200, { mutationVersion: version }), savedPlace: changed && place && trip.workspace_id ? { ...place, tripId, workspaceId: trip.workspace_id } : undefined };
       }
       if (driver.seat_capacity === body.seatCapacity) {
         // Successful no-op: no version bump, no invalidation.
@@ -543,11 +556,12 @@ export async function editRequest(
         const details = body.details;
         const zone = "zoneId" in details;
         requireTripMode(trip, zone ? "zone" : "address");
-        const location = !zone && details.pickupSelectionToken !== undefined
-          ? await verifyAttachment(client, details.pickupSelectionToken, {
+        const place = !zone && details.pickupSelectionToken !== undefined
+          ? await verifyPlace(client, details.pickupSelectionToken, {
               purpose: "pickup", tripId, provider: tripProvider(trip),
             })
           : undefined;
+        const location = place?.location;
         const changed = await repo.updateRequestDetails(client, tripId, rideRequestId, { ...details, location });
         const version = changed ? await applyRosterChange(client, trip) : trip.version;
         if (changed && location) {
@@ -556,7 +570,7 @@ export async function editRequest(
             await repo.rememberReplacedLocation(client, tripId, "passenger", rideRequestId, previous, version);
           }
         }
-        return appliedRoster(key, 200, { mutationVersion: version });
+        return { ...appliedRoster(key, 200, { mutationVersion: version }), savedPlace: changed && place && trip.workspace_id ? { ...place, tripId, workspaceId: trip.workspace_id } : undefined };
       }
       if (!request.active) {
         // Repeat withdrawal is a no-op.
@@ -597,22 +611,6 @@ export function clearPlan(pool: Pool, tripIdRaw: string, requestKey: string, raw
 }
 
 // ---- helpers ----
-
-async function createAddressTrip(
-  client: PoolClient,
-  body: { name: string; departAt: string; venueSelectionToken: string },
-  workspaceId: string,
-): Promise<repo.TripRow> {
-  const venue = await verifyAttachment(client, body.venueSelectionToken, { purpose: "venue", tripId: null });
-  return repo.insertTrip(client, {
-    name: body.name,
-    // The label is bounded to the destination column's limit by the snapshot schema.
-    destinationLabel: venue.label,
-    departAt: body.departAt,
-    venueLocation: venue,
-    workspaceId,
-  });
-}
 
 /** A form for the other mode is a terminal, receipted rejection under the trip lock. */
 function requireTripMode(trip: repo.TripRow, mode: "zone" | "address"): void {

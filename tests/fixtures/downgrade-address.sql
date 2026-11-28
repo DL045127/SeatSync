@@ -35,7 +35,7 @@ ALTER TABLE trips
   DROP COLUMN invite_id,
   DROP COLUMN workspace_id;
 
-DROP TABLE participant_location_history, travel_times, saved_places, place_passes, workspace_sessions, workspaces;
+DROP TABLE participant_location_history, travel_times, saved_places, saved_place_deletions, place_passes, workspace_sessions, workspaces;
 
 DROP TABLE dataset_generation;
-DELETE FROM schema_migrations WHERE name IN ('002_address_trips.sql', '003_address_driver_limit.sql', '004_trip_invites.sql', '005_guest_leave.sql', '006_reuse.sql', '007_workspace_recovery_version.sql', '008_participant_location_history.sql', '009_versioned_location_history.sql');
+DELETE FROM schema_migrations WHERE name IN ('002_address_trips.sql', '003_address_driver_limit.sql', '004_trip_invites.sql', '005_guest_leave.sql', '006_reuse.sql', '007_workspace_recovery_version.sql', '008_participant_location_history.sql', '009_versioned_location_history.sql', '010_saved_place_deletions.sql');

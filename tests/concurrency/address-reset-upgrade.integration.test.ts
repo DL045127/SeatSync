@@ -307,16 +307,16 @@ describe("L-02 upgrade of a W6 database", () => {
     expect((staleCommit.body as { error: { code: string } }).error.code).toBe("STALE_VERSION");
   });
 
-  test("a fresh install on an EMPTY database applies migrations 001 through 009, seeds the zones and creates one generation", async () => {
+  test("a fresh install on an EMPTY database applies migrations 001 through 010, seeds the zones and creates one generation", async () => {
     const empty = await quiesce();
     // Return the disposable test database to its pre-migration, empty state.
     await empty.query(`DROP TABLE assignments, match_previews, drivers, ride_requests, trips, mutation_receipts,
       zone_costs, zones, dataset_generation, schema_migrations,
-      workspaces, workspace_sessions, travel_times, saved_places, place_passes, participant_location_history CASCADE`);
+      workspaces, workspace_sessions, travel_times, saved_places, saved_place_deletions, place_passes, participant_location_history CASCADE`);
     expect((await empty.query("SELECT 1 FROM information_schema.tables WHERE table_schema = 'public'")).rowCount).toBe(0);
     await runSetup(SETUP, testDatabase, "migrate"); // the same command the README tells a new installer to run
     const applied = (await empty.query<{ name: string }>("SELECT name FROM schema_migrations ORDER BY name")).rows.map((r) => r.name);
-    expect(applied).toEqual(["001_foundation.sql", "002_address_trips.sql", "003_address_driver_limit.sql", "004_trip_invites.sql", "005_guest_leave.sql", "006_reuse.sql", "007_workspace_recovery_version.sql", "008_participant_location_history.sql", "009_versioned_location_history.sql"]);
+    expect(applied).toEqual(["001_foundation.sql", "002_address_trips.sql", "003_address_driver_limit.sql", "004_trip_invites.sql", "005_guest_leave.sql", "006_reuse.sql", "007_workspace_recovery_version.sql", "008_participant_location_history.sql", "009_versioned_location_history.sql", "010_saved_place_deletions.sql"]);
     expect((await empty.query("SELECT count(*)::int AS n FROM zones")).rows[0].n).toBe(4);
     expect((await empty.query("SELECT count(*)::int AS n FROM dataset_generation")).rows[0].n).toBe(1);
     // Reapplying is safe and keeps the generation.
@@ -405,7 +405,7 @@ describe("L-02 upgrade of a W6 database", () => {
       await reader.query("DELETE FROM drivers WHERE max_detour_minutes IS NULL");
       await runSetup(SETUP, testDatabase, "migrate");
       expect((await reader.query("SELECT name FROM schema_migrations ORDER BY name")).rows.map((r) => r.name))
-        .toEqual(["001_foundation.sql", "002_address_trips.sql", "003_address_driver_limit.sql", "004_trip_invites.sql", "005_guest_leave.sql", "006_reuse.sql", "007_workspace_recovery_version.sql", "008_participant_location_history.sql", "009_versioned_location_history.sql"]);
+        .toEqual(["001_foundation.sql", "002_address_trips.sql", "003_address_driver_limit.sql", "004_trip_invites.sql", "005_guest_leave.sql", "006_reuse.sql", "007_workspace_recovery_version.sql", "008_participant_location_history.sql", "009_versioned_location_history.sql", "010_saved_place_deletions.sql"]);
       expect((await reader.query("SELECT count(*)::int AS n FROM drivers")).rows[0].n).toBe(1); // the valid driver survived
       const p = await reopen();
       await expect(insertDriverVia(p, tripId, snapshot)).rejects.toMatchObject({ code: "23514" });
@@ -466,8 +466,8 @@ test("migration 006 preserves pre-workspace address plans, open previews and rec
   const previews = await admin.query("SELECT * FROM match_previews ORDER BY id");
   await admin.query(`
     ALTER TABLE trips DROP COLUMN workspace_id;
-    DROP TABLE travel_times, saved_places, place_passes, workspace_sessions, workspaces;
-    DELETE FROM schema_migrations WHERE name IN ('006_reuse.sql', '007_workspace_recovery_version.sql');
+    DROP TABLE travel_times, saved_places, saved_place_deletions, place_passes, workspace_sessions, workspaces;
+    DELETE FROM schema_migrations WHERE name IN ('006_reuse.sql', '007_workspace_recovery_version.sql', '010_saved_place_deletions.sql');
   `);
   await runSetup(SETUP, testDatabase, "migrate");
   expect(await generationOf(admin)).toBe(generation);
@@ -648,7 +648,7 @@ test("SC-02/03: a pre-workspace trip preserves a pending v2 preview across upgra
     ALTER TABLE drivers DROP COLUMN location_history_since;
     ALTER TABLE ride_requests DROP COLUMN location_history_since;
     DROP TABLE participant_location_history;
-    DROP TABLE travel_times, saved_places, place_passes, workspace_sessions, workspaces;
+    DROP TABLE travel_times, saved_places, saved_place_deletions, place_passes, workspace_sessions, workspaces;
     DELETE FROM schema_migrations WHERE name >= '006';
   `);
   const migrations = async () => (await admin.query<{ name: string }>(
@@ -659,7 +659,7 @@ test("SC-02/03: a pre-workspace trip preserves a pending v2 preview across upgra
     await admin.query(`INSERT INTO ${table} SELECT * FROM jsonb_populate_record(NULL::${table},$1::jsonb)`, [fixture[table]]);
   }
   await runSetup(SETUP, testDatabase, "migrate");
-  expect(await migrations()).toEqual(["001", "002", "003", "004", "005", "006", "007", "008", "009"]);
+  expect(await migrations()).toEqual(["001", "002", "003", "004", "005", "006", "007", "008", "009", "010"]);
   expect((await admin.query("SELECT location_history_since FROM drivers WHERE trip_id=$1", [fixture.trips.id])).rows)
     .toEqual([{ location_history_since: fixture.trips.version }]);
   expect((await admin.query("SELECT location_history_since FROM ride_requests WHERE trip_id=$1", [fixture.trips.id])).rows)

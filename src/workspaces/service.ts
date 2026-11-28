@@ -52,6 +52,17 @@ export async function hasWorkspaceSession(client: PoolClient, workspaceId: strin
   return result.rowCount === 1;
 }
 
+export async function readWorkspaceId(client: PoolClient, secret: string): Promise<string | undefined> {
+  if (!secretFormat.test(secret)) return;
+  return (await client.query<{ workspace_id: string }>(
+    "SELECT workspace_id FROM workspace_sessions WHERE secret_hash = $1", [hash(secret)],
+  )).rows[0]?.workspace_id;
+}
+
+export async function lockWorkspaceId(client: PoolClient, secret: string): Promise<string | undefined> {
+  return (await lockSession(client, secret))?.id;
+}
+
 async function issueSession(client: PoolClient, id: string) {
   const secret = newSecret();
   await client.query("INSERT INTO workspace_sessions (secret_hash, workspace_id) VALUES ($1, $2)", [hash(secret), id]);

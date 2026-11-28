@@ -195,6 +195,14 @@ On an existing experimental-branch database, stop the app and run `npm run db:mi
 
 With the designated PostgreSQL test database free, run `npm run test:concurrency -- travel-times geoapify` to check workspace scoping, reuse without a routing permit, expiry, reset fencing and provider interruption on loopback.
 
+### Try organizer saved places
+
+For an existing experimental-branch database, stop the app and run `npm run db:migrate` to install the saved-place deletion records before restarting.
+
+In fixture mode, create an address trip at Event Hall and register a passenger at Pickup Alpha. In a second trip in the same organizer workspace, enter `100 Fixture Plaza` for the venue and `11 Alpha Court` for the pickup. Choose each saved result explicitly. **Search all addresses** sends the query to the usual search provider. **Delete saved place** removes a reusable entry while the address attached to the original trip remains visible there. Delayed callbacks from earlier attachments cannot restore the entry. If another tab recovers a different workspace, confirm the workspace switch before choosing or deleting its saved venues.
+
+The saved-place checks run with `npm run test:concurrency -- saved-places --disableConsoleIntercept` on the designated test database. The 500-row list case prints its measured p95. [Verification](docs/EVIDENCE.md#reuse-2-organizer-saved-places)
+
 ## Course deliverables
 
 GroupRide is a solo final project by Derick Lee. The [contribution record](docs/EVIDENCE.md#attribution-and-contributions--rr-3) documents student and AI-agent work.

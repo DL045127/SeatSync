@@ -680,7 +680,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON workspaces, workspace_sessions, travel_t
 
 **What the deletion ages cover.** They apply only to the reuse tables. A place or an observation copied into a trip's own records (participant snapshots, preview evidence, saved plans) stays there under the existing retention, until the offline reset (ISSUE-045). **When deletion happens.** It is opportunistic: cleanup starts at the next server startup or reuse write after an age passes. A backlog can require several passes. An idle app has no fixed deletion date. A guaranteed date would need a scheduled job, which is part of the ISSUE-109 decision.
 
-**Purge.** Cleanup runs globally at fixture startup and on reuse writes. Each pass deletes up to 1,000 expired rows per reuse table, oldest first. It locks eligible idle workspaces and checks that their travel times, saved places and sessions have drained before deleting them. Remaining dependent rows keep the workspace for a later pass. The offline reset truncates the reuse tables in its existing transaction and refuses to run while the app is connected.
+**Purge.** Cleanup runs globally at fixture startup and on reuse writes. Each pass deletes up to 1,000 expired rows per reuse table, oldest first. It locks eligible idle workspaces and checks that their travel times, saved places and sessions have drained before deleting them. Remaining dependent rows keep the workspace for a later pass. The offline reset truncates the reuse tables and saved-place deletion records in its existing transaction and refuses to run while the app is connected.
 
 **Generation binding.** Every reuse write runs under the shared dataset lock and first reads `dataset_generation`. If the value differs from the generation captured when the work began, the write is discarded. Holding the lock after a reset proves nothing on its own; the generation comparison does.
 
@@ -775,18 +775,20 @@ The address algorithm identifier embeds the evidence schema (`addressAlgorithmId
 
 ### 13.9 Workspace saved places
 
-**Saving.** A selection attached through an organizer route **by the owner** is upserted after the keyed mutation commits. This runs as post-response work (Next.js `after()`, documented in `node_modules/next/dist/docs/01-app/03-api-reference/04-functions/after.md`), in its own transaction with a 50 ms lock timeout and the generation binding. It is capped at 500 places, evicting the least recently used. Invite-route selections are never saved.
+REUSE-2 enables saved-place storage and reuse for the fixture provider. Live Geoapify cross-trip retention remains gated by ISSUE-109. The browser requests the scoped list when a query settles, keeps it in picker memory, and falls through to provider search if the list is unavailable. Workspace switches and loss of trip ownership discard the picker state. Venue list, select and delete require the draft’s expected workspace ID. Requests whose verified session names a different workspace return `WORKSPACE_CHANGED`, clear the picker data and require confirmation before the draft can see the new workspace’s places. Participant deletion, like listing and selection, requires an owned address trip.
+
+**Saving.** A selection attached through an organizer route **by the owner** is upserted after the keyed mutation commits. This runs as post-response work (Next.js `after()`, documented in `node_modules/next/dist/docs/01-app/03-api-reference/04-functions/after.md`), in its own transaction with a 50 ms per-statement lock cap, a 200 ms total budget and the generation binding. It is capped at 500 places per workspace, evicting the least recently used. Invite-route selections are never saved. The callback receives the verified snapshot and dataset generation only after acknowledged commit. Its data stays outside the HTTP response and the durable receipt. A failed callback leaves the original attachment available in the trip.
 
 **Choosing a saved place is explicit, never inferred from text.** This avoids the wrong-building risk of text-matched tokens (W3: a search for `12 Example Road` must not yield `112 Example Road`):
 
 1. The owner's picker loads the workspace's places with `GET /api/workspace/places`, which needs the owner session. Venue searches get `kind = 'venue'` and need **no trip**, so a saved venue can be chosen while creating a trip. Trip-scoped searches also get participants, and only for an owned trip.
-2. Typing filters this list in the browser for display. **Free text never produces a token.**
+2. Typing filters this list in the browser for display. The list contains the saved-place ID, display text and address components used for strict matching. **Free text never produces a token.**
 3. Selecting a place by ID calls `POST /api/workspace/places/{id}/select` with the purpose and scope. For a venue the scope is null, matching today's venue tokens. For a participant the scope is an owned trip. The server checks the session, the workspace, the provider and, for participants, trip ownership. It then issues a fresh token through the existing `signSelection`. Attachment verification is unchanged.
 
 **When to skip the provider.** The picker withholds the provider search, and so the credit, only while a saved place is a **strict match** for the typed text:
 
 - The text is classified with the existing `classifyLocationQuery`, and ambiguous text raises the same clarification as today.
-- **Numbered addresses.** The normalized saved street line must begin with exactly the query's house number followed by a space. The remainder's `streetKey` must equal the query's, and any given locality must pass `matchesUsLocality` against the saved city, state and postcode.
+- **Numbered addresses.** The normalized saved street line must begin with exactly the query's house number followed by a space. After separating inline locality and removing a trailing unit, the remainder's `streetKey` must equal the query's, and any given locality must pass `matchesUsLocality` against the saved city, state and postcode.
 - **Named places.** The normalized saved label must equal the query's name. If the query supplies a city or other locality, it must pass `matchesUsLocality` against the saved place. Without a locality, only a single saved place with that name may withhold the provider.
 - **Anything else** (partial street text, or a substring match such as `12` versus `112`) shows saved places under "Other saved places" but **does not** withhold the provider search. Today's provider filter then runs.
 - **Missing structured fields.** If a saved snapshot lacks the fields needed for the check, it is never treated as a strict match.
@@ -794,6 +796,10 @@ The address algorithm identifier embeds the evidence schema (`addressAlgorithmId
 These rules reuse the pure modules `house-number.ts` and `us-locality.ts` on both client and server. Their checkpoint-D wrong-building cases are rerun against saved snapshots (SC-11).
 
 "Search all addresses" is always available. The owner can delete a saved place.
+
+**Deletion ordering.** Migration 010 records a hash of the deleted place identity and the PostgreSQL snapshot of the delete statement. The record and removal commit together under the workspace lock. A fixture attachment takes a shared transaction advisory lock for the workspace and exact saved place after its receipt insert and holds it through COMMIT. Deletion takes the exclusive lock before starting the statement that captures the snapshot and holds it through its own COMMIT. The separate lock statement allows a delete that waited to see the earlier attachment commit. The optional callback carries the top-level transaction ID from the successful receipt insert. It skips attachments visible in the deletion snapshot. An attachment that commits after deletion can save the place again. The records contain no raw address snapshot. They survive replacement and eviction of an entry and are removed on workspace purge or offline reset.
+
+**Key replacement warning.** Saved selection signs and commits before running the optional address-trip probe. The probe uses its own read-only transaction with a 75 ms budget. It emits the existing warning when it confirms address trips are present. A failed probe leaves the selection successful.
 
 ### 13.10 Guest place pass
 

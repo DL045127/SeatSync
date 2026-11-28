@@ -1,5 +1,8 @@
 "use client";
 
+import { NormalizationError } from "../../contracts/normalize.ts";
+import { matchSavedPlaces } from "../../locations/saved-place-match.ts";
+import type { SavedPlaceView } from "../../locations/saved-places.ts";
 import { Attribution } from "./Attribution.tsx";
 import { useEffect, useId, useRef, useState } from "react";
 
@@ -24,6 +27,7 @@ interface Suggestion {
   precision: string;
   selectable: boolean;
   token?: string;
+  savedId?: string;
 }
 
 interface SearchBody {
@@ -40,6 +44,9 @@ export function LocationPicker({
   purpose,
   tripId,
   inviteId,
+  allowSavedPlaces = true,
+  expectedWorkspaceId,
+  onWorkspaceChanged,
   disabled,
   onSelect,
   resetSignal,
@@ -48,6 +55,9 @@ export function LocationPicker({
   purpose: Purpose;
   tripId?: string;
   inviteId?: string;
+  allowSavedPlaces?: boolean;
+  expectedWorkspaceId?: string;
+  onWorkspaceChanged?: () => void;
   disabled?: boolean;
   onSelect: (selection: Selection | null) => void;
   /** Change this value to clear the field after a successful submission. */
@@ -58,6 +68,8 @@ export function LocationPicker({
   const [selected, setSelected] = useState<Selection | null>(null);
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
   const [provider, setProvider] = useState<{ name: string; attribution: string } | null>(null);
+  const [saved, setSaved] = useState<SavedPlaceView[]>([]);
+  const [savedOnly, setSavedOnly] = useState(false);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
   const [status, setStatus] = useState<"idle" | "searching" | "empty" | "error">("idle");
@@ -79,6 +91,7 @@ export function LocationPicker({
     const pendingTimer = timer;
     const pendingRequest = controller;
     return () => {
+      generation.current += 1;
       clearTimeout(pendingTimer.current);
       pendingRequest.current?.abort();
       // The field is going away, so nothing it displayed may stay selected in
@@ -96,16 +109,65 @@ export function LocationPicker({
     setQuery("");
     setSelected(null);
     setSuggestions([]);
+    setSaved([]);
+    setSavedOnly(false);
     setOpen(false);
     setStatus("idle");
     /* eslint-enable react-hooks/set-state-in-effect */
   }, [resetSignal]);
 
-  async function search(text: string, mine: number): Promise<void> {
+  const scope: Record<string, string> = { purpose };
+  if (tripId) scope.tripId = tripId;
+  if (expectedWorkspaceId) scope.expectedWorkspaceId = expectedWorkspaceId;
+
+  function invalidateWorkspace(mine: number) {
+    if (mine !== generation.current) return;
+    generation.current += 1;
+    controller.current?.abort();
+    setSaved([]);
+    setSavedOnly(false);
+    setSuggestions([]);
+    setActive(-1);
+    setOpen(false);
+    setErrorText("Confirm the current workspace before choosing saved places.");
+    setStatus("error");
+    onWorkspaceChanged?.();
+  }
+  async function search(text: string, mine: number, forceProvider = false): Promise<void> {
     controller.current?.abort();
     const abort = new AbortController();
     controller.current = abort;
     try {
+      if (!inviteId && allowSavedPlaces && !forceProvider) {
+        let places: SavedPlaceView[] = [];
+        try {
+          const res = await fetch("/api/workspace/places?" + new URLSearchParams(scope), {
+            cache: "no-store", signal: AbortSignal.any([abort.signal, AbortSignal.timeout(700)]),
+          });
+          if (res.status === 409 && expectedWorkspaceId) {
+            invalidateWorkspace(mine);
+            return;
+          }
+          if (res.ok) places = (await res.json()).places;
+        } catch {
+          // Saved places are optional. An unavailable list falls through to search.
+        }
+        if (mine !== generation.current) return;
+        const { strict, partial } = matchSavedPlaces(text, places);
+        setSaved(strict.length ? strict : partial);
+        if (strict.length) {
+          setSuggestions(strict.map(place => ({
+            label: place.label, detail: place.detail, precision: "building", selectable: true, savedId: place.id,
+          })));
+          setProvider({ name: strict[0].provider, attribution: strict[0].attribution });
+          resultGeneration.current = mine;
+          setSavedOnly(true);
+          setActive(0);
+          setOpen(true);
+          setStatus("idle");
+          return;
+        }
+      }
       const res = await fetch(inviteId ? `/api/invites/${inviteId}/search` : "/api/locations/search", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -129,11 +191,11 @@ export function LocationPicker({
       setStatus(found.length === 0 ? "empty" : "idle");
       setActive(found.findIndex((s) => s.selectable));
       setOpen(true);
-    } catch {
+    } catch (error) {
       if (mine !== generation.current) return;
       setSuggestions([]);
       setStatus("error");
-      setErrorText("Search is unavailable. Try again.");
+      setErrorText(error instanceof NormalizationError ? error.message : "Search is unavailable. Try again.");
     }
   }
 
@@ -143,6 +205,8 @@ export function LocationPicker({
     // active index, at once, so Enter or a click cannot choose one before the
     // new reply arrives (ISSUE-055).
     setSuggestions([]);
+    setSaved([]);
+    setSavedOnly(false);
     setActive(-1);
     setOpen(false);
     // Editing the text clears the selection: the form cannot submit an address
@@ -165,19 +229,78 @@ export function LocationPicker({
     timer.current = setTimeout(() => void search(text, mine), DEBOUNCE_MS);
   }
 
-  function choose(suggestion: Suggestion): void {
-    if (!suggestion.selectable || !suggestion.token) return;
-    // Defense in depth: refuse an option that does not answer the current query.
-    if (resultGeneration.current !== generation.current) return;
-    generation.current += 1; // a late reply can no longer override this choice
-    clearTimeout(timer.current);
-    controller.current?.abort();
-    const next = { label: suggestion.label, token: suggestion.token };
+  function applySelection(next: Selection) {
     setSelected(next);
-    setQuery(suggestion.label);
+    setQuery(next.label);
     setOpen(false);
+    setErrorText(null);
     setStatus("idle");
     onSelect(next);
+  }
+
+  async function chooseSaved(id: string) {
+    const mine = ++generation.current;
+    clearTimeout(timer.current);
+    controller.current?.abort();
+    const abort = new AbortController();
+    controller.current = abort;
+    setOpen(false);
+    setStatus("searching");
+    try {
+      const response = await fetch(`/api/workspace/places/${id}/select`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify(scope), cache: "no-store",
+        signal: AbortSignal.any([abort.signal, AbortSignal.timeout(5_000)]),
+      });
+      if (response.status === 409 && expectedWorkspaceId) {
+        invalidateWorkspace(mine);
+        return;
+      }
+      if (!response.ok) throw new Error();
+      const selection = await response.json() as Selection;
+      if (mine !== generation.current) return;
+      const place = saved.find(place => place.id === id);
+      if (place) setProvider({ name: place.provider, attribution: place.attribution });
+      applySelection(selection);
+    } catch {
+      if (mine !== generation.current) return;
+      setStatus("error");
+      setErrorText("Saved place is unavailable. Search all addresses to select it again.");
+    }
+  }
+
+  async function forget(id: string) {
+    const mine = generation.current;
+    try {
+      const response = await fetch(`/api/workspace/places/${id}?` + new URLSearchParams(scope), {
+        method: "DELETE", cache: "no-store", signal: AbortSignal.timeout(5_000),
+      });
+      if (response.status === 409 && expectedWorkspaceId) {
+        invalidateWorkspace(mine);
+        return;
+      }
+      if (!response.ok) throw new Error();
+      if (mine !== generation.current) return;
+      setSaved(places => places.filter(place => place.id !== id));
+      setSuggestions(options => options.filter(option => option.savedId !== id));
+      setActive(-1);
+    } catch {
+      if (mine !== generation.current) return;
+      setStatus("error");
+      setErrorText("Could not delete the saved place. Try again.");
+    }
+  }
+
+  function choose(suggestion: Suggestion): void {
+    if (disabled || !suggestion.selectable || resultGeneration.current !== generation.current) return;
+    if (suggestion.savedId) {
+      void chooseSaved(suggestion.savedId);
+    } else if (suggestion.token) {
+      generation.current += 1;
+      clearTimeout(timer.current);
+      controller.current?.abort();
+      applySelection({ label: suggestion.label, token: suggestion.token });
+    }
   }
 
   function move(delta: 1 | -1): void {
@@ -214,7 +337,9 @@ export function LocationPicker({
   const showList = open && suggestions.length > 0;
 
   return (
-    <div className="location-picker" data-testid={`picker-${purpose}`}>
+    <div className="location-picker" data-testid={`picker-${purpose}`} onBlur={event => {
+      if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+    }}>
       <p className="picker-notice">In live mode, Geoapify receives your search text and the trip venue’s coordinates when available. For driving estimates, Geoapify receives the selected driver start, passenger pickup, and venue coordinates.</p>
       <label>
         {label}
@@ -230,7 +355,6 @@ export function LocationPicker({
           disabled={disabled}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={onKeyDown}
-          onBlur={() => setOpen(false)}
         />
       </label>
       <ul id={listId} role="listbox" aria-label={`${label} suggestions`} hidden={!showList}>
@@ -253,6 +377,33 @@ export function LocationPicker({
           </li>
         ))}
       </ul>
+      {!inviteId && allowSavedPlaces && saved.length > 0 && !selected && (
+        <div>
+          <p>{savedOnly ? "Saved places" : "Other saved places"}</p>
+          <ul>
+            {saved.map(place => <li key={place.id}>
+              {!savedOnly && <button type="button" disabled={disabled} onClick={() => void chooseSaved(place.id)}>
+                {place.label} — {place.detail}
+              </button>}
+              <button type="button" disabled={disabled} onClick={() => void forget(place.id)} aria-label={`Delete saved place ${place.label}`}>
+                Delete saved place
+              </button>
+            </li>)}
+          </ul>
+        </div>
+      )}
+      {!inviteId && allowSavedPlaces && query.trim().length >= 2 && !selected && (
+        <button type="button" disabled={disabled} onClick={() => {
+          const mine = ++generation.current;
+          clearTimeout(timer.current);
+          setSavedOnly(false);
+          setSuggestions([]);
+          setActive(-1);
+          setOpen(false);
+          setStatus("searching");
+          void search(query, mine, true);
+        }}>Search all addresses</button>
+      )}
       <p className={selected ? "picker-status is-selected" : "picker-status"} role="status" aria-live="polite">
         {status === "searching" ? "Searching…" : null}
         {status === "empty" ? "No matching address. Try more of the name or street." : null}

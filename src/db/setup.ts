@@ -88,7 +88,7 @@ export async function runSetup(
 
       await client.query(`
         TRUNCATE assignments, match_previews, drivers, ride_requests, participant_location_history, trips, mutation_receipts,
-          travel_times, saved_places, place_passes, workspace_sessions, workspaces, zone_costs, zones
+          travel_times, saved_places, saved_place_deletions, place_passes, workspace_sessions, workspaces, zone_costs, zones
       `);
       await seed(client);
       const trip = await client.query<{ id: string }>(

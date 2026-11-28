@@ -942,6 +942,89 @@ Three Chromium workflows passed against a fresh production build in an isolated 
 
 A separate direct check of `addressAttribution` with the source label `© OpenStreetMap contributors` produced the same credit twice. ISSUE-136 tracks this display defect. All required credits were present. ISSUE-133–135 and REUSE-1.4 pass independent technical review. REUSE-2 is next and student inspection remains pending.
 
+### REUSE-2 organizer saved places
+
+The student asked Codex to proceed from committed REUSE-1.4 (`4a42885`). The episode covers post-commit organizer attachments, scoped list, select and delete routes, strict picker matching, PostgreSQL and browser verification, and the integrated list measurement. Student review is pending.
+
+- SC-08 verified that a post-commit attachment carrying the old generation is discarded after reset, even when presented with a current replacement trip and owner. A test holding an exclusive lock on `saved_places` verified that the bounded optional write leaves the trip and same-key receipt readable.
+- SC-09 verified venue scope before trip creation, participant lists restricted to an owned address trip, generic rejections for foreign selection/deletion, no saved-place metadata from invite attachment, and no list for an invite ID. The 500-row cap and least-recently-used eviction were checked against PostgreSQL.
+- SC-11 verified that a fresh selection attaches through the ordinary verifier under the correct purpose/scope. Unit regressions exercised house numbers, complete street and direction, qualifiers, ambiguous input and exact numeric and nonnumeric venue names.
+- SC-13 measured a 500-row venue list through the actual service, including session lookup, read transaction and parsing. On Node 24.22.3 with local PostgreSQL, 10 warmups and 100 serial samples produced 11.30 ms p95 in the full run. This excludes browser, network serialization and contention.
+
+All 349 PostgreSQL concurrency tests, 483 unit tests, 71 matching tests, two setup checks, lint and typecheck passed. [PostgreSQL cases](../tests/concurrency/saved-places.integration.test.ts) · [Strict matching cases](../tests/unit/saved-place-match.test.ts)
+
+Chromium verified the actual post-response write, selection of a saved venue before creating a second trip, reuse of the first trip's pickup in the second trip, a provider-search override and deletion. The venue and pickup reuse caused zero autocomplete dispatches. The first run reproduced ISSUE-137 when pointer focus closed the suggestions and moved the override button before click. Keeping the results open while focus moves inside the picker fixed the override. A production build also caught missing picker prop declarations during the ownership wiring. The declarations were corrected before the production build and all 53 Chromium workflows passed. Verification made zero live Geoapify requests. Independent REUSE-2 review and student inspection remain pending. [Browser case](../tests/e2e/address.spec.ts)
+
+### Independent review of REUSE-2
+
+Reviewed the working diff over `4a42885`. All four saved-place PostgreSQL cases and both saved-place matching unit cases passed, as did typecheck. The 500-row service measurement returned 11.60 ms p95 across 100 timed samples after 10 warmups. The submitted SC-11 Chromium workflow passed on an isolated production build. The full 349 PostgreSQL and 53 Chromium counts above belong to the implementation run. Verification used fictional data and made zero live Geoapify requests.
+
+- ISSUE-138. An additional Chromium workflow opened an address draft in workspace A with BroadcastChannel unavailable, then recovered B in a second tab. Before any workspace-change confirmation appeared in A’s draft, the venue picker displayed B’s saved venue and its Delete button. Clicking it removed the row, verified from an independent B session. Bind venue list, selection and deletion to the workspace displayed in the draft and invalidate stale picker results when the workspace changes.
+- ISSUE-139. A temporary PostgreSQL trigger recorded `current_setting('lock_timeout')` during the optional saved-place INSERT. It read 188 ms. The deadline-aware client rewrites the timeout before every statement, overriding the saved-place transaction’s 50 ms setting. Verify the effective cap at a blocking statement.
+- ISSUE-140. A direct comparison with the fixture provider used the saved Event Hall at 100 Fixture Plaza. For `100 Fixture Plaza Apt 4B Fixtureville TX` the saved matcher found zero strict matches and the provider returned Event Hall. Inserting a comma after 4B produced one strict match. Apply the existing trailing-unit handling after separating the inline locality and retain a mismatching-locality control.
+- ISSUE-141. In a temporary key directory, moved the fixture signing file and cleared the process cache with an address trip and saved venue present. Selecting that venue created the replacement key. An outstanding venue token then returned 422 and the warning sink recorded zero messages across both operations. Saved selection discards the loader’s creation flag. Reuse the existing best-effort replacement warning on this signing path.
+
+Independent signoff remains open pending corrections. Student inspection and the separate guest setting decision remain pending.
+
+### REUSE-2 corrections for ISSUE-138–141
+
+The student asked Codex to correct venue workspace binding, optional lock timeouts, inline apartment matching and signing-key replacement warnings on the REUSE-2 working diff over `4a42885`. Student review is pending.
+
+- ISSUE-138. Venue list, selection and deletion validate the expected workspace carried by the draft against the session in the same transaction that touches saved places. Participant deletion now checks the same owned-trip scope as listing and selection. A workspace mismatch clears the picker and triggers the existing confirmation flow. PostgreSQL verifies refusal of all three stale actions even with valid credentials for the target workspace. [Service cases](../tests/concurrency/saved-places.integration.test.ts) · [Cross-tab workflow](../tests/e2e/address.spec.ts)
+- ISSUE-139. The optional write passes its cap to the transaction helper, which applies the smaller of 50 ms and the remaining deadline to every work statement and COMMIT. A PostgreSQL trigger reads the effective setting at INSERT. The lock-contention case still preserves the trip and its receipt. [Timeout and contention cases](../tests/concurrency/saved-places.integration.test.ts)
+- ISSUE-140. Saved matching applies the existing unit parser after separating inline locality. The unit test compares the inline and comma-delimited queries with fixture search and rejects the wrong city. Chromium uses the inline query to choose the venue. [Matcher regressions](../tests/unit/saved-place-match.test.ts)
+- ISSUE-141. Saved selection checks whether the loader created a key and calls the existing best-effort warning. PostgreSQL verification sets aside the isolated test key, selects a saved venue, observes one warning, rejects the outstanding token with 422 and successfully attaches the new token. [Key replacement case](../tests/concurrency/saved-places.integration.test.ts)
+
+The focused suite passed all seven PostgreSQL cases. Its 500-row list probe measured 13.02 ms p95 with 100 timed reads. The initial focused Chromium run passed saved venue and pickup reuse. The cross-tab assertion tried to read the response body after the picker aborted its obsolete fetch. The revised assertion checks the 409 and the expected workspace on the request, then checks the confirmation, controls and saved row independently.
+
+The corrected production build and all 54 Chromium workflows passed. The cross-tab case observed the 409 for the original workspace, confirmed that the second workspace’s venue survived, and displayed it only after confirmation. The full PostgreSQL suite passed all 352 cases. Its 500-row list run measured 17.44 ms p95. All 484 unit tests, 71 matching tests, two setup checks, lint, typecheck and `git diff --check` passed. Verification used zero live Geoapify requests. Independent correction signoff and the ISSUE-112 owner decision remain pending.
+
+### Independent review of the REUSE-2 corrections
+
+Reviewed the uncommitted diff over `4a42885`. All seven submitted saved-place PostgreSQL cases passed, including stale-workspace refusal for list, selection and deletion, the effective lock timeout at INSERT, and the warning after fixture key replacement. The 500-row list measured 12.10 ms p95 across 100 timed reads. The SC-11 and ISSUE-138 Chromium workflows passed against an isolated production build. All 484 unit tests, lint and typecheck passed independently. The full 352 PostgreSQL and 54 Chromium results above belong to the implementation run.
+
+Two additional service probes in the isolated copy used the designated PostgreSQL test database and fictional venues.
+
+- ISSUE-142. Saved Event Hall, committed a second attachment of the same venue and held its post-response work. Deleted the original saved entry and observed an empty list. Running the earlier attachment’s callback then restored Event Hall under a new saved-place ID. Verify that an acknowledged deletion survives callbacks for earlier attachments and that a subsequent deliberate attachment can save the venue again.
+- ISSUE-141. Held an exclusive lock on the trips table. Saved venue selection succeeded under that lock with the existing key. After moving the isolated signing file and clearing the process key cache, selection returned `DATABASE_BUSY` when the optional warning query timed out. An immediate retry succeeded with the same lock still held. The bounded client queues recovery on the already rejected query promise, so the warning helper cannot execute its rollback to the savepoint. Keep the diagnostic independent of successful token issuance.
+
+ISSUE-138–140 pass independent review. ISSUE-141 is reopened and ISSUE-142 is open. REUSE-2 remains in correction. The review made zero live Geoapify requests. Independent student inspection and the guest-setting decision remain pending.
+
+### REUSE-2 corrections for deletion and key warnings
+
+The student asked Codex to fix ISSUE-142 and reopened ISSUE-141 on the REUSE-2 working diff over `4a42885`. The work covers deletion ordering against pending attachments and isolation of the optional warning. Student review is pending.
+
+- ISSUE-142. Migration 010 stores a hash and the delete statement’s PostgreSQL snapshot under the workspace lock. The optional write carries the top-level transaction ID from the acknowledged attachment and skips it when the deletion snapshot could see that transaction. PostgreSQL kept the list empty after a delayed callback and after a second deletion. A later deliberate attachment saved the place again. A barrier also held an in-progress participant attachment before commit while deletion completed, then verified it could save when it committed. The reset test verified deletion-record removal. [Deletion and reset cases](../tests/concurrency/saved-places.integration.test.ts)
+- ISSUE-141. The key warning runs after the main selection commits, on a separate read-only transaction capped at 75 ms. With an exclusive lock held on the trips table, a saved venue selected successfully before and immediately after key replacement. The ordinary unlocked replacement case still emitted the warning once and rejected the old token. [Key warning cases](../tests/concurrency/saved-places.integration.test.ts)
+
+The first focused run passed all 28 saved-place and migration cases. The final five selected PostgreSQL regressions passed after adding the overlapping-commit and reset assertions.
+
+The corrected diff passed all 355 PostgreSQL tests, the production build, all 54 Chromium workflows, 484 unit tests, 71 matching tests, two setup checks, lint, typecheck and `git diff --check`. Verification used the designated test database and zero live Geoapify requests. Independent correction signoff remains pending.
+
+### Independent review of deletion ordering and key warnings
+
+Reviewed the working diff over `4a42885` on November 28. All 29 submitted saved-place and upgrade PostgreSQL cases passed. The first saved venue selection after key loss succeeded while an exclusive trips-table lock remained held. The unlocked case emitted exactly one warning, rejected the outstanding token and attached the replacement token. ISSUE-141 passes independent review.
+
+An additional deterministic PostgreSQL case paused participant-place deletion after the deletion record was written and before COMMIT. A second passenger attachment to the same pickup returned 201 while deletion was paused. An independent list still returned the original saved place. After allowing deletion to commit, the next list was empty. Running the second attachment’s delayed callback restored the pickup with the same label and a new saved-place ID. No later attachment occurred. The delete statement’s snapshot had already been taken before the second attachment committed. This reproduces a remaining gap between the statement ordering in section 13.9 and the claimed commit ordering. ISSUE-142 is reopened. Retain both existing controls for fully ordered commits and add this overlapping case to the correction checks.
+
+All 484 unit tests, lint and typecheck passed on the submitted source. An initial browser build in the diagnostic copy failed typechecking with the temporary probe present. After restoring the submitted test file, the production build and both targeted Chromium workflows (SC-11 and ISSUE-138) passed. The full 355 PostgreSQL and 54 Chromium results belong to the implementation run. The review used the designated test database, fictional data and zero live Geoapify requests. REUSE-2 remains in correction. Student inspection and the REUSE-3 guest-setting decision remain pending.
+
+### REUSE-2 correction for overlapping deletion and attachment commits
+
+The student asked Codex to correct the remaining ISSUE-142 race on the REUSE-2 working diff over `4a42885`. The bounded work covers same-place commit ordering and PostgreSQL verification in both orders. ISSUE-141 has passed independent review. Student review is pending.
+
+The original gap came from a participant attachment committing after the delete statement took its snapshot and before deletion committed. A shared advisory lock now protects the attachment’s keyed COMMIT for the workspace and exact saved-place identity. Deletion holds the corresponding exclusive lock and takes its snapshot in a subsequent statement. The optional write also rechecks the attachment’s original workspace before proceeding.
+
+The new PostgreSQL cases pause either operation after it owns the lock and verify the second backend is waiting on that advisory lock using `pg_locks` and `pg_blocking_pids`. When deletion commits first, the attachment then commits and its callback saves the place. When attachment commits first, deletion then commits and the delayed callback leaves the list empty. All 31 focused saved-place and migration cases passed, including the prior sequential, reset and warning cases. Lint, typecheck and `git diff --check` passed. [Race and migration tests](../tests/concurrency/saved-places.integration.test.ts)
+
+All 357 PostgreSQL tests, the production build, 54 Chromium workflows, 484 unit tests, 71 matching tests and two setup checks passed. Verification used the designated test database and zero live Geoapify requests. Independent ISSUE-142 correction signoff remains pending.
+
+## Independent review of the ISSUE-142 commit-order correction
+
+Reviewed the working diff over `4a42885`. The attachment holds a shared transaction lock through commit. Deletion takes the exclusive lock for the same workspace and place before capturing the deletion snapshot in a subsequent statement. The saved-place and upgrade suites passed all 31 PostgreSQL tests. Two additional cases in a temporary copy exercised the same pickup across two trips in one workspace using a passenger pickup and a driver start. Both commit orders passed. The delayed callback left the list empty when deletion committed last and saved the place when the attachment committed last.
+
+All 484 unit tests, lint and typecheck passed independently. The full PostgreSQL suite, production build and Chromium results are recorded in the implementation run above. The review used fixture data and zero live Geoapify requests. ISSUE-142 and REUSE-2 pass independent technical review. Student inspection and the ISSUE-112 guest-setting decision remain pending.
+
 ## Checkpoint D pilot preparation
 
 The student asked Codex to proceed from committed C (`2b50353`). This episode covers D1 attribution on suggestions, previews and saved estimates, and preparing the Geoapify search path against fictional provider responses. Live L-19 measurements depend on the owner’s L-18 project and credit confirmation. Student inspection is pending.

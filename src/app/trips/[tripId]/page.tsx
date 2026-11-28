@@ -81,6 +81,7 @@ interface Snapshot {
   costUnit: CostUnit;
   venue: LocationView | null;
   estimate: Estimate | null;
+  canViewEstimate?: boolean;
   drivers: Array<{
     id: string;
     zoneId: string | null;
@@ -547,6 +548,7 @@ function TripDashboard({ tripId }: { tripId: string }) {
           participant={editing.participant}
           currentParticipant={currentParticipant}
           tripId={tripId}
+          allowSavedPlaces={snapshot?.canViewEstimate === true}
           disabled={!!pending || storageBlocked}
           currentVersion={snapshot?.version}
           baseVersion={editing.baseVersion}
@@ -591,8 +593,8 @@ function TripDashboard({ tripId }: { tripId: string }) {
             <div className="registration-grid">
               {snapshot.locationMode === "address" ? (
                 <>
-                  <AddressDriverForm tripId={tripId} disabled={!!pending} onSubmit={registerAddressDriver} />
-                  <AddressPassengerForm tripId={tripId} disabled={!!pending} onSubmit={registerAddressPassenger} />
+                  <AddressDriverForm allowSavedPlaces={snapshot.canViewEstimate === true} tripId={tripId} disabled={!!pending} onSubmit={registerAddressDriver} />
+                  <AddressPassengerForm allowSavedPlaces={snapshot.canViewEstimate === true} tripId={tripId} disabled={!!pending} onSubmit={registerAddressPassenger} />
                 </>
               ) : (
                 <>
@@ -704,11 +706,12 @@ function ZoneOptions() {
 }
 
 function ParticipantEditForm({
-  participant, currentParticipant, tripId, disabled, currentVersion, baseVersion, onReview, onCancel, onSave,
+  participant, currentParticipant, tripId, allowSavedPlaces, disabled, currentVersion, baseVersion, onReview, onCancel, onSave,
 }: {
   participant: Driver | Passenger;
   currentParticipant?: Driver | Passenger;
   tripId: string;
+  allowSavedPlaces: boolean;
   disabled: boolean;
   currentVersion?: number;
   baseVersion: number;
@@ -775,7 +778,8 @@ function ParticipantEditForm({
             Change address
           </label>
           {changeAddress && (
-            <LocationPicker label={driver ? "New driver start address" : "New passenger pickup address"}
+            <LocationPicker key={String(allowSavedPlaces)} allowSavedPlaces={allowSavedPlaces}
+              label={driver ? "New driver start address" : "New passenger pickup address"}
               purpose={driver ? "driver_start" : "pickup"} tripId={tripId} disabled={disabled} onSelect={setSelection} />
           )}
         </>
@@ -890,10 +894,12 @@ function RegisterPassengerForm({
 
 function AddressDriverForm({
   tripId,
+  allowSavedPlaces,
   disabled,
   onSubmit,
 }: {
   tripId: string;
+  allowSavedPlaces: boolean;
   disabled: boolean;
   onSubmit: (name: string, token: string, seatCapacity: number, maxDetourMinutes: number) => void;
 }) {
@@ -932,6 +938,8 @@ function AddressDriverForm({
       <h3>Driver</h3>
       <label>Name<input aria-label="driver name" value={name} onChange={(e) => setName(e.target.value)} /></label>
       <LocationPicker
+        key={String(allowSavedPlaces)}
+        allowSavedPlaces={allowSavedPlaces}
         label="Driver start address"
         purpose="driver_start"
         tripId={tripId}
@@ -963,10 +971,12 @@ function AddressDriverForm({
 
 function AddressPassengerForm({
   tripId,
+  allowSavedPlaces,
   disabled,
   onSubmit,
 }: {
   tripId: string;
+  allowSavedPlaces: boolean;
   disabled: boolean;
   onSubmit: (name: string, token: string) => void;
 }) {
@@ -998,6 +1008,8 @@ function AddressPassengerForm({
       <h3>Passenger</h3>
       <label>Name<input aria-label="passenger name" value={name} onChange={(e) => setName(e.target.value)} /></label>
       <LocationPicker
+        key={String(allowSavedPlaces)}
+        allowSavedPlaces={allowSavedPlaces}
         label="Passenger pickup address"
         purpose="pickup"
         tripId={tripId}

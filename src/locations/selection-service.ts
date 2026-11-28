@@ -104,7 +104,7 @@ function requireProvider(deps: SelectionDeps): ProviderName {
   return provider;
 }
 
-async function loadMasterOr503(deps: SelectionDeps): Promise<MasterKey> {
+export async function loadMasterOr503(deps: SelectionDeps): Promise<MasterKey> {
   try {
     return await deps.loadMaster();
   } catch (error) {
@@ -148,7 +148,7 @@ const REPLACED_SECRET_WARNING =
  * failure (a locked or slow table must never fail a search that needs no trip
  * data).
  */
-async function warnIfAddressTripsExistViaPool(pool: Pool, deps: SelectionDeps, deadline: RequestDeadline): Promise<void> {
+export async function warnIfAddressTripsExistViaPool(pool: Pool, deps: SelectionDeps, deadline: RequestDeadline): Promise<void> {
   let exists = false;
   try {
     exists = await withTransaction(pool, "read", async (client) =>
@@ -199,7 +199,7 @@ export interface SearchResponse {
   };
 }
 
-function detailOf(candidate: SearchCandidate): string {
+export function detailOf(candidate: Pick<SearchCandidate, "address">): string {
   const { street, city, state, postcode } = candidate.address;
   const place = [city, [state, postcode].filter(Boolean).join(" ")].filter(Boolean).join(", ");
   return [street, place].filter(Boolean).join(", ");
@@ -321,6 +321,7 @@ export interface AttachExpectation {
   tripId: string | null;
   /** A roster write must match the trip's pinned provider. */
   provider?: ProviderName;
+  onVerified?: (generation: string) => void;
 }
 
 /** The generic terminal rejection for any selection the server could evaluate and refuse. */
@@ -358,6 +359,7 @@ export async function verifyAttachment(
   });
   if (!result.ok) throw selectionInvalid();
   const { payload } = result;
+  expect.onVerified?.(generation);
   return toStoredSnapshot(payload.snapshot, {
     id: payload.id,
     provider: payload.provider,

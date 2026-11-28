@@ -554,3 +554,105 @@ test("ISSUE-133: an open trip drops estimate details on session loss and ignores
   }
   await expect(estimate).toHaveCount(0);
 });
+
+test("SC-11: choose an attached venue before trip creation without another search, override, then delete it", async ({ page }) => {
+  const first = await createAddressTrip(page, "First saved venue");
+  const { workspaceId } = await (await page.request.get("/api/workspace")).json();
+  const venuePlaces = `/api/workspace/places?purpose=venue&expectedWorkspaceId=${workspaceId}`;
+  await page.getByLabel("passenger name").fill("First saved rider");
+  await chooseByKeyboard(page, "Passenger pickup address", "pickup alpha", "GROUPRIDE FIXTURE — Pickup Alpha");
+  await page.getByTestId("passenger-form").getByRole("button", { name: "Add passenger" }).click();
+  await expect.poll(async () => {
+    const response = await page.request.get(`/api/workspace/places?purpose=pickup&tripId=${first}`);
+    return (await response.json()).places.length;
+  }).toBe(1);
+  await expect.poll(async () => {
+    const response = await page.request.get(venuePlaces);
+    return (await response.json()).places.length;
+  }).toBe(1);
+  await page.goto("/");
+  await page.getByLabel("Trip type").selectOption("address");
+  const searches: string[] = [];
+  page.on("request", request => {
+    if (request.url().endsWith("/api/locations/search")) searches.push(request.postData() ?? "");
+  });
+  const input = page.getByRole("combobox", { name: "Venue" });
+  await input.fill("100 Fixture Plaza Apt 4B Fixtureville TX");
+  await expect(suggestions(page).first()).toContainText(VENUE);
+  expect(searches).toEqual([]);
+  await expect(page.getByRole("button", { name: "Create trip" })).toBeDisabled();
+  await input.press("Enter");
+  await expect(page.getByText(`Selected: ${VENUE}`)).toBeVisible();
+  await page.getByLabel("Trip name").fill("Second saved venue");
+  await fillDeparture(page, "2027-03-05", "17:30", "America/Chicago");
+  await page.getByRole("button", { name: "Create trip" }).click();
+  await expect(page.getByTestId("trip-venue")).toContainText(VENUE);
+  const pickup = page.getByRole("combobox", { name: "Passenger pickup address" });
+  await page.getByLabel("passenger name").fill("Second saved rider");
+  await pickup.fill("11 Alpha Court");
+  await expect(suggestions(page).first()).toContainText("GROUPRIDE FIXTURE — Pickup Alpha");
+  await pickup.press("Enter");
+  await expect(page.getByText("Selected: GROUPRIDE FIXTURE — Pickup Alpha")).toBeVisible();
+  await page.getByTestId("passenger-form").getByRole("button", { name: "Add passenger" }).click();
+  await expect(page.getByText(/Second saved rider \(GROUPRIDE FIXTURE/)).toBeVisible();
+  expect(searches).toEqual([]);
+
+  await page.goto("/");
+  await page.getByLabel("Trip type").selectOption("address");
+  await input.fill("100 Fixture Plaza");
+  await expect(suggestions(page).first()).toContainText(VENUE);
+  await page.getByRole("button", { name: "Search all addresses" }).click();
+  await expect.poll(() => searches.length).toBe(1);
+  await page.getByRole("button", { name: `Delete saved place ${VENUE}` }).click();
+  await expect.poll(async () => {
+    const response = await page.request.get(venuePlaces);
+    return (await response.json()).places.length;
+  }).toBe(0);
+});
+
+test("ISSUE-138: a venue draft fences another tab's recovered workspace until confirmation", async ({ browser, context, page }) => {
+  const target = await browser.newContext();
+  try {
+    const targetPage = await target.newPage();
+    await createAddressTrip(targetPage, "Target workspace venue");
+    const { workspaceId } = await (await target.request.get("/api/workspace")).json();
+    const list = `/api/workspace/places?purpose=venue&expectedWorkspaceId=${workspaceId}`;
+    await expect.poll(async () => (await (await target.request.get(list)).json()).places.length).toBe(1);
+    const rotation = await target.request.post("/api/workspace", {
+      data: { action: "rotate", expectedWorkspaceId: workspaceId, expectedRecoveryVersion: 0 },
+    });
+    expect(rotation.ok()).toBe(true);
+    const { recoveryCode } = await rotation.json();
+
+    await page.addInitScript(() => Object.defineProperty(window, "BroadcastChannel", { value: undefined }));
+    const bootstrapped = page.waitForResponse(response => response.url().endsWith("/api/workspace")
+      && response.request().method() === "POST" && response.ok());
+    await page.goto("/");
+    await bootstrapped;
+    await page.getByLabel("Trip type").selectOption("address");
+    await page.getByLabel("Trip name").fill("Draft in the first workspace");
+    const draft = await (await page.request.get("/api/workspace")).json();
+    expect(draft.workspaceId).not.toBe(workspaceId);
+
+    const secondTab = await context.newPage();
+    const recovered = await secondTab.request.post("/api/workspace", { data: { action: "recover", code: recoveryCode } });
+    expect(await recovered.json()).toEqual({ workspaceId });
+
+    const staleList = page.waitForResponse(response => response.url().includes("/api/workspace/places?")
+      && response.status() === 409);
+    const input = page.getByRole("combobox", { name: "Venue" });
+    await input.fill("100 Fixture Plaza");
+    expect(new URL((await staleList).url()).searchParams.get("expectedWorkspaceId")).toBe(draft.workspaceId);
+    const confirmation = page.getByRole("button", { name: "Use current workspace" });
+    await expect(confirmation).toBeVisible();
+    await expect(page.getByRole("button", { name: /Delete saved place/ })).toHaveCount(0);
+    await expect(suggestions(page)).toHaveCount(0);
+    expect((await (await target.request.get(list)).json()).places).toHaveLength(1);
+    await confirmation.click();
+    await expect(page.getByLabel("Trip name")).toHaveValue("Draft in the first workspace");
+    await input.fill("100 Fixture Plaza");
+    await expect(suggestions(page).first()).toContainText(VENUE);
+  } finally {
+    await target.close();
+  }
+});

@@ -1,4 +1,5 @@
-import { appPool, readJsonBody, readRequestKey, runMutation, rejectCrossSite } from "../http.ts";
+import { runPlaceMutation } from "../save-place.ts";
+import { appPool, readJsonBody, readRequestKey, rejectCrossSite } from "../http.ts";
 import { createTrip } from "../../../trips/service.ts";
 
 import { workspaceSecret } from "../../../workspaces/service.ts";
@@ -14,5 +15,5 @@ export async function POST(request: Request): Promise<Response> {
   const body = await readJsonBody(request);
   if (body instanceof Response) return body;
   const expectedWorkspaceId = request.headers.get("x-groupride-workspace") ?? undefined;
-  return runMutation(key, () => createTrip(appPool(), key, body, workspaceSecret(request), expectedWorkspaceId));
+  return runPlaceMutation(request, key, () => createTrip(appPool(), key, body, workspaceSecret(request), expectedWorkspaceId));
 }

@@ -375,6 +375,16 @@ export default function Home() {
             </label>
           ) : (
             <LocationPicker
+              key={JSON.stringify([workspaceId, draftWorkspaceId])}
+              allowSavedPlaces={!!draftWorkspaceId && !workspaceChanged}
+              expectedWorkspaceId={draftWorkspaceId ?? undefined}
+              onWorkspaceChanged={() => {
+                // Recovery in another tab can change the cookie before a notice arrives.
+                void fetch("/api/workspace?recovery-version", { cache: "no-store", signal: AbortSignal.timeout(5_000) })
+                  .then(async response => {
+                    if (response.ok) observeWorkspace((await response.json()).workspaceId);
+                  }).catch(() => {});
+              }}
               label="Venue"
               purpose="venue"
               disabled={busy}
