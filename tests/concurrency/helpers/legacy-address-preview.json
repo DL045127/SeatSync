@@ -1,0 +1,196 @@
+{
+  "trips": {
+    "id": "7c68053a-d109-4f90-b221-886f8700fb6d",
+    "name": "Austin evening event",
+    "destination_label": "GROUPRIDE FIXTURE — Event Hall",
+    "depart_at": "2027-03-05T23:30:00.000Z",
+    "created_at": "2026-11-28T00:34:26.355Z",
+    "status": "open",
+    "version": 2,
+    "plan_version": null,
+    "committed_preview_id": null,
+    "algorithm_version": null,
+    "committed_at": null,
+    "location_mode": "address",
+    "venue_location": {
+      "id": "0d4e9483-73e4-4469-b367-6d714967b133",
+      "lat": 30.01,
+      "lon": -97.01,
+      "label": "GROUPRIDE FIXTURE — Event Hall",
+      "address": {
+        "city": "Fixtureville",
+        "state": "TX",
+        "street": "100 Fixture Plaza",
+        "postcode": "00001"
+      },
+      "issuedAt": "2026-11-28T00:34:26.344Z",
+      "provider": "fixture",
+      "precision": "building",
+      "attribution": "GroupRide fixture data (fictional places and times)",
+      "countryCode": "US",
+      "providerRef": "fx-event-hall"
+    },
+    "invite_id": "6b604329-f802-4df3-971a-aa1c8ddd4568"
+  },
+  "drivers": {
+    "id": "5b10dbd8-d142-4eb1-96b8-407449b4d12c",
+    "trip_id": "7c68053a-d109-4f90-b221-886f8700fb6d",
+    "zone_id": null,
+    "name": "Dana",
+    "seat_capacity": 1,
+    "active": true,
+    "created_at": "2026-11-28T00:34:26.375Z",
+    "location_mode": "address",
+    "location": {
+      "id": "28e88c94-202e-4251-8e61-abbddb508222",
+      "lat": 30.04,
+      "lon": -97.01,
+      "label": "GROUPRIDE FIXTURE — Driver Start Delta",
+      "address": {
+        "city": "Fixtureville",
+        "state": "TX",
+        "street": "44 Delta Court",
+        "postcode": "00001"
+      },
+      "issuedAt": "2026-11-28T00:34:26.375Z",
+      "provider": "fixture",
+      "precision": "building",
+      "attribution": "GroupRide fixture data (fictional places and times)",
+      "countryCode": "US",
+      "providerRef": "fx-delta"
+    },
+    "max_detour_minutes": 15,
+    "guest_leave_hash": null
+  },
+  "ride_requests": {
+    "id": "46202bf3-855e-4c71-8ec5-a0d5cf666d60",
+    "trip_id": "7c68053a-d109-4f90-b221-886f8700fb6d",
+    "zone_id": null,
+    "name": "Pat",
+    "active": true,
+    "created_at": "2026-11-28T00:34:26.403Z",
+    "location_mode": "address",
+    "location": {
+      "id": "111255ee-31d6-4d9a-8197-2459745d8c6b",
+      "lat": 30.02,
+      "lon": -97.03,
+      "label": "GROUPRIDE FIXTURE — Pickup Alpha",
+      "address": {
+        "city": "Fixtureville",
+        "state": "TX",
+        "street": "11 Alpha Court",
+        "postcode": "00001"
+      },
+      "issuedAt": "2026-11-28T00:34:26.403Z",
+      "provider": "fixture",
+      "precision": "building",
+      "attribution": "GroupRide fixture data (fictional places and times)",
+      "countryCode": "US",
+      "providerRef": "fx-alpha"
+    },
+    "guest_leave_hash": null
+  },
+  "match_previews": {
+    "id": "4b385a72-27fc-4d33-a8d0-8e06aece3f6c",
+    "trip_id": "7c68053a-d109-4f90-b221-886f8700fb6d",
+    "base_version": 2,
+    "algorithm_version": "mincostflow-v1+address-evidence-2+fixture/drive/fixture-catalog-1/rounding-1",
+    "optimal_result": {
+      "totalCost": 230,
+      "assignments": [
+        {
+          "cost": 230,
+          "driverId": "5b10dbd8-d142-4eb1-96b8-407449b4d12c",
+          "passengerId": "46202bf3-855e-4c71-8ec5-a0d5cf666d60"
+        }
+      ],
+      "matchedCount": 1,
+      "unassignedPassengerIds": []
+    },
+    "greedy_result": {
+      "totalCost": 230,
+      "assignments": [
+        {
+          "cost": 230,
+          "driverId": "5b10dbd8-d142-4eb1-96b8-407449b4d12c",
+          "passengerId": "46202bf3-855e-4c71-8ec5-a0d5cf666d60"
+        }
+      ],
+      "matchedCount": 1,
+      "unassignedPassengerIds": []
+    },
+    "created_at": "2026-11-28T00:34:26.430Z",
+    "cost_unit": "detour_seconds",
+    "routing_policy": "fixture/drive/fixture-catalog-1/rounding-1",
+    "summary": {
+      "legs": {
+        "local": 0,
+        "reused": 0,
+        "fetched": 3,
+        "required": 3
+      },
+      "costUnit": "detour_seconds",
+      "provider": "fixture",
+      "observedTo": "2026-11-28T00:34:26.428Z",
+      "observedFrom": "2026-11-28T00:34:26.428Z",
+      "routingPolicy": "fixture/drive/fixture-catalog-1/rounding-1"
+    },
+    "evidence": {
+      "legs": [
+        {
+          "to": "0d4e9483-73e4-4469-b367-6d714967b133",
+          "from": "111255ee-31d6-4d9a-8197-2459745d8c6b",
+          "source": "provider",
+          "seconds": 346,
+          "observedAt": "2026-11-28T00:34:26.428Z"
+        },
+        {
+          "to": "0d4e9483-73e4-4469-b367-6d714967b133",
+          "from": "28e88c94-202e-4251-8e61-abbddb508222",
+          "source": "provider",
+          "seconds": 519,
+          "observedAt": "2026-11-28T00:34:26.428Z"
+        },
+        {
+          "to": "111255ee-31d6-4d9a-8197-2459745d8c6b",
+          "from": "28e88c94-202e-4251-8e61-abbddb508222",
+          "source": "provider",
+          "seconds": 403,
+          "observedAt": "2026-11-28T00:34:26.428Z"
+        }
+      ],
+      "venue": {
+        "id": "0d4e9483-73e4-4469-b367-6d714967b133",
+        "lat": 30.01,
+        "lon": -97.01,
+        "providerRef": "fx-event-hall"
+      },
+      "policy": "fixture/drive/fixture-catalog-1/rounding-1",
+      "schema": "address-evidence-2",
+      "drivers": [
+        {
+          "id": "5b10dbd8-d142-4eb1-96b8-407449b4d12c",
+          "seats": 1,
+          "location": {
+            "id": "28e88c94-202e-4251-8e61-abbddb508222",
+            "lat": 30.04,
+            "lon": -97.01,
+            "providerRef": "fx-delta"
+          },
+          "maxDetourMinutes": 15
+        }
+      ],
+      "passengers": [
+        {
+          "id": "46202bf3-855e-4c71-8ec5-a0d5cf666d60",
+          "location": {
+            "id": "111255ee-31d6-4d9a-8197-2459745d8c6b",
+            "lat": 30.02,
+            "lon": -97.03,
+            "providerRef": "fx-alpha"
+          }
+        }
+      ]
+    }
+  }
+}

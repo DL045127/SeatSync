@@ -28,7 +28,7 @@ import {
   type EstimateSummary,
   addressAlgorithmId,
   buildEvidence,
-  buildSummary,
+  buildDetailedSummary,
 } from "./address-evidence.ts";
 import { addressCounters } from "./address-metrics.ts";
 
@@ -69,21 +69,17 @@ export async function computeAddressPreview(
   // Carry over only what this roster still retains, with original observation times.
   const legs = new Map<string, Leg>();
   for (const [key, leg] of candidate ?? []) {
-    if (retained.has(key)) legs.set(key, leg);
+    if (retained.has(key)) legs.set(key, { ...leg, origin: leg.origin ?? (leg.source === "provider" ? "trip" : "local") });
   }
 
   // Classify every REQUIRED leg: carried (reused or local), local now, or to fetch.
-  let reused = 0;
   const toFetch: DirectedPair[] = [];
   for (const pair of required) {
     const key = legKey(pair.from.id, pair.to.id);
     const carried = legs.get(key);
-    if (carried) {
-      if (carried.source === "provider") reused += 1;
-      continue;
-    }
+    if (carried) continue;
     const local = resolveIdentical(pair);
-    if (local) legs.set(key, local);
+    if (local) legs.set(key, { ...local, origin: "local" });
     else toFetch.push(pair);
   }
 
@@ -104,7 +100,7 @@ export async function computeAddressPreview(
         const batch = observations.map(({ index, seconds }) => {
           batchTimes.set(index, observedAt);
           const pair = requested[index];
-          const leg: Leg = { from: pair.from.id, to: pair.to.id, seconds, observedAt, source: "provider" };
+          const leg: Leg = { from: pair.from.id, to: pair.to.id, seconds, observedAt, source: "provider", origin: "fetched" };
           const key = legKey(leg.from, leg.to);
           if (!legs.has(key)) source.settled?.set(key, leg);
           return { pair, leg };
@@ -121,6 +117,7 @@ export async function computeAddressPreview(
         to: pair.to.id,
         seconds: cells[index],
         source: "provider",
+        origin: "fetched",
         observedAt: batchTimes.get(index) ?? observedAt,
       });
     });
@@ -134,10 +131,7 @@ export async function computeAddressPreview(
   const matcherMs = performance.now() - start;
   const evidence = buildEvidence(roster, source.policyId, legs);
   const requiredLegs = required.map((pair) => legs.get(legKey(pair.from.id, pair.to.id))!);
-  const summary = buildSummary(source.provider, source.policyId, requiredLegs, {
-    fetched: toFetch.length,
-    reused,
-  });
+  const summary = buildDetailedSummary(source.provider, source.policyId, requiredLegs, matrix?.prediction.requests ?? []);
   return {
     algorithmVersion: addressAlgorithmId(source.policyId),
     optimal: computed.optimal,

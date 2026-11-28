@@ -43,7 +43,10 @@ export interface AddressRoster {
 export type LegSource = "provider" | "identical_endpoint";
 
 /** One directed observation. `seconds` null is a confirmed no-route. */
+export type LegOrigin = "trip" | "local" | "store" | "fetched";
+
 export interface Leg {
+  origin?: LegOrigin;
   from: string;
   to: string;
   seconds: number | null;

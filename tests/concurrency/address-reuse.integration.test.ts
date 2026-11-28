@@ -4,13 +4,13 @@
 // service-level L-10 cases. Every expected number is derived BY HAND from the raw directed
 // seconds given to the routing double, never from the code under test.
 
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { vi, afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { Pool } from "pg";
 import { createPool } from "../../src/db/pool.ts";
 import { commitPreview } from "../../src/trips/commit.ts";
-import { publishPreview } from "../../src/trips/preview.ts";
+import { ownerPreview as publishPreview, ownerSnapshot as getTripSnapshot } from "./helpers/workspace.ts";
 import { addressCounters, resetAddressCounters } from "../../src/trips/address-metrics.ts";
-import { editDriver, getTripSnapshot, withdrawRequest } from "../../src/trips/service.ts";
+import { editDriver, withdrawRequest } from "../../src/trips/service.ts";
 import { addRequest } from "../../src/trips/service.ts";
 import {
   APP,
@@ -37,6 +37,7 @@ let routing: RoutingDouble | undefined;
 
 beforeEach(async () => {
   env = useFixtureEnvironment();
+  vi.stubEnv("GROUPRIDE_TRAVEL_TIMES_MAX_AGE_DAYS", "0");
   await resetTestDatabase();
   pool = createPool(APP, 4);
   admin = createPool(SETUP, 1);
@@ -48,6 +49,7 @@ afterEach(async () => {
   await pool.end();
   await admin.end();
   env.dispose();
+  vi.unstubAllEnvs();
 });
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));

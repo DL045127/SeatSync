@@ -1,3 +1,4 @@
+import { ownerSecret } from "./helpers/workspace.ts";
 import { once } from "node:events";
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -11,6 +12,7 @@ import * as permits from "../../src/trips/routing-permit.ts";
 import * as travelTimes from "../../src/trips/travel-times.ts";
 import * as telemetry from "../../src/trips/preview-telemetry.ts";
 import { legKey, requiredPairs, type AddressPoint, type AddressRoster, type Leg } from "../../src/matching/address.ts";
+import * as matrixPlanner from "../../src/routing/matrix.ts";
 import { planMatrix } from "../../src/routing/matrix.ts";
 import { computeAddressPreview } from "../../src/trips/address-preview.ts";
 import { addressCounters, resetAddressCounters } from "../../src/trips/address-metrics.ts";
@@ -131,7 +133,7 @@ test.each([
   let refetched = 0;
   for (const [key, leg] of candidate) {
     if (!stored.has(key)) continue;
-    expect(stored.get(key)).toEqual(leg);
+    expect(stored.get(key)).toMatchObject(leg);
     expect(settled.has(key)).toBe(false);
     if (refreshed.has(key)) {
       refetched++;
@@ -188,7 +190,12 @@ function install(apiKey = "stub-key", timeoutMs = 5_000) {
     apiKey, timeoutMs, endpoint: stub.endpoint, limit: new GeoapifyRateLimit(),
   }));
 }
-const preview = () => runPreview(() => publishPreview(pool, tripId));
+const preview = () => runPreview(() => publishPreview(pool, tripId, undefined, ownerSecret(tripId)));
+function publicPlan<T extends { estimate?: unknown }>(body: T) {
+  const result = { ...body };
+  delete result.estimate;
+  return result;
+}
 
 beforeEach(async () => {
   env = useFixtureEnvironment();
@@ -345,7 +352,7 @@ test("ISSUE-076: three queued versions publish one winner with no repeated provi
       [[waypoint(driver)], [waypoint(pickup)]],
       [[waypoint(driver), waypoint(pickup)], [waypoint(venue)]],
     ]);
-    expect(winner.estimate.legs).toEqual({ required: 3, fetched: 0, reused: 3, local: 0 });
+    expect(winner.estimate).toMatchObject({ origins: { fetched: 3 }, requests: [] });
     expect(winner.optimal).toMatchObject({ matchedCount: 1, totalCost: 231 });
   } finally {
     release.open();
@@ -396,7 +403,7 @@ test("ISSUE-078: a zero-seat successor retains settled legs before the old previ
       optimal: { matchedCount: 1, totalCost: 231 },
       estimate: { legs: { required: 3, reused: 3, fetched: 0, local: 0 } },
     });
-    expect(await storedLegs(winner.previewId)).toEqual(retained); // includes endpoints and observation timestamps
+    expect(await storedLegs(winner.previewId)).toEqual(retained.map((leg: Leg) => ({ ...leg, origin: "trip" }))); // includes endpoints and observation timestamps
     expect(stub.calls).toHaveLength(2);
     expect((await pool.query("SELECT base_version FROM match_previews WHERE trip_id=$1 ORDER BY base_version",
       [tripId])).rows).toEqual([{ base_version: version + 1 }, { base_version: version + 2 }]);
@@ -453,7 +460,7 @@ test.each([0, 1])("ISSUE-080: covered publisher %i wins with all dormant legs af
     const result = await resumed.json();
     expect(result).toMatchObject({ optimal: { matchedCount: 1, totalCost: 231 }, estimate: { legs: { reused: 3, fetched: 0 } } });
     const stored = await pool.query("SELECT evidence->'legs' AS legs FROM match_previews WHERE id=$1", [result.previewId]);
-    expect(stored.rows[0].legs).toEqual(rows[0].legs);
+    expect(stored.rows[0].legs).toEqual(rows[0].legs.map((leg: Leg) => ({ ...leg, origin: "trip" })));
     expect(stub.calls).toHaveLength(2);
   } finally {
     for (const gate of gates) gate.release.open();
@@ -484,7 +491,7 @@ test("ISSUE-078: a covered preview retains a settled no-route while the venue ba
   const { evidence } = (await pool.query("SELECT evidence FROM match_previews WHERE trip_id=$1", [tripId])).rows[0];
   expect(evidence.legs).toEqual([{
     from: evidence.drivers[0].location.id, to: evidence.passengers[0].location.id,
-    seconds: null, source: "provider", observedAt: expect.any(String),
+    seconds: null, source: "provider", origin: "fetched", observedAt: expect.any(String),
   }]);
   expect(stub.calls).toHaveLength(2);
 });
@@ -509,7 +516,7 @@ test.each(["valid", "corrupt"])("ISSUE-078: covered handoff respects %s stored e
     expect(result.status).toBe(200);
     const { previewId } = await result.json();
     const { legs } = (await pool.query("SELECT evidence->'legs' AS legs FROM match_previews WHERE id=$1", [previewId])).rows[0];
-    expect(legs).toEqual(kind === "corrupt" ? [] : evidence.legs.filter((leg: Leg) => leg.from === evidence.passengers[0].location.id));
+    expect(legs).toEqual(kind === "corrupt" ? [] : evidence.legs.filter((leg: Leg) => leg.from === evidence.passengers[0].location.id).map((leg: Leg) => ({ ...leg, origin: "trip" })));
     expect(stub.calls).toHaveLength(2);
   } finally { old.release(); }
 });
@@ -623,7 +630,7 @@ test("L-14: same-version peer is busy, successor waits for settlement and keeps 
     const result = (await newer)!;
     expect(result.status).toBe(200);
     const winner = await result.json();
-    expect(winner.estimate.legs).toMatchObject({ required: 3, reused: 1, fetched: 2 });
+    expect(winner.estimate.legs).toMatchObject({ required: 3, reused: 0, fetched: 3 });
     expect(peak).toBe(1);
     expect(stub.calls.slice(2).map((call) => [call.body.sources, call.body.targets])).toEqual([
       [[waypoint(second)], [waypoint(pickup)]], [[waypoint(second)], [waypoint(venue)]],
@@ -774,7 +781,7 @@ test("L-14: a new version aborts a stalled body and reuses the earlier validated
   const result = await replacement;
   expect(result.status).toBe(200);
   expect(await result.json()).toMatchObject({
-    estimate: { legs: { required: 3, reused: 1, fetched: 2 } },
+    estimate: { legs: { required: 3, reused: 0, fetched: 3 } },
     optimal: { matchedCount: 0 },
   });
   expect(stub.calls.map((call) => call.body.targets)).toEqual([[waypoint(pickup)], [waypoint(venue)], [waypoint(venue)]]);
@@ -1085,7 +1092,7 @@ test.each([false, true])("SC-04 / ISSUE-132: a coordinate handoff preserves the 
     await seats(drivers[0], 2);
     phase = "final";
     const finalAt = stub.calls.length;
-    const result = await publishPreview(pool, id);
+    const result = await publishPreview(pool, id, undefined, owner.secret);
     for (const superseded of [old, middle]) {
       if (superseded) {
         const response = await superseded;
@@ -1101,7 +1108,7 @@ test.each([false, true])("SC-04 / ISSUE-132: a coordinate handoff preserves the 
       matrix: { plan: "P0", requests: shapes, cells: 206, predictedBaseCredits: 182 },
     }));
     expect(result.body.optimal).toMatchObject({ matchedCount: 15, totalCost: 1800 });
-    expect(result.body.estimate?.legs.reused).toBe(174); // 168 published legs and six coordinate copies
+    expect(result.body.estimate?.legs.reused).toBe(168); // The six handed-off copies retain fetched provenance.
     expect((await commitPreview(pool, id, randomUUID(), { previewId: result.body.previewId })).httpStatus).toBe(200);
     expect(await getTripSnapshot(pool, id)).toMatchObject({ totals: { matched: 15, totalCost: 1800 } });
   } finally {
@@ -1144,7 +1151,10 @@ test("ISSUE-125: an in-flight preview hands off completed estimates to a co-loca
     expect((await old).status).toBe(409);
     const response = await next;
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ optimal: { matchedCount: 1, totalCost: 231 }, estimate: { legs: { fetched: 0, reused: 5 } } });
+    const result = await response.json();
+    expect(result.optimal).toMatchObject({ matchedCount: 1, totalCost: 231 });
+    expect((await pool.query("SELECT summary FROM match_previews WHERE id=$1", [result.previewId])).rows[0].summary)
+      .toMatchObject({ origins: { fetched: 5 }, requests: [] });
     expect(stub.calls).toHaveLength(2);
   } finally {
     release.open();
@@ -1236,7 +1246,8 @@ test.each(["without-cookie", "partial-store", "covered-store"] as const)(
       expect((await old).status).toBe(409);
       const { body } = await next;
       expect(body.optimal).toMatchObject({ matchedCount: 0, totalCost: 0 });
-      expect(body.estimate?.legs).toMatchObject({ fetched: 0, reused: 3 });
+      if (mode === "without-cookie") expect(body.estimate).toBeUndefined();
+      else expect(body.estimate).toMatchObject({ origins: { fetched: 3 }, requests: [] });
       expect((await commitPreview(pool, tripId, randomUUID(), { previewId: body.previewId })).httpStatus).toBe(200);
       expect(await getTripSnapshot(pool, tripId)).toMatchObject({ status: "assigned", totals: { matched: 0, totalCost: 0 } });
       expect(stub.calls).toHaveLength(4);
@@ -1346,7 +1357,7 @@ test.each(["owner ready first", "routing released first", "routing publication f
       expect(second.status).toBe(200);
       const body = await second.json();
       expect(body.optimal).toMatchObject({ matchedCount: 0, totalCost: 0 });
-      if (first.ok) expect(await first.json()).toEqual(body);
+      if (first.ok) expect(await first.json()).toEqual(publicPlan(body));
       expect(computations).toBe(first.ok ? 1 : 2);
       expect((await pool.query("SELECT id FROM match_previews WHERE trip_id=$1", [tripId])).rows)
         .toEqual([{ id: body.previewId }]);
@@ -1393,7 +1404,7 @@ test("ISSUE-128: routing waits when a same-version workspace-covered caller is a
     const [first, second] = await Promise.all([covered, routing]);
     expect([first.status, second.status]).toEqual([200, 200]);
     const body = await first.json();
-    expect(await second.json()).toEqual(body);
+    expect(await second.json()).toEqual(publicPlan(body));
     expect(body.optimal).toMatchObject({ matchedCount: 1, totalCost: 231 });
     expect(computations).toBe(1);
     expect(stub.calls).toHaveLength(2);
@@ -1512,8 +1523,8 @@ test.each([false, true])("ISSUE-130: the first commit wakes both routing waiters
     const published = await Promise.all(requests.slice(0, 3));
     expect(published.map(res => res.status)).toEqual([200, 200, 200]);
     const body = await published[0].json();
-    expect(await published[1].json()).toEqual(body);
-    expect(await published[2].json()).toEqual(body);
+    expect(await published[1].json()).toEqual(publicPlan(body));
+    expect(await published[2].json()).toEqual(publicPlan(body));
     expect((await pool.query("SELECT id FROM match_previews WHERE trip_id=$1", [tripId])).rows)
       .toEqual([{ id: body.previewId }]);
     releasePeer.open();
@@ -1567,7 +1578,7 @@ test("ISSUE-130: a committed newer preview wakes a waiter before the superseded 
     const covered = await publishPreview(pool, tripId, undefined, owner.secret);
     const result = await waiter;
     expect(result.status).toBe(200);
-    expect(await result.json()).toEqual(covered.body);
+    expect(await result.json()).toEqual(publicPlan(covered.body));
     expect(covered.body.optimal).toMatchObject({ matchedCount: 0, totalCost: 0 });
     releaseOld.open();
     expect((await old).status).toBe(409);
@@ -1731,7 +1742,7 @@ test.each([false, true])("ISSUE-130: covered waiter reads a committed preview (v
     releaseLookup.open();
     const waiting = await covered;
     expect(waiting.status).toBe(200);
-    expect(await waiting.json()).toEqual(body);
+    expect(publicPlan(await waiting.json())).toEqual(body);
     expect(body.optimal).toMatchObject({ matchedCount: 0, totalCost: 0 });
     acknowledge.open();
     expect(await (await routing).json()).toEqual(body);
@@ -1801,7 +1812,7 @@ test.each([false, true])("ISSUE-128: a third roster inherits the no-route from a
     const newest = await publishPreview(pool, tripId, undefined, owner.secret);
     expect(newest.body.baseVersion).toBe(version + 2);
     expect(newest.body.optimal).toMatchObject({ matchedCount: 0, totalCost: 0 });
-    expect(newest.body.estimate?.legs.fetched).toBe(0);
+    expect(newest.body.estimate).toMatchObject({ requests: [] });
     expect((await commitPreview(pool, tripId, randomUUID(), { previewId: newest.body.previewId })).httpStatus).toBe(200);
     expect(await getTripSnapshot(pool, tripId)).toMatchObject({ totals: { matched: 0, totalCost: 0 } });
     expect(stub.calls).toHaveLength(4);
@@ -1859,7 +1870,7 @@ test.each([false, true])("ISSUE-130: a second cached caller reuses the durable w
       await locker.query("SELECT id FROM trips WHERE id=$1 FOR UPDATE", [tripId]);
     }
     // A fresh request can see the committed winner even with the row held.
-    expect(await (await preview()).json()).toEqual(body);
+    expect(await (await preview()).json()).toEqual(publicPlan(body));
     releaseLookup.open();
     const reused = await second;
     expect(reused.status).toBe(200);
@@ -1879,4 +1890,103 @@ test.each([false, true])("ISSUE-130: a second cached caller reuses the durable w
     lookup.mockRestore();
     restore();
   }
+});
+
+test("SC-16: five fetched logical legs save and reload from three physical cells", async () => {
+  const owner = await bootstrapWorkspace(pool);
+  process.env.GROUPRIDE_ADDRESS_PROVIDER = "fixture";
+  const id = await createSyntheticTrip(pool, venue);
+  await addSyntheticDriver(pool, id, "Driver", driver, 2);
+  await addSyntheticPassenger(pool, id, "First", pickup);
+  await addSyntheticPassenger(pool, id, "Second", pickup);
+  await pinToWorkspace(id, owner.id);
+  process.env.GROUPRIDE_ADDRESS_PROVIDER = "geoapify";
+  const { body } = await publishPreview(pool, id, undefined, owner.secret);
+  const shapes = stub.calls.map(({ body }) => [body.sources.length, body.targets.length]);
+  expect(shapes).toEqual([[1, 1], [2, 1]]);
+  expect(body.estimate).toMatchObject({ origins: { fetched: 5, trip: 0, store: 0, local: 0 },
+    requests: shapes, predictedBaseCredits: 3 });
+  expect((await commitPreview(pool, id, randomUUID(), { previewId: body.previewId })).httpStatus).toBe(200);
+  expect(await getTripSnapshot(pool, id, owner.secret)).toMatchObject({ estimate: body.estimate, totals: { matched: 2, totalCost: 462 } });
+});
+
+// Optional SC-13 measurement on the same real service, database and counting loopback as SC-04.
+if (process.env.GROUPRIDE_MEASURE_REUSE === "1") {
+  test.each([[2, 5], [20, 50]])("SC-13: integrated routing timings for %i drivers and %i pickups", async (drivers, riders) => {
+    const owner = await bootstrapWorkspace(pool);
+    process.env.GROUPRIDE_ADDRESS_PROVIDER = "fixture";
+    const id = await createSyntheticTrip(pool, venue);
+    for (const spot of spots("timed-driver", drivers, 201)) await addSyntheticDriver(pool, id, spot.ref, spot, 2);
+    for (const spot of spots("timed-pickup", riders, 301)) await addSyntheticPassenger(pool, id, spot.ref, spot);
+    await pinToWorkspace(id, owner.id);
+    process.env.GROUPRIDE_ADDRESS_PROVIDER = "geoapify";
+    stub.respondWith((res, body) => {
+      const response = matrix(body);
+      for (const row of response.sources_to_targets) for (const cell of row) cell.time = 120;
+      res.end(JSON.stringify(response));
+    });
+    await publishPreview(pool, id, undefined, owner.secret);
+    const read = travelTimes.readTravelTimes;
+    const price = matrixPlanner.planMatrix;
+    const write = travelTimes.persistTravelBatch;
+    const timings = { read: [] as number[], price: [] as number[], upsert: [] as number[] };
+    const readSpy = vi.spyOn(travelTimes, "readTravelTimes").mockImplementation(async (...args) => {
+      const start = performance.now();
+      await read(...args);
+      timings.read.push(performance.now() - start);
+    });
+    const priceSpy = vi.spyOn(matrixPlanner, "planMatrix").mockImplementation((...args) => {
+      const start = performance.now();
+      const plan = price(...args);
+      timings.price.push(performance.now() - start);
+      return plan;
+    });
+    const writeSpy = vi.spyOn(travelTimes, "persistTravelBatch").mockImplementation(async (...args) => {
+      const start = performance.now();
+      await write(...args);
+      timings.upsert.push(performance.now() - start);
+    });
+    const admin = createPool(SETUP, 1);
+    try {
+      for (let i = 0; i < 110; i++) {
+        await admin.query("DELETE FROM match_previews WHERE trip_id=$1", [id]);
+        await admin.query("DELETE FROM travel_times WHERE workspace_id=$1 AND to_point<>$2",
+          [owner.id, JSON.stringify([venue.lon, venue.lat])]);
+        install();
+        const result = await publishPreview(pool, id, undefined, owner.secret);
+        expect(result.body.estimate).toMatchObject({ origins: { fetched: drivers * riders, store: drivers + riders } });
+        expect((await admin.query("SELECT count(*)::int AS n FROM travel_times WHERE workspace_id=$1", [owner.id])).rows[0].n)
+          .toBe(drivers * riders + drivers + riders);
+      }
+      const p95Ms = Object.fromEntries(Object.entries(timings).map(([phase, values]) => {
+        expect(values).toHaveLength(110);
+        return [phase, values.slice(10).sort((a, b) => a - b)[94]];
+      }));
+      process.stdout.write(JSON.stringify({ drivers, riders, samples: 100, warmup: 10, p95Ms }) + "\n");
+    } finally {
+      readSpy.mockRestore();
+      priceSpy.mockRestore();
+      writeSpy.mockRestore();
+      await admin.end();
+    }
+  }, 120_000);
+}
+
+test("ISSUE-134: fresh and stored preview responses credit the routing provider and every active address source", async () => {
+  await pool.query("UPDATE trips SET venue_location=venue_location || $2::jsonb WHERE id=$1",
+    [tripId, { attribution: "Fictional venue survey" }]);
+  await pool.query("UPDATE drivers SET location=location || $2::jsonb WHERE trip_id=$1",
+    [tripId, { attribution: "Fictional driver survey" }]);
+  await pool.query("UPDATE ride_requests SET location=location || $2::jsonb WHERE trip_id=$1",
+    [tripId, { attribution: "Fictional pickup survey" }]);
+
+  const owner = await preview();
+  const visitor = await runPreview(() => publishPreview(pool, tripId));
+  expect([owner.status, visitor.status]).toEqual([200, 200]);
+  const first = await owner.json();
+  const stored = await visitor.json();
+  const credits = "Powered by Geoapify · © OpenStreetMap contributors · Fictional venue survey · Fictional driver survey · Fictional pickup survey";
+  expect(first).toMatchObject({ attribution: credits, estimate: expect.any(Object) });
+  expect(stored).toEqual(publicPlan(first));
+  expect(stub.calls).toHaveLength(2);
 });

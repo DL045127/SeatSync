@@ -295,3 +295,76 @@ test("ISSUE-129: a genuine later pickup cannot validate the earlier preview's le
   expect((await commitPreview(pool, id, key(), { previewId: clean.body.previewId })).httpStatus).toBe(200);
   expect(await getTripSnapshot(pool, id)).toMatchObject({ totals: { matched: 1, totalCost: 64 } });
 });
+
+test("SC-02: estimate visibility follows the session on each preview and saved dashboard", async () => {
+  const owner = await bootstrapWorkspace(pool);
+  const outsider = await bootstrapWorkspace(pool);
+  await ownedPreview(await trip(owner.secret!), owner.secret!);
+  const id = await trip(owner.secret!);
+  const { GET } = await import("../../src/app/api/trips/[tripId]/route.ts");
+  const dashboard = async (secret?: string) => {
+    const request = new Request("http://127.0.0.1/api/trips/" + id, {
+      headers: secret ? { cookie: workspaceCookie + "=" + secret } : {},
+    });
+    const response = await GET(request, { params: Promise.resolve({ tripId: id }) });
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  const redacted = (body: unknown) => {
+    for (const field of ["origins", "legs", "requests", "predictedBaseCredits", "observedFrom", "observedTo"]) {
+      // The dashboard's top-level requests are the public passenger roster.
+      if (field === "requests" && body && typeof body === "object" && "assignments" in body) continue;
+      expect(JSON.stringify(body)).not.toContain('"' + field + '":');
+    }
+  };
+  const preview = async (secret?: string) => {
+    const r = await routedPreview(id, secret);
+    expect(r.status).toBe(200);
+    return r.json();
+  };
+  let result = await preview(owner.secret);
+  const driver = (await dashboard()).drivers[0];
+  for (const origin of ["store", "trip"]) {
+    if (origin === "trip") {
+      expect((await editDriver(pool, id, driver.id, key(), { baseVersion: result.baseVersion, seatCapacity: 1 })).httpStatus).toBe(200);
+      result = await preview(owner.secret);
+    }
+    expect(result.estimate.origins[origin]).toBe(3);
+    for (const secret of [outsider.secret, undefined]) {
+      const hit = await preview(secret);
+      expect(hit).toMatchObject({ previewId: result.previewId, optimal: { totalCost: 230 }, attribution: expect.any(String) });
+      redacted(hit);
+    }
+    expect((await commitPreview(pool, id, key(), { previewId: result.previewId })).httpStatus).toBe(200);
+    expect((await dashboard(owner.secret)).estimate).toEqual(result.estimate);
+    for (const secret of [outsider.secret, undefined]) {
+      const saved = await dashboard(secret);
+      expect(saved).toMatchObject({ assignments: [{ pickupCost: 230 }], venue: { attribution: expect.any(String) } });
+      redacted(saved);
+    }
+    result.baseVersion = (await dashboard()).version;
+  }
+  const before = await preview(owner.secret);
+  await admin.query("DELETE FROM workspaces WHERE id=$1", [owner.id]);
+  expect((await admin.query("SELECT workspace_id FROM trips WHERE id=$1", [id])).rows).toEqual([{ workspace_id: null }]);
+  const ownerless = await preview(owner.secret);
+  expect(ownerless.previewId).toBe(before.previewId);
+  redacted(ownerless);
+  const saved = await dashboard(owner.secret);
+  expect(saved).toMatchObject({ assignments: [{ pickupCost: 230 }], venue: { attribution: expect.any(String) } });
+  redacted(saved);
+});
+
+test("SC-03: reclassifying a trip leg as a store observation prevents Save", async () => {
+  const owner = await bootstrapWorkspace(pool);
+  const id = await trip(owner.secret!);
+  const cold = await ownedPreview(id, owner.secret!);
+  const driver = (await getTripSnapshot(pool, id))!.drivers[0];
+  await editDriver(pool, id, driver.id, key(), { baseVersion: cold.body.baseVersion, seatCapacity: 1 });
+  const warm = await ownedPreview(id, owner.secret!);
+  await admin.query("UPDATE match_previews SET evidence=jsonb_set(evidence,'{legs,0,origin}',to_jsonb('store'::text)) WHERE id=$1",
+    [warm.body.previewId]);
+  const failed = await commitPreview(pool, id, key(), { previewId: warm.body.previewId });
+  expect(failed.httpStatus).toBe(500);
+  expect((await getTripSnapshot(pool, id))!.committedPreviewId).toBeNull();
+});

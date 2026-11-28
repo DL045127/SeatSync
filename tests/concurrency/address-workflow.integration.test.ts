@@ -8,14 +8,14 @@
 //
 // The matcher, projector and routing adapter are not used to derive them.
 
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { vi, afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { Pool } from "pg";
 import { createPool } from "../../src/db/pool.ts";
 import { searchLocations } from "../../src/locations/selection-service.ts";
 import { commitPreview } from "../../src/trips/commit.ts";
 import { __setFaultHook } from "../../src/trips/mutation.ts";
-import { publishPreview } from "../../src/trips/preview.ts";
-import { addRequest, editDriver, getTripSnapshot } from "../../src/trips/service.ts";
+import { ownerPreview as publishPreview, ownerSnapshot as getTripSnapshot } from "./helpers/workspace.ts";
+import { addRequest, editDriver } from "../../src/trips/service.ts";
 import {
   APP,
   SETUP,
@@ -34,6 +34,7 @@ let admin: Pool;
 
 beforeEach(async () => {
   env = useFixtureEnvironment();
+  vi.stubEnv("GROUPRIDE_TRAVEL_TIMES_MAX_AGE_DAYS", "0");
   await resetTestDatabase();
   pool = createPool(APP, 4);
   admin = createPool(SETUP, 1);
@@ -42,6 +43,7 @@ afterEach(async () => {
   await pool.end();
   await admin.end();
   env.dispose();
+  vi.unstubAllEnvs();
 });
 
 const nameOf = (snapshot: NonNullable<Awaited<ReturnType<typeof getTripSnapshot>>>, id: string) =>
@@ -121,7 +123,7 @@ describe("one driver, one passenger: 230 seconds", () => {
     expect(preview.body.locationMode).toBe("address");
     expect(preview.body.optimal).toMatchObject({ matchedCount: 1, totalCost: 230 });
     expect(preview.body.optimal.assignments[0].cost).toBe(230);
-    expect(preview.body.algorithmVersion).toBe("mincostflow-v1+address-evidence-2+fixture/drive/fixture-catalog-1/rounding-1");
+    expect(preview.body.algorithmVersion).toBe("mincostflow-v1+address-evidence-3+fixture/drive/fixture-catalog-1/rounding-1");
     expect(preview.body.estimate).toMatchObject({
       costUnit: "detour_seconds",
       provider: "fixture",

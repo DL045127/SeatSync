@@ -43,8 +43,8 @@ export async function requireWorkspace(client: PoolClient, secret?: string): Pro
   return session.id;
 }
 
-export async function hasWorkspaceSession(client: PoolClient, workspaceId: string, secret: string): Promise<boolean> {
-  if (!secretFormat.test(secret)) return false;
+export async function hasWorkspaceSession(client: PoolClient, workspaceId: string | null, secret?: string): Promise<boolean> {
+  if (!workspaceId || !secret || !secretFormat.test(secret)) return false;
   const result = await client.query(
     "SELECT 1 FROM workspace_sessions WHERE workspace_id = $1 AND secret_hash = $2",
     [workspaceId, hash(secret)],

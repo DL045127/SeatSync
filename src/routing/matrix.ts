@@ -68,7 +68,11 @@ export function matrixBatches(pairs: readonly DirectedPair[], venueId: string, m
   return batches;
 }
 
-type RequestShape = [sources: number, targets: number];
+export type RequestShape = [sources: number, targets: number];
+
+export function matrixBaseCredits(requests: readonly RequestShape[]): number {
+  return requests.reduce((sum, [sources, targets]) => sum + Math.max(sources, targets) * Math.min(sources, targets, 10), 0);
+}
 
 export interface MatrixPrediction {
   plan: "P0" | "P1" | "P2";
@@ -88,7 +92,7 @@ export function planMatrix(
   ] as const).map(([plan, batches]) => {
     const requests: RequestShape[] = batches.map(({ sources, targets }) => [sources.length, targets.length]);
     const cells = requests.reduce((sum, [s, t]) => sum + s * t, 0);
-    const predictedBaseCredits = requests.reduce((sum, [s, t]) => sum + Math.max(s, t) * Math.min(s, t, 10), 0);
+    const predictedBaseCredits = matrixBaseCredits(requests);
     return { batches, prediction: { plan, requests, cells, predictedBaseCredits } satisfies MatrixPrediction };
   });
   const chosen = candidates.reduce((best, candidate) =>

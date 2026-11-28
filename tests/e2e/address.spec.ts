@@ -112,7 +112,7 @@ test("edit address participants with a confirmed replacement or retain the curre
   expect(external).toEqual([]);
 });
 
-test("L-03: keyboard search, confirm, register, preview, save and reload, with fixture labelling and zero outbound requests", async ({ page }) => {
+test("L-03: keyboard search, confirm, register, preview, save and reload, with fixture labelling and zero outbound requests", async ({ page, browser }) => {
   const external = watchExternalRequests(page);
   await createAddressTrip(page, "Austin evening event");
   await expect(page.getByTestId("trip-venue")).toContainText("GROUPRIDE FIXTURE — Event Hall");
@@ -141,6 +141,7 @@ test("L-03: keyboard search, confirm, register, preview, save and reload, with f
     .toHaveText(/Pat.*extra 3 min 50 s/);
   await expect(page.getByTestId("preview-ready")).toContainText("sum of estimated individual pickup detours 3 min 50 s");
   await expect(page.getByTestId("preview-estimate")).toContainText("Fixture estimate: fictional driving times.");
+  await expect(page.getByTestId("preview-estimate")).toContainText("3 fetched");
 
   await page.getByRole("button", { name: "Save plan" }).click();
   await expect(page.getByTestId("trip-status")).toContainText("Plan saved");
@@ -155,6 +156,16 @@ test("L-03: keyboard search, confirm, register, preview, save and reload, with f
   await expect(page.getByTestId("saved-assignments").getByRole("article", { name: "Dana" }).getByRole("listitem"))
     .toHaveText(/Pat.*extra 3 min 50 s/);
   await expect(page.getByTestId("trip-venue")).toContainText("Fixture data");
+  await expect(page.getByTestId("saved-estimate")).toContainText("0 predicted base credits");
+  const visitor = await browser.newPage();
+  try {
+    await visitor.goto(page.url());
+    await expect(visitor.getByTestId("saved-estimate")).toContainText("GroupRide fixture data");
+    await expect(visitor.getByTestId("saved-estimate")).not.toContainText(/Observed|fetched|credits/);
+    await expect(visitor.getByTestId("saved-assignments")).toContainText("extra 3 min 50 s");
+  } finally {
+    await visitor.close();
+  }
   expect(external).toEqual([]); // the whole workflow stayed on loopback
 });
 
@@ -485,4 +496,61 @@ test("L-18: live-format fixture credits remain visible on suggestions, previews 
   await page.reload();
   await credits("saved-estimate");
   expect(external).toEqual([]);
+});
+
+test("ISSUE-133: an open trip drops estimate details on session loss and ignores a delayed owner preview", async ({ page }) => {
+  await createAddressTrip(page, "Session visibility");
+  const button = page.getByRole("button", { name: "Preview", exact: true });
+  const estimate = page.getByTestId("preview-estimate");
+  const context = page.context();
+  const workspace = (await context.cookies()).find(cookie => cookie.name === "groupride_workspace")!;
+  await button.click();
+  await expect(estimate).toContainText("predicted base credits");
+  const currentVersion = await version(page);
+
+  const loseSession = async () => {
+    const redacted = page.waitForResponse(async response => response.url() === page.url().replace("/trips/", "/api/trips/")
+      && response.request().method() === "GET" && response.ok()
+      && (await response.json()).canViewEstimate === false);
+    await context.clearCookies({ name: workspace.name });
+    await redacted;
+  };
+  await loseSession();
+  await expect(estimate).not.toContainText(/predicted base credits|Observed|fetched/);
+  await expect(estimate).toContainText("fictional driving times");
+  await expect(page.getByTestId("trip-status")).toHaveAttribute("data-version", String(currentVersion));
+
+  const restored = page.waitForResponse(async response => response.url() === page.url().replace("/trips/", "/api/trips/")
+    && response.request().method() === "GET" && response.ok()
+    && (await response.json()).canViewEstimate === true);
+  await context.addCookies([workspace]);
+  await restored;
+
+  let deliver!: () => void;
+  const held = new Promise<void>(resolve => { deliver = resolve; });
+  let ready!: () => void;
+  const fetched = new Promise<void>(resolve => { ready = resolve; });
+  let finish!: () => void;
+  const finished = new Promise<void>(resolve => { finish = resolve; });
+  await page.route("**/match/preview", async route => {
+    try {
+      const response = await route.fetch();
+      expect(await response.json()).toMatchObject({ estimate: { predictedBaseCredits: 0 } });
+      ready();
+      await held;
+      await route.fulfill({ response }).catch(() => {}); // generation change can abort the browser request
+    } finally {
+      finish();
+    }
+  });
+  try {
+    await button.click();
+    await fetched;
+    await loseSession();
+    await expect(button).toBeEnabled();
+  } finally {
+    deliver();
+    await finished;
+  }
+  await expect(estimate).toHaveCount(0);
 });

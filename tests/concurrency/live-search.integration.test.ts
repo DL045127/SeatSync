@@ -1,3 +1,4 @@
+import { ownerPreview } from "./helpers/workspace.ts";
 // Pilot rehearsal against a single loopback HTTP provider, including the same
 // search tokens and durable writes that the browser uses.
 import { setTimeout as delay } from "node:timers/promises";
@@ -698,7 +699,7 @@ test("D pilot rehearsal: signed US search, venue bias, matrix, disconnected rema
     vi.stubEnv("GROUPRIDE_ADDRESS_PROVIDER", "off");
     expect((await editDriver(pool, trip, (driver.body as { id: string }).id, key(),
       { baseVersion: first.baseVersion, seatCapacity: 1 })).httpStatus).toBe(200);
-    const next = (await publishPreview(pool, trip)).body;
+    const next = (await ownerPreview(pool, trip)).body;
     expect(next.estimate?.legs).toMatchObject({ fetched: 0, reused: 3 });
     const requestKey = key();
     const save = () => commitPreview(pool, trip, requestKey, { previewId: next.previewId });

@@ -3,7 +3,7 @@
 // the shared keyed-mutation helper. Roster changes follow whole-plan
 // invalidation (docs/ARCHITECTURE.md sections 4 and 6).
 
-import { requireWorkspace } from "../workspaces/service.ts";
+import { requireWorkspace, hasWorkspaceSession } from "../workspaces/service.ts";
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { StoredDataError, TerminalBusinessError, TransientFailure } from "../contracts/errors.ts";
@@ -70,6 +70,7 @@ export interface TripSnapshot {
   venue: LocationView | null;
   /** The committed plan's public estimate summary (address trips with a saved plan). */
   estimate: EstimateSummary | null;
+  canViewEstimate?: boolean;
   status: "open" | "assigned" | "needs_rematch";
   version: number;
   planVersion: number | null;
@@ -125,6 +126,7 @@ const canonicalZoneIds: ReadonlySet<string> = new Set(
 export async function getTripSnapshot(
   pool: Pool,
   tripIdRaw: string,
+  workspaceSecret?: string,
 ): Promise<TripSnapshot | undefined> {
   const tripId = normalizeUuid(tripIdRaw);
   return withTransaction(pool, "read", async (client) => {
@@ -146,6 +148,9 @@ export async function getTripSnapshot(
     // the row that holds it (its own recorded policy, which may be an OLDER policy than today's,
     // so a saved plan stays readable after an upgrade) and the trip's provider, and must be
     // consistent in itself.
+    const canViewEstimate = trip.location_mode === "address"
+      ? await hasWorkspaceSession(client, trip.workspace_id, workspaceSecret)
+      : undefined;
     let estimate: EstimateSummary | null = null;
     if (trip.location_mode === "address" && trip.committed_preview_id) {
       const stored = await repo.findPreviewSummary(client, tripId, trip.committed_preview_id);
@@ -155,10 +160,13 @@ export async function getTripSnapshot(
       estimate = parseSummary(stored.summary, {
         routingPolicy: stored.routingPolicy,
         provider: tripProvider(trip),
-        algorithmVersion: trip.algorithm_version ?? undefined,
+        algorithmVersion: stored.algorithmVersion,
+        allowFirstSchema: true,
       });
+      if (trip.algorithm_version !== stored.algorithmVersion) throw new StoredDataError("Saved plan identifier disagrees with its preview.");
+      if (!canViewEstimate) estimate = null;
     }
-    return toSnapshot(trip, drivers, requests, assignments, estimate);
+    return toSnapshot(trip, drivers, requests, assignments, estimate, canViewEstimate);
   });
 }
 
@@ -183,6 +191,7 @@ function toSnapshot(
   requests: repo.RequestRow[],
   assignments: repo.AssignmentRow[],
   estimate: EstimateSummary | null,
+  canViewEstimate: boolean | undefined,
 ): TripSnapshot {
   const totalCost = assignments.reduce((s, a) => s + a.pickup_cost, 0);
   const seatsAvailable = drivers
@@ -198,6 +207,7 @@ function toSnapshot(
     costUnit: trip.location_mode === "address" ? "detour_seconds" : "zone_cost",
     venue: trip.location_mode === "address" ? viewOf(trip.venue_location) : null,
     estimate,
+    ...(canViewEstimate !== undefined ? { canViewEstimate } : {}),
     status: trip.status,
     version: trip.version,
     planVersion: trip.plan_version,

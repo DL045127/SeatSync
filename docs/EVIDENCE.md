@@ -894,6 +894,54 @@ Two additional temporary variants of the [handoff regression](../tests/concurren
 
 REUSE-1.3 passed independent technical review. The next checkpoint is REUSE-1.4. Student course inspection remains pending.
 
+### REUSE-1.4 publication, compatibility and display
+
+The student asked Codex to proceed from REUSE-1.3 at `4602d0e`. This episode covers versioned estimate evidence, legacy save and replay, owner-scoped preview and dashboard details, the integrated routing measurements and regression checks. Student review is pending.
+
+- SC-02 exercises the owner, another workspace and a request without a cookie through the preview POST and dashboard GET routes. It checks the original workspace-backed preview, the next roster version after those observations become trip evidence, stored winners and saved plans. Deleting the workspace clears ownership while keeping the preview, assignments, detours and attribution readable. The upgrade case also checks ownerless preview and dashboard responses.
+- SC-03 imports four fictional rows emitted by the archived `4602d0e` publisher into a pre-workspace schema. After migration it publishes and rereads a current preview beside the pending version-2 row with routing off. Saving the version-2 row records its original identifier, same-key replay returns its receipt, and reload preserves one assignment at 230 seconds. A separate PostgreSQL case changes one required origin from `trip` to `store` and verifies Save fails without publishing a plan. Existing policy-upgrade checks cover `ALGORITHM_CHANGED`.
+- SC-16 sends a 1×1 and a 2×1 matrix to the counting provider for two riders at one pickup. The summary records five fetched logical legs and three predicted base credits. Commit and reload preserve both riders and the 462-second total.
+- Version 3 records origins on dormant retained legs as well as required legs. Only required legs contribute to the summary. A later preview treats a published provider observation as `trip`, and observations handed off before publication keep their original origin. The browser displays the owner summary above the assignments. Dashboard and stored-hit reads omit the private evidence column.
+
+The full concurrency suite passed 344 PostgreSQL tests. A final focused rerun passed all 11 selected SC-02, SC-03, SC-04 and SC-16 cases after sharing the pricing function between planning and summary validation. The database guard, two setup checks, 477 unit tests, 71 matching tests, lint and typecheck passed. The test database was initially stopped. Starting its existing Compose service restored connectivity. All routing verification used fictional settings and zero live Geoapify requests. The first Chromium run passed 50 workflows and failed the new visitor attribution assertion because its capitalization differed from the rendered source label. After correcting the assertion, the production build and all 51 Chromium workflows passed. Implementation verification is complete. Independent checkpoint review is pending.
+
+**Integrated SC-13 routing measurements.** Node 24.22.3, local PostgreSQL, counting loopback provider, 10 warmups and 100 timed previews per roster. Each fresh preview has venue-leg store hits and driver-to-pickup misses. The test verifies the logical counts and persisted pair count on every iteration. The read includes query and mapping of results. Pricing includes forming and comparing all three plans and indexing the selected rectangles. The optional write includes checkout, generation and ownership checks, upsert, cleanup and commit. All timings below are p95 in milliseconds. The place-list measurement belongs to REUSE-2.
+
+| Drivers × pickups | Store read | Matrix pricing | Optional write |
+|---|---:|---:|---:|
+| 2 × 5 | 1.36 | 0.14 | 17.02 |
+| 20 × 50 | 4.65 | 4.02 | 31.05 |
+
+[Route and corruption checks](../tests/concurrency/travel-times.integration.test.ts) · [Upgrade check](../tests/concurrency/address-reset-upgrade.integration.test.ts) · [Archived fixture](../tests/concurrency/helpers/legacy-address-preview.json) · [Loopback routing checks](../tests/concurrency/geoapify.integration.test.ts)
+
+### Independent review of REUSE-1.4
+
+Reviewed the working diff over `4602d0e`. On Node 24 the 11 selected SC-02, SC-03, SC-04 and SC-16 PostgreSQL tests passed on the designated database with fixture or loopback routing. The sandbox initially denied the database connection. Typecheck and all 205 address-field-poison cases also passed. The full suites above belong to the implementation run.
+
+- ISSUE-133. A direct run of the production trip reducer accepted an owner preview at version 4, then a redacted dashboard at version 4. The resulting snapshot had a null estimate while the preview still held 11 predicted base credits. The page renders that retained estimate after its polling refresh. Verify session loss in an already-open tab and a delayed owner preview arriving after the refresh.
+- ISSUE-134. Code inspection found that the preview response copies its attribution from the venue location. A Geoapify place can name just its upstream address source there. The web page separately renders Geoapify, OpenStreetMap and the active location credits. Check the API response using distinct venue and pickup sources.
+- ISSUE-135. The upgrade test removes migrations 006 and 007 but leaves 008 and 009 applied. Its archived participant rows include the post-009 history fields. The passing Save and replay exercise a real v2 payload, while the pre-workspace migration check still needs a database at migration 005 with 006 through 009 applied in order.
+
+Independent signoff remains open. Student inspection is pending.
+
+### REUSE-1.4 corrections for ISSUE-133–135
+
+The student asked Codex to fix same-tab estimate redaction, preview attribution and the migration-005 upgrade check on the REUSE-1.4 working diff over `4602d0e`. Student review is pending.
+
+- ISSUE-133. Address dashboards report estimate visibility for the current session even with an open trip. The reducer strips estimates when access is lost without clearing the same-version public plan. It advances the preview generation on loss, causing the page to abort pending requests and the reducer to reject late replies even if access returns. A preview received without verified dashboard access is also stripped. [Reducer regression](../tests/unit/reducer.test.ts) · [Open-tab workflow](../tests/e2e/address.spec.ts)
+- ISSUE-134. Fresh previews and stored winners return Geoapify, OpenStreetMap and all distinct active address-source credits. The API reads only the attribution labels from participant locations. The browser shares the credit rules and renders the provider links. The loopback test uses distinct venue, driver and pickup sources and compares owner and visitor responses. [Preview response check](../tests/concurrency/geoapify.integration.test.ts)
+- ISSUE-135. The SC-02/03 test starts with migration records 001–005 and drops the later workspace tables, location-history table and participant history fields before loading the archived version-2 rows. The fixture is projected onto migration-005 columns. The normal migrator applies 006–009, creates the participant history baselines and preserves the legacy preview for Save and same-key replay. The test also checks the current stored winner and reloaded saved dashboard. [Upgrade check](../tests/concurrency/address-reset-upgrade.integration.test.ts)
+
+The correction diff passed all 345 PostgreSQL concurrency tests and all 52 Chromium workflows on the designated test database. Chromium ran a fresh production build, and the open-tab regression passed with the same trip version before and after session loss. All 479 unit tests, the final 18-case reducer rerun, 71 matching tests, two setup checks, lint, typecheck and `git diff --check` passed. Routing used fixtures and the counting loopback provider with zero live Geoapify requests. Independent correction signoff remains pending.
+
+### Independent signoff on the REUSE-1.4 corrections
+
+Reviewed the uncommitted corrections over `4602d0e`. The 12 selected SC-02, SC-03, SC-04, SC-16 and ISSUE-134 PostgreSQL cases passed. The mixed-source case checked the fresh owner response and cached visitor response. The upgrade case applied migrations 006 through 009 from 005, checked both participant history baselines and reloaded the saved legacy plan with one rider at 230 seconds after receipt replay.
+
+Three Chromium workflows passed against a fresh production build in an isolated copy. L-03 exercised Save and reload and visitor display. L-18 verified the provider links and source credit. The ISSUE-133 case removed the cookie in an open tab, observed redaction at the same roster version and delivered a delayed owner response after access loss. All 479 unit tests, lint and typecheck also passed independently. The full 345 PostgreSQL and 52 Chromium results belong to the implementation run. All routing in this review used fictional data and fixture or loopback providers.
+
+A separate direct check of `addressAttribution` with the source label `© OpenStreetMap contributors` produced the same credit twice. ISSUE-136 tracks this display defect. All required credits were present. ISSUE-133–135 and REUSE-1.4 pass independent technical review. REUSE-2 is next and student inspection remains pending.
+
 ## Checkpoint D pilot preparation
 
 The student asked Codex to proceed from committed C (`2b50353`). This episode covers D1 attribution on suggestions, previews and saved estimates, and preparing the Geoapify search path against fictional provider responses. Live L-19 measurements depend on the owner’s L-18 project and credit confirmation. Student inspection is pending.

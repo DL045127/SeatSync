@@ -43,6 +43,9 @@ interface MatchResult {
   totalCost: number;
 }
 interface Estimate {
+  origins?: { store: number; trip: number; fetched: number; local: number };
+  requests?: [number, number][];
+  predictedBaseCredits?: number;
   provider: string;
   observedFrom: string | null;
   observedTo: string | null;
@@ -112,14 +115,17 @@ const departureFormat = new Intl.DateTimeFormat("en-US", {
   dateStyle: "medium", timeStyle: "short", timeZone: "UTC",
 });
 
-function EstimateDetails({ estimate, snapshot, saved = false }: { estimate: Estimate; snapshot: Snapshot; saved?: boolean }) {
+function EstimateDetails({ estimate, snapshot, saved = false }: { estimate?: Estimate | null; snapshot: Snapshot; saved?: boolean }) {
   const locations = [snapshot.venue, ...snapshot.drivers.filter(d => d.active).map(d => d.location),
     ...snapshot.requests.filter(r => r.active).map(r => r.location)];
+  const provider = estimate?.provider ?? snapshot.venue?.provider ?? "";
   return <p data-testid={saved ? "saved-estimate" : "preview-estimate"}>
     {saved ? "Saved estimate. " : ""}
-    {estimate.provider === "fixture" ? "Fixture estimate: fictional driving times. " : "Estimated driving times. "}
-    {estimate.observedFrom ? `Observed ${estimate.observedFrom}. ` : "No provider observations. "}
-    <Attribution provider={estimate.provider} sources={locations.flatMap(l => l ? [l.attribution] : [])} />
+    {provider === "fixture" ? "Fixture estimate: fictional driving times. " : "Estimated driving times. "}
+    {estimate?.observedFrom && `Observed ${estimate.observedFrom}${estimate.observedTo && estimate.observedTo !== estimate.observedFrom ? ` to ${estimate.observedTo}` : ""}. `}
+    {estimate?.origins && `${estimate.origins.store} reused stored estimates, ${estimate.origins.trip} from this trip, ${estimate.origins.fetched} fetched, ${estimate.origins.local} local. `}
+    {estimate?.requests && `${estimate.requests.length} matrix requests, ${estimate.predictedBaseCredits} predicted base credits. `}
+    <Attribution provider={provider} sources={locations.flatMap(l => l ? [l.attribution] : [])} />
   </p>;
 }
 
@@ -639,7 +645,7 @@ function TripDashboard({ tripId }: { tripId: string }) {
                     : `cost ${previewDetail.greedy.totalCost}`}
                   .
                 </p>
-                {previewDetail.estimate ? (
+                {previewDetail.costUnit === "detour_seconds" ? (
                   <EstimateDetails estimate={previewDetail.estimate} snapshot={snapshot} />
                 ) : null}
                 <PlanCards assignments={previewDetail.optimal.assignments} drivers={activeDrivers}
@@ -670,7 +676,7 @@ function TripDashboard({ tripId }: { tripId: string }) {
                 <h2>Saved plan</h2>
                 <button type="button" disabled={!!pending || storageBlocked} onClick={clearSavedPlan}>Clear plan</button>
               </div>
-              {snapshot.estimate && <EstimateDetails estimate={snapshot.estimate} snapshot={snapshot} saved />}
+              {snapshot.locationMode === "address" && <EstimateDetails estimate={snapshot.estimate} snapshot={snapshot} saved />}
               <PlanCards assignments={snapshot.assignments.map(({ requestId, driverId, pickupCost }) =>
                 ({ passengerId: requestId, driverId, cost: pickupCost }))}
                 drivers={activeDrivers} passengers={activePassengers} unit={snapshot.costUnit} saved />

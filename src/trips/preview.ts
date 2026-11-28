@@ -38,13 +38,14 @@ import {
   routingPolicyFor,
 } from "../routing/index.ts";
 import {
-  addressAlgorithmId,
+  addressAlgorithmId, EVIDENCE_SCHEMA, LEGACY_SCHEMA,
   parseSummary,
   validateCandidate,
   type EstimateSummary,
 } from "./address-evidence.ts";
 import { addressCounters } from "./address-metrics.ts";
-import { toAddressRoster, tripProvider } from "./address-roster.ts";
+import { addressAttribution } from "../locations/attribution.ts";
+import { toAddressRoster, tripProvider, venueOf } from "./address-roster.ts";
 import { assertResultMatchesRoster, pickResult, type RosterFacts } from "./preview-integrity.ts";
 import { computeAddressPreview, type AddressPreviewComputation } from "./address-preview.ts";
 import * as repo from "./repository.ts";
@@ -86,6 +87,7 @@ export interface PreviewResponse {
     locationMode?: "address";
     costUnit?: "detour_seconds";
     estimate?: EstimateSummary;
+    attribution?: string;
   };
 }
 
@@ -190,7 +192,16 @@ function validResult(value: unknown): value is MatchingResult {
 interface ResponseContext {
   facts: RosterFacts;
   /** Present for an address trip: its pinned provider and the CURRENT routing policy for it. */
-  address?: { provider: ProviderName; policyId: string };
+  address?: { provider: ProviderName; policyId: string; attribution: string; owner: boolean };
+}
+
+async function addressResponseContext(client: PoolClient, trip: repo.TripRow, secret?: string) {
+  if (trip.location_mode !== "address") return undefined;
+  const { provider, attribution } = venueOf(trip);
+  const sources = await repo.listParticipantAttributions(client, trip.id);
+  return { provider, attribution: addressAttribution(provider, [attribution, ...sources]).map(({ text, prefix }) => (prefix ?? "") + text).join(" · "),
+    policyId: routingPolicyFor(provider),
+    owner: await hasWorkspaceSession(client, trip.workspace_id, secret) };
 }
 
 /**
@@ -224,11 +235,13 @@ function toResponse(preview: repo.PreviewRow, context: ResponseContext): Preview
     // never loaded here (it is checked on publication and at commit).
     body.locationMode = "address";
     body.costUnit = "detour_seconds";
-    body.estimate = parseSummary(preview.summary, {
+    body.attribution = context.address.attribution;
+    const estimate = parseSummary(preview.summary, {
       routingPolicy: context.address.policyId,
       provider: context.address.provider,
       algorithmVersion: preview.algorithm_version,
     });
+    if (context.address.owner) body.estimate = estimate;
   }
   return { httpStatus: 200, body };
 }
@@ -266,9 +279,13 @@ async function readReuseCandidate(
   const legacy = typeof schema === "string" ? LEGACY_ALGORITHMS.get(schema)?.(policyId) : undefined;
   if (legacy !== undefined && row.algorithmVersion === legacy) return { legs: new Map(), historicalPoints };
   try {
+    if ((schema !== EVIDENCE_SCHEMA && schema !== LEGACY_SCHEMA) || row.algorithmVersion !== addressAlgorithmId(policyId, schema)) {
+      throw new AddressEvidenceError("The reuse candidate has an incompatible identifier.");
+    }
     const legs = validateCandidate(row.evidence, roster, policyId, {
       baseVersion: row.baseVersion, since: locationHistorySince, replacements: history,
     });
+    for (const leg of legs.values()) leg.origin = leg.source === "provider" ? "trip" : "local";
     return { legs, historicalPoints };
   } catch (error) {
     if (!(error instanceof AddressEvidenceError)) throw error;
@@ -332,9 +349,7 @@ async function publishPreviewInner(
       // A stored hit is judged against the roster at its version before it is served.
       hit = {
         facts: await repo.listParticipantFacts(client, tripId),
-        address: provider
-          ? { provider, policyId: routingPolicyFor(provider) }
-          : undefined,
+        address: await addressResponseContext(client, trip, workspaceSecret),
       };
     } else {
       if (provider) {
@@ -405,7 +420,7 @@ async function publishPreviewInner(
         const row = await repo.findPreviewByKey(client, tripId, version, snapshot.algorithm);
         if (row) return toResponse(row, {
           facts: await repo.listParticipantFacts(client, tripId),
-          address: { provider: "geoapify", policyId: livePolicy },
+          address: await addressResponseContext(client, trip, workspaceSecret),
         });
       }, deadline);
       if (winner) {
@@ -543,7 +558,7 @@ async function publishPreviewInner(
       // same way before it is returned.
       return toResponse(preview, {
         facts: await repo.listParticipantFacts(client, tripId),
-        address: snapshot.provider ? { provider: snapshot.provider, policyId: routingPolicyFor(snapshot.provider) } : undefined,
+        address: await addressResponseContext(client, trip, workspaceSecret),
       });
     }, deadline);
     if (livePolicy) notifyPublished(tripId, version, livePolicy);

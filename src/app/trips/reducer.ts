@@ -17,7 +17,8 @@ export interface TripSnapshotView {
   id: string;
   version: number;
   status: "open" | "assigned" | "needs_rematch";
-  // The component carries the full snapshot; the reducer only needs id/version.
+  canViewEstimate?: boolean;
+  // The component carries the full snapshot.
   [key: string]: unknown;
 }
 
@@ -25,6 +26,7 @@ export interface PreviewView {
   previewId: string;
   baseVersion: number;
   algorithmVersion: string;
+  estimate?: unknown;
   [key: string]: unknown;
 }
 
@@ -109,11 +111,19 @@ export function tripReducer(state: TripState, action: TripAction): TripState {
   const next = reduceTrip(state, action);
   // Learning a newer roster version supersedes outstanding work in the same
   // transition that removes its saveable preview.
-  if (next.highestObservedVersion > state.highestObservedVersion && state.previewStatus === "pending") {
+  if (next.highestObservedVersion > state.highestObservedVersion && state.previewStatus === "pending"
+      && next.previewGeneration === state.previewGeneration) {
     return { ...next, previewGeneration: next.previewGeneration + 1,
       previewStatus: next.previewStatus === "retry" ? "retry" : "idle" };
   }
   return next;
+}
+
+function visiblePreview(snapshot: TripSnapshotView | null, preview: PreviewView | null): PreviewView | null {
+  if (!preview || snapshot?.canViewEstimate === true || !("estimate" in preview)) return preview;
+  const publicPreview = { ...preview };
+  delete publicPreview.estimate;
+  return publicPreview;
 }
 
 function reduceTrip(state: TripState, action: TripAction): TripState {
@@ -144,7 +154,11 @@ function reduceTrip(state: TripState, action: TripAction): TripState {
         action.snapshot.version >= state.highestObservedVersion;
       const nextSnapshot = dataAcceptable ? action.snapshot : state.snapshot;
       const { snapshot, preview } = reconcile(floor, nextSnapshot, state.preview);
-      return { ...state, snapshot, preview, highestObservedVersion: floor };
+      const lostAccess = state.snapshot?.canViewEstimate === true && snapshot !== null && snapshot.canViewEstimate !== true;
+      return {
+        ...state, snapshot, preview: visiblePreview(snapshot, preview), highestObservedVersion: floor,
+        ...(lostAccess ? { previewGeneration: state.previewGeneration + 1, previewStatus: "idle" } : {}),
+      };
     }
 
     case "preview/received": {
@@ -164,7 +178,7 @@ function reduceTrip(state: TripState, action: TripAction): TripState {
         return { ...state, snapshot, preview, highestObservedVersion: floor,
           previewStatus: action.generation === state.previewGeneration && state.previewStatus === "pending" ? "retry" : state.previewStatus };
       }
-      return { ...state, preview: action.preview, highestObservedVersion: floor, previewStatus: "idle" };
+      return { ...state, preview: visiblePreview(state.snapshot, action.preview), highestObservedVersion: floor, previewStatus: "idle" };
     }
 
     case "mutation/start": {

@@ -1,9 +1,11 @@
+import { Fragment } from "react";
+import { addressAttribution } from "../../locations/attribution.ts";
+
 export function Attribution({ provider, sources }: { provider: string; sources: string[] }) {
-  const credits = [...new Set(sources.filter(Boolean))].join(" · ");
-  if (provider !== "geoapify") return <>{credits}</>;
-  return <>
-    Powered by <a href="https://www.geoapify.com/">Geoapify</a>
-    {" · "}<a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a>
-    {credits && credits !== "Geoapify" ? ` · ${credits}` : ""}
-  </>;
+  return <>{addressAttribution(provider, sources).map(({ text, href, prefix }, index) => (
+    <Fragment key={index}>
+      {index > 0 && " · "}
+      {prefix}{href ? <a href={href}>{text}</a> : text}
+    </Fragment>
+  ))}</>;
 }

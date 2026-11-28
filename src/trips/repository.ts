@@ -503,13 +503,13 @@ export async function findPreviewSummary(
   client: PoolClient,
   tripId: string,
   previewId: string,
-): Promise<{ summary: unknown; routingPolicy: string | null } | undefined> {
-  const result = await client.query<{ summary: unknown; routing_policy: string | null }>(
-    "SELECT summary, routing_policy FROM match_previews WHERE trip_id = $1 AND id = $2",
+): Promise<{ summary: unknown; algorithmVersion: string; routingPolicy: string | null } | undefined> {
+  const result = await client.query<{ summary: unknown; algorithm_version: string; routing_policy: string | null }>(
+    "SELECT summary, algorithm_version, routing_policy FROM match_previews WHERE trip_id = $1 AND id = $2",
     [tripId, previewId],
   );
   const row = result.rows[0];
-  return row && { summary: row.summary, routingPolicy: row.routing_policy };
+  return row && { summary: row.summary, algorithmVersion: row.algorithm_version, routingPolicy: row.routing_policy };
 }
 
 /**
@@ -534,6 +534,17 @@ export async function listParticipantFacts(
     drivers: drivers.rows.map((d) => ({ id: d.id, seats: d.seat_capacity, active: d.active })),
     passengers: passengers.rows,
   };
+}
+
+/** Read only the attribution labels for the active address roster. */
+export async function listParticipantAttributions(client: PoolClient, tripId: string): Promise<string[]> {
+  const { rows } = await client.query<{ attribution: string }>(
+    `SELECT location->>'attribution' AS attribution FROM drivers WHERE trip_id = $1 AND active
+     UNION
+     SELECT location->>'attribution' AS attribution FROM ride_requests WHERE trip_id = $1 AND active
+     ORDER BY attribution`, [tripId],
+  );
+  return rows.map(row => row.attribution);
 }
 
 /** Load a preview's private routing evidence. Used by commit only. */

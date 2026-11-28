@@ -16,7 +16,7 @@ import {
 } from "../matching/index.ts";
 import { projectAddressMatchInput } from "../matching/address.ts";
 import { routingPolicyFor } from "../routing/index.ts";
-import { assertSummaryMatchesEvidence, parseSummary, validateEvidence } from "./address-evidence.ts";
+import { addressAlgorithmId, EVIDENCE_SCHEMA, LEGACY_SCHEMA, assertSummaryMatchesEvidence, parseSummary, validateEvidence } from "./address-evidence.ts";
 import { toAddressRoster, tripProvider } from "./address-roster.ts";
 import { type AppliedResult, type MutationResponse, runKeyedMutation } from "./mutation.ts";
 import { expectedAlgorithm } from "./preview.ts";
@@ -62,7 +62,8 @@ export function commitPreview(
       // A superseded algorithm cannot commit (old success receipts still replay).
       // The expected identifier depends on the trip's mode and provider policy.
       const algorithm = expectedAlgorithm(trip);
-      if (preview.algorithm_version !== algorithm) {
+      const legacy = trip.location_mode === "address" && preview.algorithm_version === addressAlgorithmId(routingPolicyFor(tripProvider(trip)), LEGACY_SCHEMA);
+      if (preview.algorithm_version !== algorithm && !legacy) {
         throw new TerminalBusinessError(
           409,
           "ALGORITHM_CHANGED",
@@ -95,8 +96,12 @@ export function commitPreview(
         const addressRoster = toAddressRoster(trip, drivers, requests);
         const provider = tripProvider(trip);
         const policy = routingPolicyFor(provider);
+        const evidence = await repo.findPreviewEvidence(client, tripId, preview.id);
+        if ((evidence as { schema?: unknown } | null)?.schema !== (legacy ? LEGACY_SCHEMA : EVIDENCE_SCHEMA)) {
+          throw new Error("Stored evidence disagrees with the preview identifier.");
+        }
         const legs = validateEvidence(
-          await repo.findPreviewEvidence(client, tripId, preview.id),
+          evidence,
           addressRoster,
           policy,
         );
@@ -121,7 +126,7 @@ export function commitPreview(
       await repo.commitPlan(client, {
         tripId,
         previewId: preview.id,
-        algorithmVersion: algorithm,
+        algorithmVersion: preview.algorithm_version,
         committedVersion,
         assignments: optimal.assignments.map((a) => ({
           requestId: a.passengerId,

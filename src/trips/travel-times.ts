@@ -91,7 +91,7 @@ export async function readTravelTimes(
     const rows = new Map(result.rows.map(row => [legKey(row.from_point, row.to_point), row]));
     for (const pair of pairs) {
       const row = rows.get(pointKey(pair));
-      if (row) legs.set(idKey(pair), { from: pair.from.id, to: pair.to.id, seconds: row.seconds,
+      if (row) legs.set(idKey(pair), { origin: "store", from: pair.from.id, to: pair.to.id, seconds: row.seconds,
         observedAt: row.observed_at.toISOString(), source: "provider" });
     }
   } catch (error) {

@@ -8,6 +8,7 @@ import {
   CommitOutcomeUnknown,
   CommitRetryable,
 } from "../../../../db/transaction.ts";
+import { workspaceSecret } from "../../../../workspaces/service.ts";
 import { getTripSnapshot } from "../../../../trips/service.ts";
 
 export const runtime = "nodejs";
@@ -21,12 +22,12 @@ function json(body: unknown, status: number): Response {
 }
 
 export async function GET(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ tripId: string }> },
 ): Promise<Response> {
   const { tripId } = await params;
   try {
-    const snapshot = await getTripSnapshot(appPool(), tripId);
+    const snapshot = await getTripSnapshot(appPool(), tripId, workspaceSecret(request));
     if (!snapshot) {
       return json(
         { error: { code: "NOT_FOUND", message: "Trip not found.", requestId: randomUUID() } },

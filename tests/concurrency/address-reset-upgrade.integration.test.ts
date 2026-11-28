@@ -1,3 +1,4 @@
+import { ownerPreview } from "./helpers/workspace.ts";
 import { bootstrapWorkspace, workspaceCookie } from "../../src/workspaces/service.ts";
 // L-01 (dataset generation, reset outcomes, key lifecycle) and L-02 (upgrade of
 // a W6 database) against real PostgreSQL. Each reset runs with NO app session
@@ -516,7 +517,7 @@ test("ISSUE-129: upgrading old endpoint history requires a new verified preview"
   process.env.GROUPRIDE_ADDRESS_PROVIDER = "off";
   await expect(publishPreview(reopened, tripId)).rejects.toMatchObject({ code: "ROUTING_UNAVAILABLE" });
   process.env.GROUPRIDE_ADDRESS_PROVIDER = "fixture";
-  const fresh = await publishPreview(reopened, tripId);
+  const fresh = await ownerPreview(reopened, tripId);
   expect(fresh.body.optimal.totalCost).toBe(64);
   expect(fresh.body.estimate?.legs).toMatchObject({ fetched: 3, reused: 0 });
 });
@@ -636,4 +637,54 @@ test("rotation validates the PostgreSQL version range and preserves the same-ver
   } finally {
     await __resetAppPoolForTests();
   }
+});
+
+test("SC-02/03: a pre-workspace trip preserves a pending v2 preview across upgrade and Save", async () => {
+  // These four rows came from the production publisher at 4602d0e with fictional catalog selections.
+  const fixture = JSON.parse(readFileSync(new URL("./helpers/legacy-address-preview.json", import.meta.url), "utf8"));
+  const admin = await quiesce();
+  await admin.query(`
+    ALTER TABLE trips DROP COLUMN workspace_id;
+    ALTER TABLE drivers DROP COLUMN location_history_since;
+    ALTER TABLE ride_requests DROP COLUMN location_history_since;
+    DROP TABLE participant_location_history;
+    DROP TABLE travel_times, saved_places, place_passes, workspace_sessions, workspaces;
+    DELETE FROM schema_migrations WHERE name >= '006';
+  `);
+  const migrations = async () => (await admin.query<{ name: string }>(
+    "SELECT name FROM schema_migrations ORDER BY name",
+  )).rows.map(({ name }) => name.slice(0, 3));
+  expect(await migrations()).toEqual(["001", "002", "003", "004", "005"]);
+  for (const table of ["trips", "drivers", "ride_requests", "match_previews"]) {
+    await admin.query(`INSERT INTO ${table} SELECT * FROM jsonb_populate_record(NULL::${table},$1::jsonb)`, [fixture[table]]);
+  }
+  await runSetup(SETUP, testDatabase, "migrate");
+  expect(await migrations()).toEqual(["001", "002", "003", "004", "005", "006", "007", "008", "009"]);
+  expect((await admin.query("SELECT location_history_since FROM drivers WHERE trip_id=$1", [fixture.trips.id])).rows)
+    .toEqual([{ location_history_since: fixture.trips.version }]);
+  expect((await admin.query("SELECT location_history_since FROM ride_requests WHERE trip_id=$1", [fixture.trips.id])).rows)
+    .toEqual([{ location_history_since: fixture.trips.version }]);
+  const p = await reopen();
+  const id = fixture.trips.id;
+  const old = fixture.match_previews;
+  const stranger = await bootstrapWorkspace(p);
+  process.env.GROUPRIDE_ADDRESS_PROVIDER = "off";
+  const current = await publishPreview(p, id, undefined, stranger.secret);
+  expect(current.body.previewId).not.toBe(old.id);
+  expect(current.body.estimate).toBeUndefined();
+  expect(current.body.attribution).toBeTruthy();
+  expect(current.body.optimal).toEqual(old.optimal_result);
+  const hit = await publishPreview(p, id, undefined, stranger.secret);
+  expect(hit.body).toEqual(current.body);
+  const stats = await p.query("SELECT summary FROM match_previews WHERE id=$1", [hit.body.previewId]);
+  expect(stats.rows[0].summary).toMatchObject({ origins: { trip: 3 }, requests: [] });
+  const operation = key();
+  const save = () => commitPreview(p, id, operation, { previewId: old.id });
+  const result = await save();
+  expect(result.httpStatus).toBe(200);
+  expect(await save()).toMatchObject({ replayed: true, body: result.body });
+  expect(await getTripSnapshot(p, id, stranger.secret)).toMatchObject({
+    algorithmVersion: old.algorithm_version, committedPreviewId: old.id, estimate: null, canViewEstimate: false,
+    venue: { attribution: expect.any(String) }, totals: { matched: 1, totalCost: 230 },
+  });
 });

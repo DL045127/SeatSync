@@ -50,6 +50,7 @@ const POISON: Record<string, unknown[]> = {
   seats: [-1, 9, 1.5, "1", null],
   maxDetourMinutes: [-1, 121, 1.5, "30", null],
   seconds: [-1, 1_000_001, "12", {}],
+  origin: ["other", "", 5, null],
   source: ["other", "", 5, null],
   observedAt: BAD_TIME,
   // summary
@@ -96,7 +97,7 @@ const evidenceValidators: Array<[string, (v: unknown) => unknown]> = [
 describe("every stored field is guarded", () => {
   test("the unpoisoned fixtures are valid for every validator (so rejections are caused by the poison)", () => {
     for (const [, run] of evidenceValidators) expect(() => run(evidence())).not.toThrow();
-    expect(() => parseSummary(summary(), { routingPolicy: POLICY, provider: "fixture", algorithmVersion: `x+${POLICY}` })).not.toThrow();
+    expect(() => parseSummary(summary(), { routingPolicy: POLICY, provider: "fixture", algorithmVersion: `mincostflow-v1+address-evidence-2+${POLICY}` })).not.toThrow();
   });
 
   test("no leaf field is missing from the poison table", () => {
@@ -145,4 +146,24 @@ describe("every stored field is guarded", () => {
       }
     });
   }
+});
+
+test("summary v2 pairs with evidence v3 and checks its matrix cost independently", () => {
+  const legacy = summary() as Record<string, unknown>;
+  const current = {
+    ...legacy, provider: "geoapify", version: 2,
+    origins: { fetched: 3, trip: 0, store: 0, local: 0 },
+    requests: [[1, 2]], predictedBaseCredits: 2,
+  };
+  const v3 = { algorithmVersion: `mincostflow-v1+address-evidence-3+${POLICY}` };
+  const v2 = { algorithmVersion: `mincostflow-v1+address-evidence-2+${POLICY}` };
+  const v1 = { algorithmVersion: `mincostflow-v1+address-evidence-1+${POLICY}` };
+  expect(parseSummary(current, v3)).toEqual(current);
+  expect(parseSummary(legacy, { ...v1, allowFirstSchema: true })).toEqual(legacy);
+  expect(() => parseSummary(legacy, v3)).toThrow();
+  expect(() => parseSummary(current, v2)).toThrow();
+  expect(() => parseSummary(current, { ...v1, allowFirstSchema: true })).toThrow();
+  expect(() => parseSummary({ ...current, predictedBaseCredits: 3 }, v3)).toThrow();
+  expect(() => parseSummary({ ...current, requests: [[50, 30]], predictedBaseCredits: 500 }, v3)).toThrow();
+  expect(() => parseSummary({ ...current, origins: { ...current.origins, trip: 1 } }, v3)).toThrow();
 });

@@ -4,13 +4,14 @@
 // offered for reuse, and at commit, where a corrupt row must fail safely and
 // leave the prior plan intact.
 //
-// Schema `address-evidence-2` stores the RETAINED legs: every directed leg the
+// Schemas 2 and 3 store the RETAINED legs: every directed leg the
 // solve required, plus the earlier observations still worth keeping for active
 // participants (notably a zero-seat driver who may regain capacity). Only the
 // required legs ever enter the projection.
 
 import { z } from "zod";
 import { StoredDataError } from "../contracts/errors.ts";
+import { matrixBaseCredits, type RequestShape } from "../routing/matrix.ts";
 import { ALGORITHM_VERSION } from "../matching/index.ts";
 import {
   AddressEvidenceError,
@@ -23,11 +24,13 @@ import {
   retentionPairs,
 } from "../matching/address.ts";
 
-export const EVIDENCE_SCHEMA = "address-evidence-2";
+export const EVIDENCE_SCHEMA = "address-evidence-3";
+export const FIRST_EVIDENCE_SCHEMA = "address-evidence-1";
+export const LEGACY_SCHEMA = "address-evidence-2";
 
 /** Preview identifier for address trips: solver, evidence schema and routing policy. */
-export function addressAlgorithmId(policyId: string): string {
-  return `${ALGORITHM_VERSION}+${EVIDENCE_SCHEMA}+${policyId}`;
+export function addressAlgorithmId(policyId: string, schema: typeof EVIDENCE_SCHEMA | typeof LEGACY_SCHEMA | typeof FIRST_EVIDENCE_SCHEMA = EVIDENCE_SCHEMA): string {
+  return `${ALGORITHM_VERSION}+${schema}+${policyId}`;
 }
 
 const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
@@ -51,7 +54,7 @@ const point = z
 
 const evidenceSchema = z
   .object({
-    schema: z.literal(EVIDENCE_SCHEMA),
+    schema: z.enum([EVIDENCE_SCHEMA, LEGACY_SCHEMA]),
     policy: z.string().min(1).max(200),
     venue: point,
     // EVERY active participant, including a driver offering zero seats.
@@ -72,6 +75,7 @@ const evidenceSchema = z
       .array(
         z
           .object({
+            origin: z.enum(["trip", "local", "store", "fetched"]).optional(),
             from: uuid,
             to: uuid,
             seconds: z.number().finite().gte(0).lte(1_000_000).nullable(),
@@ -102,15 +106,26 @@ const summarySchema = z
       .strict(),
   })
   .strict();
-export type EstimateSummary = z.infer<typeof summarySchema>;
+const count = z.number().int().nonnegative().max(1100);
+const detailedSummary = summarySchema.extend({
+  version: z.literal(2),
+  origins: z.object({ trip: count, store: count, local: count, fetched: count }).strict(),
+  requests: z.array(z.tuple([z.number().int().positive().max(70), z.number().int().positive().max(50)])
+    .refine(([s, t]) => s * t <= 1000)).max(1100),
+  predictedBaseCredits: z.number().int().nonnegative(),
+});
+const storedSummary = z.union([detailedSummary, summarySchema]);
+export type EstimateSummary = z.infer<typeof storedSummary>;
 
 export interface SummaryContext {
   /** The routing policy the summary must carry (the stored row's, or the trip's current one for a hit). */
   routingPolicy?: string;
   /** The provider the trip is pinned to. */
   provider?: "fixture" | "geoapify";
-  /** The preview or trip algorithm identifier, which must end in `+<routingPolicy>`. */
+  /** The preview or trip algorithm identifier, which determines the decoded format. */
   algorithmVersion?: string;
+  /** Saved plans from checkpoint A remain displayable. */
+  allowFirstSchema?: boolean;
 }
 
 /**
@@ -123,7 +138,7 @@ export interface SummaryContext {
  * report as a 400 about the request).
  */
 export function parseSummary(value: unknown, context: SummaryContext = {}): EstimateSummary {
-  const parsed = summarySchema.safeParse(value);
+  const parsed = storedSummary.safeParse(value);
   if (!parsed.success) throw new StoredDataError("A stored estimate summary is malformed.", parsed.error);
   const summary = parsed.data;
   const bad = (reason: string): never => {
@@ -131,6 +146,16 @@ export function parseSummary(value: unknown, context: SummaryContext = {}): Esti
   };
   const { required, fetched, reused, local } = summary.legs;
   if (fetched + reused + local !== required) bad("has counts that do not add up to its required legs");
+  if ("version" in summary) {
+    const origins = summary.origins;
+    if (origins.trip + origins.store !== reused || origins.fetched !== fetched || origins.local !== local) {
+      bad("has inconsistent logical origins");
+    }
+    const credits = matrixBaseCredits(summary.requests);
+    if (credits !== summary.predictedBaseCredits || (summary.provider === "fixture" && summary.requests.length)) {
+      bad("has inconsistent matrix pricing");
+    }
+  }
   const providerLegs = fetched + reused;
   const hasRange = summary.observedFrom !== null || summary.observedTo !== null;
   if (providerLegs === 0 ? hasRange : summary.observedFrom === null || summary.observedTo === null) {
@@ -141,7 +166,12 @@ export function parseSummary(value: unknown, context: SummaryContext = {}): Esti
   }
   if (context.routingPolicy !== undefined && summary.routingPolicy !== context.routingPolicy) bad("names another routing policy");
   if (context.provider !== undefined && summary.provider !== context.provider) bad("names another provider");
-  if (context.algorithmVersion !== undefined && !context.algorithmVersion.endsWith(`+${summary.routingPolicy}`)) {
+  const versioned = "version" in summary;
+  const expected = addressAlgorithmId(summary.routingPolicy, versioned ? EVIDENCE_SCHEMA : LEGACY_SCHEMA);
+  const first = !versioned && context.allowFirstSchema
+    ? addressAlgorithmId(summary.routingPolicy, FIRST_EVIDENCE_SCHEMA)
+    : undefined;
+  if (context.algorithmVersion !== undefined && context.algorithmVersion !== expected && context.algorithmVersion !== first) {
     bad("does not match the algorithm identifier of its preview");
   }
   return summary;
@@ -189,6 +219,7 @@ export function buildEvidence(
     legs: [...legs.entries()]
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       .map(([, leg]) => ({
+        origin: leg.origin ?? (leg.source === "identical_endpoint" ? "local" : "trip"),
         from: leg.from,
         to: leg.to,
         seconds: leg.seconds,
@@ -196,7 +227,7 @@ export function buildEvidence(
         observedAt: leg.observedAt,
       })),
   };
-  return evidenceSchema.parse(evidence);
+  return parseEvidence(evidence, policy);
 }
 
 /**
@@ -229,11 +260,28 @@ export function buildSummary(
   });
 }
 
+/** Count required logical legs independently of the billable rectangles. */
+export function buildDetailedSummary(
+  provider: "fixture" | "geoapify", policy: string, required: readonly Leg[],
+  requests: RequestShape[],
+) {
+  const origins = { fetched: 0, trip: 0, store: 0, local: 0 };
+  for (const leg of required) {
+    if (!leg.origin) throw new AddressEvidenceError("A required leg has no origin.");
+    origins[leg.origin]++;
+  }
+  return detailedSummary.parse({
+    ...buildSummary(provider, policy, required, { fetched: origins.fetched, reused: origins.trip + origins.store }),
+    version: 2, origins, requests,
+    predictedBaseCredits: matrixBaseCredits(requests),
+  });
+}
+
 /**
  * Commit-time proof that a preview's public summary describes ITS OWN evidence
  * (ISSUE-071): the required legs recomputed from the evidence must reproduce the
- * summary's totals, local count and observation range. The fetched/reused split
- * is a provenance fact the evidence cannot show, so only its sum is checked.
+ * summary's counts and observation range. Version 3 also proves the origin
+ * counts individually. Version 2 only proves the combined provider count.
  */
 export function assertSummaryMatchesEvidence(
   summary: EstimateSummary,
@@ -247,7 +295,7 @@ export function assertSummaryMatchesEvidence(
     if (!leg) throw new AddressEvidenceError("Stored evidence is missing a required leg.");
     return leg;
   });
-  const expected = buildSummary(provider, policy, required, {
+  const expected = "version" in summary ? buildDetailedSummary(provider, policy, required, summary.requests) : buildSummary(provider, policy, required, {
     fetched: summary.legs.fetched,
     reused: summary.legs.reused,
   });
@@ -277,6 +325,13 @@ function parseEvidence(raw: unknown, expectedPolicy: string): AddressEvidence {
   const parsed = evidenceSchema.safeParse(raw);
   if (!parsed.success) throw new AddressEvidenceError("Stored routing evidence is malformed.");
   if (parsed.data.policy !== expectedPolicy) throw new AddressEvidenceError("Stored routing evidence has another policy.");
+  for (const leg of parsed.data.legs) {
+    if (parsed.data.schema === LEGACY_SCHEMA ? leg.origin !== undefined
+      : !leg.origin || ((leg.origin === "local") !== (leg.source === "identical_endpoint"))
+        || (leg.origin === "store" && leg.seconds === null)) {
+      throw new AddressEvidenceError("Stored routing evidence has an invalid leg origin.");
+    }
+  }
   return parsed.data;
 }
 

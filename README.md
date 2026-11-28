@@ -187,6 +187,10 @@ Run `npm run test:concurrency -- travel-times geoapify address-reset-upgrade` wi
 
 Run `npm run test:concurrency -- geoapify -t SC-04` to verify which matrix rectangles are sent and reproduce the base-credit comparisons locally. [SC-04 results](docs/EVIDENCE.md#reuse-13-matrix-planning-and-base-credits)
 
+To reproduce the integrated routing timings on the designated test database, run `GROUPRIDE_MEASURE_REUSE=1 npm run test:concurrency -- geoapify -t SC-13 --disableConsoleIntercept`. The probe uses a counting loopback provider and prints p95 milliseconds for the store read, matrix pricing and optional write.
+
+Verified workspace owners see source counts, observation dates and predicted base credits in address previews and saved plans. Other organizers with the trip link see the plan, detours and attribution. Pending version-2 address previews can still be saved under their original identifier.
+
 On an existing experimental-branch database, stop the app and run `npm run db:migrate` before restarting. Migration 009 preserves saved plans and establishes the version from which each existing registration's address history can be verified. A later rematch may need a fresh estimate if the previous preview predates that history.
 
 With the designated PostgreSQL test database free, run `npm run test:concurrency -- travel-times geoapify` to check workspace scoping, reuse without a routing permit, expiry, reset fencing and provider interruption on loopback.
