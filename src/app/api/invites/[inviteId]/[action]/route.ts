@@ -1,5 +1,7 @@
 import { appPool, readJsonBody, readRequestKey, rejectCrossSite, rejectUntrustedHost, runMutation, runPreview } from "../../../http.ts";
 import { searchDeadline } from "../../../../../db/deadline.ts";
+import { after } from "next/server";
+import { manageGuestPass, purgeGuestPasses } from "../../../../../locations/place-passes.ts";
 import { searchLocations } from "../../../../../locations/selection-service.ts";
 import { addDriver, addRequest, getGuestTripStatus, leaveTrip } from "../../../../../trips/service.ts";
 
@@ -20,6 +22,14 @@ export async function POST(
       return searchLocations(appPool(), body, undefined, deadline, inviteId);
     });
   }
+  if (action === "place") {
+    const deadline = searchDeadline(request.signal);
+    return runPreview(async () => {
+      const body = await readJsonBody(request, deadline);
+      if (body instanceof Response) return body;
+      return manageGuestPass(appPool(), inviteId, body, deadline);
+    });
+  }
   if (action === "status") {
     return runPreview(async () => {
       const body = await readJsonBody(request);
@@ -34,5 +44,16 @@ export async function POST(
   if (body instanceof Response) return body;
   if (action === "leave") return runMutation(key, () => leaveTrip(appPool(), inviteId, key, body));
   const register = action === "drivers" ? addDriver : addRequest;
-  return runMutation(key, () => register(appPool(), inviteId, key, body, true));
+  return runMutation(key, async () => {
+    const pool = appPool();
+    const result = await register(pool, inviteId, key, body, true);
+    if (!result.replayed && (result.body as { passSaved?: boolean }).passSaved) {
+      try {
+        after(() => purgeGuestPasses(pool));
+      } catch {
+        // The registration and its receipt have already committed.
+      }
+    }
+    return result;
+  });
 }

@@ -22,6 +22,7 @@ import {
   normalizeUuid,
   type GuestTripStatus,
 } from "../contracts/index.ts";
+import { saveGuestPass } from "../locations/place-passes.ts";
 import { verifyPlace } from "../locations/saved-places.ts";
 import { parseStoredSnapshot, type LocationSnapshot } from "../locations/snapshot.ts";
 import { parseSummary, type EstimateSummary } from "./address-evidence.ts";
@@ -361,7 +362,7 @@ export async function addRequest(
 ): Promise<MutationResponse> {
   const scopeId = normalizeUuid(tripIdRaw);
   const key = normalizeUuid(requestKey);
-  const body = normalizeAddRequest(rawBody, canonicalZoneIds);
+  const body = normalizeAddRequest(rawBody, canonicalZoneIds, { byInvite });
   return runKeyedMutation({
     pool,
     request: {
@@ -393,7 +394,13 @@ export async function addRequest(
           : { tripId, guestLeaveHash, zoneId: body.zoneId, name: body.name },
       );
       const version = await applyRosterChange(client, locked);
-      return { ...appliedRoster(key, 201, { id: request.id, mutationVersion: version, ...(leaveToken ? { leaveToken } : {}) }),
+      const passHash = isAddressAddRequest(body) ? body.passHash : undefined;
+      const passExpiresAt = passHash && pickup ? await saveGuestPass(client, passHash, pickup.location) : null;
+      const remembered = passHash
+        ? passExpiresAt === null ? { passSaved: false } : { passSaved: true, passExpiresAt }
+        : {};
+      return { ...appliedRoster(key, 201, { id: request.id, mutationVersion: version,
+        ...(leaveToken ? { leaveToken } : {}), ...remembered }),
         savedPlace: !byInvite && pickup && locked.workspace_id ? { ...pickup, tripId, workspaceId: locked.workspace_id } : undefined };
     },
     makeRequestId: requestId,

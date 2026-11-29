@@ -5,7 +5,10 @@
 // by hand from data/fixture-places.json (see tests/concurrency/address-workflow).
 //   Delta->Alpha 403 s + Alpha->Hall 346 s - Delta->Hall 519 s = 230 s = 3 min 50 s
 
+import { createHash } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
+import { assertLocalTarget, setupRole, testDatabase } from "../../src/db/local-target.ts";
+import { createPool } from "../../src/db/pool.ts";
 import { fillDeparture } from "./departure.ts";
 
 const VENUE = "GROUPRIDE FIXTURE — Event Hall";
@@ -166,6 +169,15 @@ test("L-03: keyboard search, confirm, register, preview, save and reload, with f
   } finally {
     await visitor.close();
   }
+  await page.getByRole("button", { name: "Edit driver Dana" }).click();
+  const edit = page.getByRole("form", { name: "Edit driver details" });
+  await edit.getByLabel("Detour limit (minutes)").fill("14");
+  await edit.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByText(/Dana.*limit 14 min/)).toBeVisible();
+  await page.getByRole("button", { name: "Preview", exact: true }).click();
+  await expect(page.getByTestId("preview-estimate")).toContainText("3 from this trip, 0 fetched");
+  await page.getByRole("button", { name: "Save plan" }).click();
+  await expect(page.getByTestId("trip-status")).toContainText("Matched: 1");
   expect(external).toEqual([]); // the whole workflow stayed on loopback
 });
 
@@ -656,3 +668,437 @@ test("ISSUE-138: a venue draft fences another tab's recovered workspace until co
     await target.close();
   }
 });
+
+test("SC-12: guest opt-in survives a lost receipt, skips autocomplete on another invite, and retries offline Forget", async ({ page, browser }) => {
+  await createAddressTrip(page, "First guest pass trip");
+  const first = new URL((await page.getByRole("link", { name: "Open invite" }).getAttribute("href"))!, page.url());
+  await createAddressTrip(page, "Second guest pass trip");
+  const second = new URL((await page.getByRole("link", { name: "Open invite" }).getAttribute("href"))!, page.url());
+  const guest = await browser.newPage();
+  const external = watchExternalRequests(guest);
+  const passKey = "groupride.guest-place.v1";
+  const stored = () => guest.evaluate(key => JSON.parse(localStorage.getItem(key) ?? "null"), passKey);
+  const queuedForgets = () => guest.evaluate(key => Object.keys(localStorage).filter(item => item.startsWith(key + ".forget.")).length, passKey);
+  const firstPassEndpoint = new URL("/api" + first.pathname.replace("/join/", "/invites/") + "/place", first).href;
+  const attempts: { key: string; body: { passHash?: string } }[] = [];
+  try {
+    await guest.goto(first.href);
+    const checkbox = guest.getByRole("checkbox", { name: /Remember this address on this device/ });
+    await expect(checkbox).not.toBeChecked();
+    await guest.getByRole("combobox", { name: "Join as" }).selectOption("drivers");
+    await expect(checkbox).toHaveCount(0);
+    await guest.getByRole("combobox", { name: "Join as" }).selectOption("requests");
+    await expect(checkbox).not.toBeChecked();
+    await guest.getByLabel("Name", { exact: true }).fill("Returning Pat");
+    await chooseByKeyboard(guest, "Pickup address", "pickup alpha", "GROUPRIDE FIXTURE — Pickup Alpha");
+    await checkbox.check();
+
+    await guest.route("**/api/invites/*/requests", async route => {
+      attempts.push({ key: route.request().headers()["idempotency-key"], body: route.request().postDataJSON() });
+      if (attempts.length === 1) {
+        const response = await route.fetch({ timeout: 5000 });
+        expect(response.status()).toBe(201);
+        expect(await response.json()).toMatchObject({ passSaved: true });
+        await route.abort();
+      } else {
+        await route.continue();
+      }
+    });
+    await guest.getByRole("button", { name: "Join as passenger" }).click();
+    await expect(guest.getByText(/couldn’t confirm your registration/)).toBeVisible();
+    expect(await stored()).toBeNull();
+    await guest.reload();
+    await guest.getByRole("button", { name: "Retry registration" }).click();
+    await expect(guest.getByText(/You joined as a passenger/)).toBeVisible();
+    expect(attempts).toHaveLength(2);
+    expect(attempts[0]).toEqual(attempts[1]);
+    const pass = await stored();
+    expect(pass).toMatchObject({
+      label: "GROUPRIDE FIXTURE — Pickup Alpha", secret: expect.stringMatching(/^[a-f0-9]{64}$/), expiresAt: expect.any(Number),
+    });
+    expect(attempts[0].body.passHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(JSON.stringify(attempts)).not.toContain(pass.secret);
+    await guest.unroute("**/api/invites/*/requests");
+
+    const searches: string[] = [];
+    const passRequests: string[] = [];
+    guest.on("request", request => {
+      if (request.url().endsWith("/search")) searches.push(request.url());
+      if (request.url().endsWith("/place")) passRequests.push(request.postDataJSON().action);
+    });
+    await guest.goto(second.href);
+    const reuse = guest.getByRole("button", { name: /Use remembered pickup.*Pickup Alpha/ });
+    await expect(reuse).toBeVisible();
+    expect(passRequests).toEqual([]);
+    await reuse.click();
+    await expect(guest.getByText("Selected: GROUPRIDE FIXTURE — Pickup Alpha")).toBeVisible();
+    await guest.getByLabel("Name", { exact: true }).fill("Returning Pat");
+    await guest.getByRole("button", { name: "Join as passenger" }).click();
+    await expect(guest.getByText(/You joined as a passenger/)).toBeVisible();
+    expect(searches).toEqual([]);
+    expect(passRequests).toEqual(["use"]);
+    expect((await stored()).expiresAt).toBeGreaterThan(pass.expiresAt);
+    expect((await stored()).revision).toBe(pass.revision);
+
+    await guest.goto(second.href);
+    await guest.getByLabel("Name", { exact: true }).fill("Pat with a new pickup");
+    await chooseByKeyboard(guest, "Pickup address", "pickup bravo", "GROUPRIDE FIXTURE — Pickup Bravo");
+    await expect(checkbox).not.toBeChecked();
+    await checkbox.check();
+    const retirement = guest.waitForResponse(response => response.url().endsWith("/place") && response.ok()
+      && response.request().postDataJSON().action === "forget");
+    await guest.getByRole("button", { name: "Join as passenger" }).click();
+    await expect(guest.getByText(/You joined as a passenger/)).toBeVisible();
+    expect((await retirement).status()).toBe(200);
+    await expect.poll(queuedForgets).toBe(0);
+    expect((await guest.request.post(firstPassEndpoint, { data: { action: "use", secret: pass.secret } })).status()).toBe(404);
+    const replacement = await stored();
+    expect(replacement).toMatchObject({ label: "GROUPRIDE FIXTURE — Pickup Bravo" });
+    expect(replacement.secret).not.toBe(pass.secret);
+    expect(replacement.revision).not.toBe(pass.revision);
+
+    const leave = guest.getByRole("button", { name: "Leave trip" });
+    await expect(leave).toBeEnabled();
+    guest.once("dialog", dialog => void dialog.accept());
+    await leave.click();
+    await expect(guest.getByRole("heading", { name: "You left the trip" })).toBeVisible();
+    await guest.route("**/api/invites/*/place", route => route.abort("internetdisconnected"));
+    const interrupted = guest.waitForEvent("requestfailed", request => request.url().endsWith("/place"));
+    await guest.getByRole("button", { name: "Forget remembered address" }).click();
+    await interrupted;
+    await expect(guest.getByText("Remembered address removed from this browser.")).toBeVisible();
+    const forgottenChoice = await stored();
+    expect(forgottenChoice).toEqual({ revision: expect.any(String) });
+    expect(forgottenChoice.revision).not.toBe(replacement.revision);
+    await expect.poll(queuedForgets).toBe(1);
+    await guest.unroute("**/api/invites/*/place");
+    const retried = guest.waitForResponse(response => response.url().endsWith("/place") && response.ok());
+    await guest.goto(first.href);
+    expect((await retried).status()).toBe(200);
+    await expect.poll(queuedForgets).toBe(0);
+    await expect(reuse).toHaveCount(0);
+    const forgotten = await guest.request.post(firstPassEndpoint,
+      { data: { action: "use", secret: replacement.secret } });
+    expect(forgotten.status()).toBe(404);
+    expect(external).toEqual([]);
+  } finally {
+    await guest.close();
+  }
+});
+
+const guestPickupKey = "groupride.guest-place.v1";
+const fixturePickup = "GROUPRIDE FIXTURE — Pickup Alpha";
+
+async function openGuestPassTrip(page: Page, guest: Page, name: string) {
+  await createAddressTrip(page, name);
+  const invite = new URL((await page.getByRole("link", { name: "Open invite" }).getAttribute("href"))!, page.url());
+  await guest.goto(invite.href);
+  const endpoint = new URL("/api" + invite.pathname.replace("/join/", "/invites/") + "/place", invite).href;
+  return { invite, endpoint };
+}
+
+async function fillRememberedPickup(guest: Page, pickup = "Alpha") {
+  await guest.getByLabel("Name", { exact: true }).fill("Fixture Pat");
+  await chooseByKeyboard(guest, "Pickup address", `pickup ${pickup.toLowerCase()}`, `GROUPRIDE FIXTURE — Pickup ${pickup}`);
+  await guest.getByRole("checkbox", { name: /Remember this address on this device/ }).check();
+}
+
+async function registerRememberedPickup(guest: Page, pickup = "Alpha") {
+  await fillRememberedPickup(guest, pickup);
+  await guest.getByRole("button", { name: "Join as passenger" }).click();
+  await expect(guest.getByText(/You joined as a passenger/)).toBeVisible();
+}
+
+test("ISSUE-143: expired pickup labels disappear on expiry in an open invite and stay hidden on reload", async ({ page, browser }) => {
+  const guest = await browser.newPage();
+  try {
+    const { invite } = await openGuestPassTrip(page, guest, "Expiring guest pickup");
+    await registerRememberedPickup(guest);
+    const pass = await guest.evaluate(key => JSON.parse(localStorage.getItem(key)!), guestPickupKey);
+    await guest.clock.setFixedTime(new Date(pass.expiresAt - 100));
+    await guest.goto(invite.href);
+    const reuse = guest.getByRole("button", { name: /Use remembered pickup.*Pickup Alpha/ });
+    await expect(reuse).toBeVisible();
+
+    const requests: string[] = [];
+    guest.on("request", request => { if (request.url().endsWith("/place")) requests.push(request.url()); });
+    await guest.clock.setFixedTime(new Date(pass.expiresAt));
+    await expect(reuse).toHaveCount(0);
+    await expect(guest.getByText(fixturePickup)).toHaveCount(0);
+    await guest.reload();
+    await expect(guest.getByRole("button", { name: /Use remembered pickup/ })).toHaveCount(0);
+    expect(requests).toEqual([]);
+
+    // A pre-fix browser entry has no reliable expiry and must hide its label.
+    await guest.evaluate(({ key, secret, label }) => localStorage.setItem(key, JSON.stringify({ secret, label })),
+      { key: guestPickupKey, secret: pass.secret, label: pass.label });
+    await guest.reload();
+    await expect(guest.getByRole("button", { name: "Use remembered pickup", exact: true })).toBeVisible();
+    await expect(guest.getByText(fixturePickup)).toHaveCount(0);
+    expect(requests).toEqual([]);
+  } finally {
+    await guest.close();
+  }
+});
+
+test("ISSUE-144: mismatched provider keeps the browser pass for compatible use and Forget", async ({ page, browser }) => {
+  const guest = await browser.newPage();
+  const setupUrl = process.env.TEST_SETUP_DATABASE_URL!;
+  assertLocalTarget(setupUrl, testDatabase, setupRole);
+  const admin = createPool(setupUrl, 1);
+  try {
+    const { invite, endpoint } = await openGuestPassTrip(page, guest, "Provider mismatch guest pickup");
+    await registerRememberedPickup(guest);
+    const original = await guest.evaluate(key => localStorage.getItem(key)!, guestPickupKey);
+    const { secret } = JSON.parse(original);
+    const hash = createHash("sha256").update(secret).digest("hex");
+    expect((await admin.query("UPDATE place_passes SET provider='geoapify' WHERE pass_hash=$1", [hash])).rowCount).toBe(1);
+    await guest.goto(invite.href);
+    const reuse = guest.getByRole("button", { name: /Use remembered pickup.*Pickup Alpha/ });
+    await reuse.click();
+    await expect(guest.getByText(/This trip uses a different address provider/)).toBeVisible();
+    expect(await guest.evaluate(key => localStorage.getItem(key), guestPickupKey)).toBe(original);
+
+    // Restore the compatible fixture provider without making a live request.
+    await admin.query("UPDATE place_passes SET provider='fixture' WHERE pass_hash=$1", [hash]);
+    await reuse.click();
+    await expect(guest.getByText(`Selected: ${fixturePickup}`)).toBeVisible();
+    await admin.query("UPDATE place_passes SET provider='geoapify' WHERE pass_hash=$1", [hash]);
+    const forgotten = guest.waitForResponse(response => response.url() === endpoint && response.request().postDataJSON().action === "forget");
+    await guest.getByRole("button", { name: "Forget remembered address" }).click();
+    expect((await forgotten).status()).toBe(200);
+    expect((await admin.query("SELECT 1 FROM place_passes WHERE pass_hash=$1", [hash])).rowCount).toBe(0);
+  } finally {
+    await guest.close();
+    await admin.end();
+  }
+});
+
+test("ISSUE-145: failed browser installation keeps cleanup through reload while registration completes", async ({ page, browser }) => {
+  const guest = await browser.newPage();
+  try {
+    const { endpoint } = await openGuestPassTrip(page, guest, "Guest pickup storage failure");
+    await guest.evaluate(key => {
+      const setItem = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (name, value) {
+        if (this === localStorage && name.startsWith(key)) throw new DOMException("Test storage failure", "QuotaExceededError");
+        setItem.call(this, name, value);
+      };
+    }, guestPickupKey);
+    await guest.route(endpoint, route => route.abort("internetdisconnected"));
+    const missedDelete = guest.waitForEvent("requestfailed", request => request.url() === endpoint);
+    await registerRememberedPickup(guest);
+    const { secret } = (await missedDelete).postDataJSON();
+    await expect(guest.getByText(/This browser couldn’t remember the address/)).toBeVisible();
+    await expect(guest.getByLabel("Private registration link")).toBeVisible();
+    const queueKey = guestPickupKey + ".forget." + secret;
+    expect(await guest.evaluate(key => sessionStorage.getItem(key), queueKey)).toBe("1");
+    expect(await guest.evaluate(key => localStorage.getItem(key), guestPickupKey)).toBeNull();
+    expect(await guest.evaluate(() => sessionStorage.getItem("groupride.pending.v1"))).toBeNull();
+    expect((await guest.request.post(endpoint, { data: { action: "use", secret } })).status()).toBe(200);
+
+    await guest.unroute(endpoint);
+    const retried = guest.waitForResponse(response => response.url() === endpoint && response.request().postDataJSON().action === "forget");
+    await guest.reload();
+    expect((await retried).status()).toBe(200);
+    await expect.poll(() => guest.evaluate(key => sessionStorage.getItem(key), queueKey)).toBeNull();
+    expect((await guest.request.post(endpoint, { data: { action: "use", secret } })).status()).toBe(404);
+    await expect(guest.getByLabel("Private registration link")).toBeVisible();
+  } finally {
+    await guest.close();
+  }
+});
+
+for (const expired of [false, true]) {
+  test(`ISSUE-146: ${expired ? "expired" : "unexpired"} receipt recovery preserves the newer pickup in another tab`, async ({ page, browser }) => {
+    const context = await browser.newContext();
+    const first = await context.newPage();
+    const second = await context.newPage();
+    try {
+      const { endpoint } = await openGuestPassTrip(page, first, "Older guest registration");
+      await fillRememberedPickup(first);
+      let expiresAt: number;
+      await first.route("**/api/invites/*/requests", async route => {
+        const receipt = await route.fetch();
+        expect(receipt.status()).toBe(201);
+        const body = await receipt.json();
+        expect(body.passSaved).toBe(true);
+        expiresAt = body.passExpiresAt;
+        await route.abort();
+      }, { times: 1 });
+      await first.getByRole("button", { name: "Join as passenger" }).click();
+      await expect(first.getByText(/couldn’t confirm your registration/)).toBeVisible();
+      const previous = await first.evaluate(() => JSON.parse(sessionStorage.getItem("groupride.pending.v1")!));
+      const newer = await openGuestPassTrip(page, second, "Newer guest registration");
+      await registerRememberedPickup(second, "Bravo");
+      const saved = await second.evaluate(key => JSON.parse(localStorage.getItem(key)!), guestPickupKey);
+      if (expired) await first.clock.setFixedTime(new Date(expiresAt!));
+
+      const forgotten: string[] = [];
+      first.on("request", request => {
+        if (request.url() === endpoint && request.postDataJSON().action === "forget") {
+          forgotten.push(request.postDataJSON().secret);
+        }
+      });
+      const deleted = first.waitForResponse(response => response.url() === endpoint && response.ok());
+      await first.getByRole("button", { name: "Retry registration" }).click();
+      await expect(first.getByText(/You joined as a passenger/)).toBeVisible();
+      expect((await deleted).status()).toBe(200);
+      expect([...new Set(forgotten)]).toEqual([previous.guestPass.secret]);
+      expect(await first.evaluate(key => JSON.parse(localStorage.getItem(key)!), guestPickupKey)).toEqual(saved);
+      expect((await second.request.post(newer.endpoint, { data: { action: "use", secret: saved.secret } })).status()).toBe(200);
+      await second.goto(newer.invite.href);
+      await expect(second.getByRole("button", { name: /Use remembered pickup.*Pickup Bravo/ })).toBeVisible();
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+test("ISSUE-147: explicit Forget hides the label and retries from session storage when the local queue is full", async ({ page, browser }) => {
+  const guest = await browser.newPage();
+  try {
+    const { invite, endpoint } = await openGuestPassTrip(page, guest, "Forget with full local storage");
+    await registerRememberedPickup(guest);
+    const saved = await guest.evaluate(key => JSON.parse(localStorage.getItem(key)!), guestPickupKey);
+    const queueKey = guestPickupKey + ".forget." + saved.secret;
+    await guest.goto(invite.href);
+    await expect(guest.getByRole("button", { name: /Use remembered pickup.*Pickup Alpha/ })).toBeVisible();
+    await guest.evaluate(key => {
+      const setItem = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (name, value) {
+        if (this === localStorage && name === key) throw new DOMException("Test storage failure", "QuotaExceededError");
+        setItem.call(this, name, value);
+      };
+    }, queueKey);
+    await guest.route(endpoint, route => route.abort("internetdisconnected"), { times: 1 });
+    const missed = guest.waitForEvent("requestfailed", request => request.url() === endpoint);
+    await guest.getByRole("button", { name: "Forget remembered address" }).click();
+    expect((await missed).postDataJSON()).toEqual({ action: "forget", secret: saved.secret });
+    await expect(guest.getByRole("button", { name: /Use remembered pickup/ })).toHaveCount(0);
+    await expect(guest.getByText(/removed from this browser/)).toBeVisible();
+    expect(await guest.evaluate(key => sessionStorage.getItem(key), queueKey)).toBe("1");
+    expect(await guest.evaluate(key => JSON.parse(localStorage.getItem(key)!), guestPickupKey))
+      .toEqual({ revision: expect.any(String) });
+
+    const retried = guest.waitForResponse(response => response.url() === endpoint && response.ok());
+    await guest.reload();
+    expect((await retried).status()).toBe(200);
+    await expect.poll(() => guest.evaluate(key => sessionStorage.getItem(key), queueKey)).toBeNull();
+    expect((await guest.request.post(endpoint, { data: { action: "use", secret: saved.secret } })).status()).toBe(404);
+  } finally {
+    await guest.close();
+  }
+});
+
+test("ISSUE-148: a lost delete acknowledgement resumes cleanup after reload", async ({ page, browser }) => {
+  const guest = await browser.newPage();
+  try {
+    const { invite, endpoint } = await openGuestPassTrip(page, guest, "Guest pickup cleanup replay");
+    await fillRememberedPickup(guest);
+    await guest.evaluate(key => {
+      const setItem = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (name, value) {
+        if (name === key || name.startsWith(key + ".forget.")) throw new DOMException("Test storage failure", "QuotaExceededError");
+        setItem.call(this, name, value);
+      };
+    }, guestPickupKey);
+    await guest.route(endpoint, async route => {
+      expect(route.request().postDataJSON().action).toBe("forget");
+      const committed = await route.fetch();
+      expect(committed.status()).toBe(200);
+      await route.abort();
+    }, { times: 1 });
+    await guest.getByRole("button", { name: "Join as passenger" }).click();
+    await expect(guest.getByText(/registration succeeded.*Retry to finish/)).toBeVisible();
+    const pending = await guest.evaluate(() => JSON.parse(sessionStorage.getItem("groupride.pending.v1")!));
+    expect(pending.guestPass.cleanupPending).toBe(true);
+    const { secret } = pending.guestPass;
+    expect((await guest.request.post(endpoint, { data: { action: "use", secret } })).status()).toBe(404);
+
+    await guest.reload();
+    const removed = guest.waitForResponse(response => response.url() === endpoint && response.ok());
+    await guest.getByRole("button", { name: "Retry registration" }).click();
+    await expect(guest.getByText(/You joined as a passenger/)).toBeVisible();
+    expect((await removed).request().postDataJSON()).toEqual({ action: "forget", secret });
+    expect(await guest.evaluate(key => localStorage.getItem(key), guestPickupKey)).toBeNull();
+    expect(await guest.evaluate(() => sessionStorage.getItem("groupride.pending.v1"))).toBeNull();
+    await guest.goto(invite.href);
+    await expect(guest.getByRole("button", { name: /Use remembered pickup/ })).toHaveCount(0);
+  } finally {
+    await guest.close();
+  }
+});
+
+for (const sameRegistration of [true, false]) {
+  test(`ISSUE-149: confirmed Forget of ${sameRegistration ? "the recovered pickup" : "a different pickup"} fences an older receipt`, async ({ page, browser }) => {
+    const context = await browser.newContext();
+    const first = await context.newPage();
+    const second = await context.newPage();
+    const pendingKey = "groupride.pending.v1";
+    const readChoice = (guest: Page) => guest.evaluate(key => JSON.parse(localStorage.getItem(key) ?? "null"), guestPickupKey);
+    const reuse = (guest: Page) => guest.getByRole("button", { name: /Use remembered pickup/ });
+    try {
+      const alpha = await openGuestPassTrip(page, first, "Original pending pickup");
+      expect(await readChoice(first)).toBeNull();
+      await fillRememberedPickup(first);
+      await first.route("**/api/invites/*/requests", async route => {
+        const receipt = await route.fetch();
+        expect(receipt.status()).toBe(201);
+        expect(await receipt.json()).toMatchObject({ passSaved: true });
+        await route.abort();
+      }, { times: 1 });
+      await first.getByRole("button", { name: "Join as passenger" }).click();
+      await expect(first.getByText(/couldn’t confirm your registration/)).toBeVisible();
+      const pending = (await first.evaluate(key => sessionStorage.getItem(key), pendingKey))!;
+      const { secret } = JSON.parse(pending).guestPass;
+
+      let laterEndpoint = alpha.endpoint;
+      if (sameRegistration) {
+        await second.goto(alpha.invite.href);
+        await second.evaluate(({ key, pending }) => sessionStorage.setItem(key, pending), { key: pendingKey, pending });
+        await second.reload();
+        await second.getByRole("button", { name: "Retry registration" }).click();
+        await expect(second.getByText(/You joined as a passenger/)).toBeVisible();
+      } else {
+        laterEndpoint = (await openGuestPassTrip(page, second, "Later remembered pickup")).endpoint;
+        await registerRememberedPickup(second, "Bravo");
+      }
+      const installed = await readChoice(second);
+      expect(installed.label).toBe(sameRegistration ? fixturePickup : "GROUPRIDE FIXTURE — Pickup Bravo");
+      const forgotten = second.waitForResponse(response => response.url() === laterEndpoint && response.ok()
+        && response.request().postDataJSON().action === "forget");
+      await second.getByRole("button", { name: "Forget remembered address" }).click();
+      expect((await forgotten).request().postDataJSON().secret).toBe(installed.secret);
+      const empty = await readChoice(second);
+      expect(empty).toEqual({ revision: expect.any(String) });
+      expect(empty.revision).not.toBe(installed.revision);
+      await expect.poll(() => second.evaluate(key => Object.keys(localStorage).some(item => item.startsWith(key + ".forget.")), guestPickupKey))
+        .toBe(false);
+      expect((await first.request.post(alpha.endpoint, { data: { action: "use", secret } })).status())
+        .toBe(sameRegistration ? 404 : 200);
+
+      const cleanup = first.waitForResponse(response => response.url() === alpha.endpoint && response.ok()
+        && response.request().postDataJSON().action === "forget");
+      await first.getByRole("button", { name: "Retry registration" }).click();
+      await expect(first.getByText(/You joined as a passenger/)).toBeVisible();
+      await expect(first.getByLabel("Private registration link")).toBeVisible();
+      expect((await cleanup).request().postDataJSON().secret).toBe(secret);
+      expect(await readChoice(first)).toEqual(empty);
+      expect((await first.request.post(alpha.endpoint, { data: { action: "use", secret } })).status()).toBe(404);
+      await first.goto(alpha.invite.href);
+      await expect(reuse(first)).toHaveCount(0);
+      await expect(first.getByText(fixturePickup)).toHaveCount(0);
+
+      // A new submission observed the empty revision and can save a pickup again.
+      if (!sameRegistration) {
+        await registerRememberedPickup(first, "Bravo");
+        const fresh = await readChoice(first);
+        expect(fresh.label).toBe("GROUPRIDE FIXTURE — Pickup Bravo");
+        expect(fresh.revision).not.toBe(empty.revision);
+      }
+    } finally {
+      await context.close();
+    }
+  });
+}

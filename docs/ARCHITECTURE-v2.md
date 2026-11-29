@@ -801,30 +801,36 @@ These rules reuse the pure modules `house-number.ts` and `us-locality.ts` on bot
 
 **Key replacement warning.** Saved selection signs and commits before running the optional address-trip probe. The probe uses its own read-only transaction with a 75 ms budget. It emits the existing warning when it confirms address trips are present. A failed probe leaves the selection successful.
 
+**Live reuse scope.** Keep the original organizer trip and its attached addresses and driving estimates under the existing retention policy. An organizer can reopen that trip and rematch against its observations. Live trips created separately start cold for driving estimates. The cross-trip fixture workflows remain available for verification. [Owner decision](EVIDENCE.md#trip-only-live-reuse-decision)
+
 ### 13.10 Guest place pass
 
-**Default off** (proposed for ISSUE-112), because the stored label is visible to the next person using the same browser profile. The checkbox reads: "Remember this address on this device. Anyone using this browser profile will see it."
+**Status: implemented in REUSE-3.** The pass is opt-in and expires after 180 days of inactivity. [Owner decision](EVIDENCE.md#guest-address-opt-in-decision)
+
+**Default off**, because the stored label is visible to the next person using the same browser profile. The checkbox reads: "Remember this address on this device. Anyone using this browser profile will see it."
 
 **Creation:**
 
-- **Before submit.** The browser generates a 256-bit secret with `crypto.getRandomValues` and keeps it **pending** alongside the request key. It sends only `passHash = SHA-256(secret)` with the registration. A retry with the same key resends the same hash.
-- **Server.** On first application of the key, the server stores the pass under a savepoint. A failure there is ignored, and the response carries `passSaved: false`. The receipt holds no secret, and a replay returns the same `passSaved`.
-- **Success.** If registration succeeds and `passSaved` is true, the pending pass becomes saved. If `passSaved` is false, it is discarded and the page says the address wasn't remembered.
-- **Failure.** If registration fails terminally, the pending pass is discarded. If the outcome is unknown, it stays pending until the same-key retry resolves it.
+- **Before submit.** The browser generates a 256-bit secret with `crypto.getRandomValues` and keeps it **pending** alongside the request key. The pending record also captures the browser’s pickup revision at submission. It sends only `passHash = SHA-256(secret)` with the registration. A retry with the same key resends the same hash.
+- **Server.** On first application of the key, the server stores the pass under a savepoint. A failure there is ignored, and the response carries `passSaved: false`. A successful write returns `passExpiresAt` in epoch milliseconds. The receipt holds no secret and a replay returns the original flag and expiry.
+- **Success.** A receipt can install a pass only if the browser’s pickup revision still matches the one at submission and the receipt expiry is still in the future or the receipt predates expiry metadata. Installation advances the revision and retires an earlier pass through Forget. An expired receipt or a changed revision completes registration and queues deletion of only the uninstalled pass. When Web Locks are available, tabs serialize the storage comparison and update. Older pending entries can match a legacy pickup by its secret until the first revised choice. If `passSaved` is false, it is discarded and the page says the address wasn't remembered.
+- **Failure.** If registration fails terminally, the pending pass is discarded. If the outcome is unknown, it stays pending until the same-key retry resolves it. Before deleting an uninstalled pass, the browser records the cleanup decision alongside the original registration key. Subsequent receipt recovery resumes idempotent deletion. Registration can finish once the browser retains the secret in the Forget queue or confirms deletion. The queue falls back to session storage. If both queue writes fail and deletion remains unconfirmed, the original retry slot retains the secret and cleanup decision.
 
 **Use.** `POST /api/invites/{inviteId}/place` with the secret **in the request body**, never in a URL:
 
-- The server rejects any pass unused for more than 180 days **before** refreshing it.
-- It checks the provider.
-- It returns a token scoped to the **invite ID**, which is what invite registration verifies (`scopeId`).
+- PostgreSQL sets `last_used_at` when the opted-in registration saves the pass. An explicit successful use for another invite refreshes the timestamp using the server clock. Opening an invite leaves the timestamp alone.
+- The server checks expiry **before** refreshing the timestamp, so an expired pass cannot renew itself. Expired rows are removed in bounded batches during existing reuse maintenance and after a new pass is saved. Migration 011 indexes the expiry scan.
+- A fresh pass for a different provider returns `409 GUEST_PASS_PROVIDER_MISMATCH` without refreshing it. The browser keeps the pass so it can be used on a compatible invite or forgotten from the current one.
+- It returns the pickup label, source credit and renewed `expiresAt` with a fresh token scoped to the **invite ID**, which is what invite registration verifies (`scopeId`).
+- The browser checks the saved expiry before showing the label and rechecks in an open tab as the pass expires. Renewal preserves the pickup revision. Older saved entries without an expiry show a generic Use button until explicit use returns server expiry and confirms the current label.
 - Unknown, expired and forgotten passes all get one generic response, and the browser drops the entry.
 
 **Forget**, also offered on Leave:
 
-- The browser hides the entry at once, marks it "forget pending" and sends the delete.
+- The browser retains the deletion credential in a local or session storage queue, replaces the saved pickup with a revision-only record and sends the delete. That revision stays after the queue clears, so an earlier receipt cannot reinstall a pickup into the empty slot.
 - If the request fails or the guest is offline, the browser retries on the next visit. The server row expires anyway after 180 days unused.
 
-**Secret handling.** Pass routes are excluded from request-body logging. A test asserts that no secret reaches Next.js spans, metrics or logs, following the existing provider-privacy tests.
+**Secret handling.** Registration receipts retain the request fingerprint and response, including the `passSaved` flag. The bearer secret stays in browser storage except for the Use and Forget POST bodies. The production handler does not log those bodies. A regression inspects Next fetch spans, metrics and request logs with a synthetic secret.
 
 ### 13.11 Latency and savings
 

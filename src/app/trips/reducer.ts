@@ -11,6 +11,13 @@ export interface PendingOperation {
   normalizedBody: unknown;
   tripId: string | null;
   expectedWorkspaceId?: string;
+  guestPass?: {
+    secret: string;
+    label: string;
+    previousRevision?: string | null;
+    previousSecret?: string | null; // Pending registrations from before choice revisions.
+    cleanupPending?: true;
+  };
 }
 
 export interface TripSnapshotView {

@@ -203,6 +203,14 @@ In fixture mode, create an address trip at Event Hall and register a passenger a
 
 The saved-place checks run with `npm run test:concurrency -- saved-places --disableConsoleIntercept` on the designated test database. The 500-row list case prints its measured p95. [Verification](docs/EVIDENCE.md#reuse-2-organizer-saved-places)
 
+### Try guest pickup reuse
+
+Stop the app and run `npm run db:migrate` on an existing experimental-branch database before restarting. Migration 011 adds the expiry index.
+
+In fixture mode, open an address trip invite in a separate browser profile. Join as a passenger at Pickup Alpha and check **Remember this address on this device**. Open another address invite in the same profile and choose **Use remembered pickup** to select Pickup Alpha without autocomplete. A successful use renews the 180-day inactivity period. The browser hides expired pickups when the invite opens or an open tab reaches expiry. A provider mismatch keeps the pickup available for a compatible invite or for Forget. **Forget remembered address** removes the choice from the browser immediately and retries server deletion when the browser reconnects or visits another address invite. The original trip keeps its passenger record.
+
+Run `npm run test:concurrency -- guest-passes` and `npm run test:e2e -- --grep 'SC-12|ISSUE-14[3-9]'` separately against the designated test database. [Verification](docs/EVIDENCE.md#reuse-3-opt-in-guest-pickup-passes)
+
 ## Course deliverables
 
 GroupRide is a solo final project by Derick Lee. The [contribution record](docs/EVIDENCE.md#attribution-and-contributions--rr-3) documents student and AI-agent work.

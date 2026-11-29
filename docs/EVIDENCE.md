@@ -1025,6 +1025,94 @@ Reviewed the working diff over `4a42885`. The attachment holds a shared transact
 
 All 484 unit tests, lint and typecheck passed independently. The full PostgreSQL suite, production build and Chromium results are recorded in the implementation run above. The review used fixture data and zero live Geoapify requests. ISSUE-142 and REUSE-2 pass independent technical review. Student inspection and the ISSUE-112 guest-setting decision remain pending.
 
+### Trip-only live reuse decision
+
+The owner accepted the cold cost of recreating an identical trip provided organizers can reopen the original trip. The live scope keeps attached addresses and driving estimates for rematching that trip under the existing retention policy. The owner’s decision supports deferring cross-trip guest passes and live workspace retention. The previously proposed 180-day guest pass setting remains undecided. Existing fixture reuse remains available. This exchange did not authorize automatic trip deletion or change application code. The next verification is reopening the original organizer URL and rematching after a roster change with retained evidence. [Live reuse scope](ARCHITECTURE-v2.md#1310-guest-place-pass)
+
+### Guest address opt-in decision
+
+The owner approved adding cross-trip remembering for guests who opt in. The checkbox defaults off. The existing live driving-time decision stays trip-scoped. The owner also approved the 180-day inactivity limit. The design uses a server timestamp initialized when registration saves a pass and refreshed on successful explicit reuse. Expiry is checked before renewal and cleanup deletes expired rows later. These decisions update the design and workplan. REUSE-3 implementation and verification are pending.
+
+A successful use of a remembered pickup avoids its autocomplete dispatches. REUSE-0 measured one dispatch with uninterrupted typing and three with two pauses, giving an illustrative saving of 25–75 credits with 25 returning pickups or 50–150 with 50. A newly created maximum-size trip may still require 570 base routing credits on its first preview. [Search measurements](#reuse-0-measurement-checkpoint) · [Guest pass design](ARCHITECTURE-v2.md#1310-guest-place-pass)
+
+### REUSE-3 opt-in guest pickup passes
+
+The student asked Codex to implement REUSE-3 from committed REUSE-2 (`5d10360`). The work covers opt-in passenger pickup registration, expiry and reuse, same-key recovery, replacement and offline Forget. Student review is pending.
+
+**Implementation.** An address invite passenger can opt in to remembering the pickup in their browser. Registration persists the hash and the validated pickup snapshot under a short optional savepoint before writing the receipt. A lost reply replays the same result. Use issues a fresh invite-scoped token and credits the source. The server renews only a usable pass. Forget queues an idempotent delete locally and a confirmed replacement retires the old pass. Migration 011 indexes expiry cleanup. [Contract](ARCHITECTURE-v2.md#1310-guest-place-pass)
+
+**Regression coverage.** The PostgreSQL suite drives the actual registration transaction, the use/forget handler, and cleanup. It locks the pass table to exercise the optional rollback and verifies replay, token scope, time renewal, expiry and generic missing responses. A synthetic secret is checked against persisted receipts and captured Next fetch spans, metrics and request logs. Chromium exercises the lost registration reply, two invites, replacement, Leave and the offline Forget retry. The existing address workflow now reopens the saved trip and rematches after a detour-limit edit. [PostgreSQL cases](../tests/concurrency/guest-passes.integration.test.ts) · [Chromium workflows](../tests/e2e/address.spec.ts)
+
+**Verification on the working diff over `5d10360`.** Node 24 passed lint, typecheck, setup 2/2, matching 71/71, unit 485/485, database 1/1 and concurrency 361/361. The migration checks cover an empty install through 011 and upgrading a pre-workspace trip with its pending v2 preview. Documentation links and `git diff --check` passed.
+
+**Browser results.** The production build passed. The full Chromium run passed all 54 existing workflows. The new test initially hit an ambiguous alert locator and, after that correction, Chromium dropped the response body during the registration history update. The final test checks the completion status and directly confirms the old secret is unusable. The focused rerun passed both SC-12 and the original-trip rematch. It observed zero autocomplete requests for the remembered pickup on the second invite, removal of the replaced and forgotten passes, and reuse of all three driving estimates with zero new fetches after the detour edit. Verification used fictional fixtures and local stubs with zero live Geoapify requests. Independent review remains pending.
+
+### Independent review of REUSE-3
+
+Reviewed the uncommitted guest-pass implementation over `5d10360`. The 23 targeted PostgreSQL guest-pass and upgrade checks, 485 unit tests, lint, typecheck, production build and existing SC-12 Chromium workflow passed independently. A temporary Chromium case used a separate guest profile, fictional data and the designated test database to check three additional outcomes. No live Geoapify requests ran.
+
+- **ISSUE-143.** After advancing the browser clock and aging the server row to 181 days of inactivity, opening the invite still displayed Pickup Alpha. Clicking Use removed it after the server rejected the expired pass. The local record contains the label and secret without expiry metadata.
+- **ISSUE-144.** With a fresh pass row marked as belonging to the other provider, clicking Use on the fixture invite removed the browser entry. PostgreSQL still contained the pass. The provider filter and missing-pass branch share a 404, which the browser interprets as permanent invalidation.
+- **ISSUE-145.** Forced a quota error on the local saved-pass write while session storage remained available. Registration succeeded and displayed the storage-failure notice. The server retained the fresh fixture pass. Local storage was empty and the registration's pending record had been cleared, leaving no secret available to Forget it.
+
+Technical signoff remains pending on ISSUE-143–145. Student inspection remains pending.
+
+### REUSE-3 expiry, provider mismatch and failed browser save corrections
+
+The student asked Codex to correct ISSUE-143–145 on the uncommitted REUSE-3 diff over `5d10360`. The baseline browser store, pass service and join form blobs were `239edf1f4c0e`, `f5d6efbbc05cf` and `d7c7802bea99`. The work covers locally enforced expiry, recoverable provider mismatch and deletion of passes that fail browser installation. Independent review is pending.
+
+- **ISSUE-143.** Registration and successful Use return the server expiry derived from the stored activity timestamp. Same-key replay returns the original registration expiry. The browser checks expiry before rendering and rechecks at the deadline, on focus and on return to the page. A legacy entry can be explicitly used or forgotten with its label hidden until the server confirms it.
+- **ISSUE-144.** The pass endpoint returns a specific 409 for a fresh pass from another provider and leaves its activity timestamp untouched. The browser keeps its copy. An expired pass still gets the generic 404. The PostgreSQL and Chromium checks verified compatible reuse and Forget after a mismatch with fixture data.
+- **ISSUE-145.** If browser installation fails after registration, the browser transfers the secret to the Forget queue before clearing the registration slot. It can use session storage if local storage is unavailable. When both writes fail it attempts direct deletion and retains the original slot if deletion cannot be confirmed. Chromium forced a local storage failure and dropped the first Forget request. Registration completed, reload retried deletion from the separate session queue, and the old secret returned 404.
+
+**Focused verification.** The 24 PostgreSQL guest-pass and upgrade checks, four Chromium workflows including SC-12, 485 unit tests, lint, typecheck and the production build passed. No live Geoapify requests were used. [PostgreSQL cases](../tests/concurrency/guest-passes.integration.test.ts) · [Chromium cases](../tests/e2e/address.spec.ts) · [Contract](ARCHITECTURE-v2.md#1310-guest-place-pass)
+
+**Correction diff.** The updated pass service, browser store and Join form blobs are `b68b6bdf5436`, `de80ba386dbf` and `b1d32ee5dab4`. The full production Chromium run passed all 58 workflows, including automatic expiry in an open invite and label suppression for a legacy entry. PostgreSQL concurrency 362/362, database 1/1, matching 71/71 and setup 2/2 passed. Documentation links and `git diff --check` passed.
+
+### Independent review of the REUSE-3 corrections
+
+Reviewed the uncommitted corrections over `5d10360`. All 24 guest-pass and migration PostgreSQL tests, 485 unit tests, lint, typecheck, production build, SC-12 and the three submitted correction workflows passed independently. The original ISSUE-143–145 cases pass. Three temporary Chromium cases reproduced additional defects using fictional data and zero live Geoapify requests.
+
+- **ISSUE-146.** The first tab lost its registration response for Alpha. A second tab in the same profile successfully saved Bravo. With the first tab’s clock set to Alpha’s receipt expiry, retrying the original registration sent a successful Forget for Bravo. A direct Use of Bravo then returned 404. The registration receipt can complete without replacing a later choice. The two-tab probe initially used a Playwright single-page context and passed after switching to an explicitly shared browser context.
+- **ISSUE-147.** Rejected the local-storage write for the Forget queue while leaving session storage and the server available. Clicking Forget left the pickup label visible and dispatched zero deletion requests. The explicit Forget action needs a fallback that preserves the deletion credential and clears the visible label.
+- **ISSUE-148.** Refused pass installation and both queue writes, let direct deletion commit and dropped its response. Reloading restored browser storage. Retrying the original registration installed the secret from the old receipt. The next invite offered the deleted pickup by name and Use returned the unavailable message. Preserve the cleanup decision across retries and finish the idempotent deletion.
+
+REUSE-3 technical signoff remains pending on ISSUE-146–148. Student inspection is pending.
+
+### REUSE-3 registration replay and Forget corrections
+
+The student asked Codex to correct ISSUE-146–148 on the uncommitted REUSE-3 diff over `5d10360`. The baseline Join form, browser store and pending-operation type blobs are `b1d32ee5dab4`, `de80ba386dbf` and `fca93a8ead8c`. The bounded work covers protecting a newer pickup during receipt recovery, explicit Forget when its local queue write fails, and resuming cleanup after a lost deletion acknowledgement. Independent review is pending.
+
+- **ISSUE-146.** Pending registration captures the pickup held in browser storage when the guest submits. Receipt recovery checks that choice and the server expiry before installation. Web Locks serialize the comparison and storage update across supporting tabs. Chromium held back Alpha's registration reply, then saved Bravo in a second tab. Both before expiry and at the expiry boundary, receipt recovery completed the first registration, sent Forget for Alpha only, and left Bravo usable.
+- **ISSUE-147.** Explicit Forget stores the deletion credential in the session queue if the local queue write fails. Chromium rejected that write and disconnected the first delete, then verified the address was hidden immediately and reload deleted the row using the session queue.
+- **ISSUE-148.** The browser persists the cleanup decision alongside the registration key before sending a deletion. Chromium blocked installation and both queues, committed the direct delete and dropped its reply. Reload restored the pending cleanup decision. Same-key receipt recovery retried deletion and completed registration without showing the deleted pickup.
+
+The focused production Chromium run passed 8/8. The full production Chromium run passed 62/62, including the original-trip rematch and all invite and leave workflows. The 24 targeted PostgreSQL checks, 485 unit tests, production build, lint, typecheck, documentation links and `git diff --check` passed. Verification used zero live Geoapify requests. The corrected Join form, browser store and pending-operation type blobs are `b8d755082e43`, `a5b6848c1a9e` and `904050649400`. [Chromium cases](../tests/e2e/address.spec.ts) · [Contract](ARCHITECTURE-v2.md#1310-guest-place-pass)
+
+### Independent review of guest registration replay and Forget
+
+The submitted ISSUE-146–148 cases passed independently on the working diff over `5d10360`. Chromium passed all eight focused guest workflows, including replay before and at expiry, session-storage fallback, and cleanup after a lost delete reply. The 24 targeted PostgreSQL checks, 485 unit tests, lint, typecheck and production build passed. Verification used fictional fixtures and zero live Geoapify requests.
+
+Two temporary Chromium cases reproduced ISSUE-149. With no saved pickup, a guest registered Alpha and lost the receipt response. Opening the invite in a second tab with a copy of the pending session let that tab recover the registration and Forget Alpha. The server acknowledged deletion and local storage was empty. Retrying in the original tab made Alpha’s label visible again. Use then reported the pickup unavailable. In the second case, the other tab independently registered Bravo and forgot it. Retrying Alpha in the original tab then restored a usable Alpha. In both cases the current and initial empty slots compare equal despite the intervening confirmed Forget. Preserve a record of that change across deletion before allowing a pending receipt to install a pass. REUSE-3 technical signoff remains pending on ISSUE-149. Student inspection remains pending.
+
+### REUSE-3 confirmed Forget revision correction
+
+The student asked Codex to correct ISSUE-149 on the uncommitted REUSE-3 diff over `5d10360`. The baseline browser store, Join form and pending-operation type blobs are `a5b6848c1a9e`, `b8d755082e43` and `904050649400`. This episode covers both reported replays across a confirmed Forget. Independent review is pending.
+
+A pending registration captures the profile's pickup revision. Installation checks that revision under the existing browser lock. A new save advances the revision, and Forget replaces the active pickup with a revision-only record in one storage write. Renewal preserves the current revision. Old active entries and pending receipts retain their compatibility path. Updated browser store, Join form and pending-operation type blobs are `2ed8b8e2823d`, `7df305703d29` and `24bf106091ee`.
+
+Both Chromium cases started with a lost Alpha registration reply. One copied the pending operation to a second tab, recovered Alpha and received a Forget acknowledgement. The other registered Bravo in the second tab and confirmed its deletion while Alpha was still usable. In both cases the older tab recovered its registration, retired only its own pass, and preserved the empty revision after the queue was drained. A new registration observed that revision and saved Bravo successfully. The existing lifecycle checks verified unchanged revision on renewal and a new one on replacement. [Chromium regressions](../tests/e2e/address.spec.ts) · [Guest-pass contract](ARCHITECTURE-v2.md#1310-guest-place-pass)
+
+The focused production run passed all ten guest-pass Chromium cases. The full production Chromium suite passed 64/64, including the existing invite, Leave and original-trip rematch workflows. The 24 targeted PostgreSQL checks, 485 unit tests, lint, typecheck, production build, documentation links and `git diff --check` passed. Verification used zero live Geoapify requests.
+
+### Independent signoff on ISSUE-149
+
+Reviewed the REUSE-3 working diff over `5d10360`. Both two-tab ISSUE-149 regressions passed. After confirmed Forget, replay completed registration, preserved the revision-only slot and left the forgotten pass unusable. A fresh registration subsequently saved another pickup.
+
+A temporary Chromium case also exercised a legacy pickup without a revision and a pending operation with the earlier `previousSecret` field. Chromium copied the pending session into a newly opened tab. That tab recovered and forgot the pickup. After reload, the original tab recovered its private registration link, preserved the exact empty-slot revision and received 404 on use of the forgotten secret.
+
+All ten submitted guest-pass Chromium workflows, the additional legacy case, the production build, 24 targeted PostgreSQL checks, 485 unit tests, lint and typecheck passed independently. The full 64-workflow Chromium result belongs to the implementation run. The review made zero live Geoapify requests. ISSUE-149 and REUSE-3 pass independent technical review. Student inspection remains pending.
+
 ## Checkpoint D pilot preparation
 
 The student asked Codex to proceed from committed C (`2b50353`). This episode covers D1 attribution on suggestions, previews and saved estimates, and preparing the Geoapify search path against fictional provider responses. Live L-19 measurements depend on the owner’s L-18 project and credit confirmation. Student inspection is pending.

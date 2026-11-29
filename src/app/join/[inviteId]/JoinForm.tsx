@@ -2,9 +2,15 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { LIMITS, normalizeAddDriver, normalizeAddRequest, type GuestTripStatus } from "../../../contracts/index.ts";
+import { Attribution } from "../../locations/Attribution.tsx";
 import { LocationPicker, type Selection } from "../../locations/LocationPicker.tsx";
 import { claimSlot, clearPendingIfOwner, isTerminalForKey, readPending } from "../../trips/pendingStore.ts";
 import type { PendingOperation } from "../../trips/reducer.ts";
+
+import {
+  discardUninstalledPass, guestPassKey, hideGuestPass, newGuestPass, passExpiry, readGuestPass,
+  rememberGuestPass, renewGuestPass, retryGuestForgets, type GuestPass,
+} from "./guestPassStore.ts";
 
 const zones = new Set(["north", "east", "south", "west"]);
 
@@ -50,6 +56,12 @@ function statusMessage(status: GuestTripStatus, role: Registration["role"]): str
 export function JoinForm({ inviteId, mode }: { inviteId: string; mode: "zone" | "address" }) {
   const [role, setRole] = useState<"drivers" | "requests">("requests");
   const [address, setAddress] = useState<Selection | null>(null);
+  const [guestPass, setGuestPass] = useState<GuestPass | null>(null);
+  const [remember, setRemember] = useState(false);
+  const [selectedPass, setSelectedPass] = useState<{ secret: string; provider: string; attribution: string } | null>(null);
+  const usingPass = selectedPass !== null;
+  const [pickerReset, setPickerReset] = useState(0);
+  const [passNotice, setPassNotice] = useState("");
   const [pending, setPending] = useState<PendingOperation | null>(null);
   const [busy, setBusy] = useState(false);
   const [joined, setJoined] = useState<Registration | null>(null);
@@ -102,6 +114,123 @@ export function JoinForm({ inviteId, mode }: { inviteId: string; mode: "zone" | 
     return () => controller.abort();
   }, [joined, route, statusAttempt, visiblePending]);
 
+  useEffect(() => {
+    if (mode !== "address") return;
+    let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+    function refreshPass() {
+      clearTimeout(expiryTimer);
+      const pass = readGuestPass();
+      if (pass?.expiresAt != null) {
+        // A new pass can outlive the largest browser timer delay.
+        expiryTimer = setTimeout(refreshPass, Math.max(0, Math.min(2_147_483_647, pass.expiresAt - Date.now())));
+      }
+      setGuestPass(pass);
+      if (selectedPass && selectedPass.secret !== pass?.secret) {
+        setSelectedPass(null);
+        setAddress(null);
+        setPickerReset(value => value + 1);
+      }
+    }
+    function storageChanged(event: StorageEvent) {
+      if (event.key === guestPassKey || event.key === null) refreshPass();
+    }
+    const retry = () => void retryGuestForgets(route);
+    refreshPass();
+    retry();
+    window.addEventListener("storage", storageChanged);
+    window.addEventListener("focus", refreshPass);
+    window.addEventListener("pageshow", refreshPass);
+    document.addEventListener("visibilitychange", refreshPass);
+    window.addEventListener("online", retry);
+    return () => {
+      clearTimeout(expiryTimer);
+      window.removeEventListener("storage", storageChanged);
+      window.removeEventListener("focus", refreshPass);
+      window.removeEventListener("pageshow", refreshPass);
+      document.removeEventListener("visibilitychange", refreshPass);
+      window.removeEventListener("online", retry);
+    };
+  }, [mode, route, selectedPass, guestPass?.expiresAt]);
+
+  async function selectGuestPass(pass: GuestPass) {
+    if (readGuestPass()?.secret !== pass.secret) return;
+    setBusy(true);
+    setPassNotice("");
+    try {
+      const response = await fetch(route + "/place", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "use", secret: pass.secret }), cache: "no-store", signal: AbortSignal.timeout(5_000),
+      });
+      if (response.status === 404) {
+        await hideGuestPass(pass.secret, false);
+        setGuestPass(readGuestPass());
+        setPassNotice("Remembered address is unavailable. Choose a pickup address.");
+      } else if (response.ok) {
+        const selection = await response.json() as Selection & { provider: string; attribution: string; expiresAt: number };
+        const expiresAt = passExpiry(selection.expiresAt);
+        if (expiresAt === null) throw new Error("Missing remembered pickup expiry.");
+        if (!await renewGuestPass({ secret: pass.secret, label: selection.label }, expiresAt)) return;
+        const saved = readGuestPass();
+        setGuestPass(saved);
+        if (saved?.secret !== pass.secret) return;
+        setAddress(selection);
+        setSelectedPass({ secret: pass.secret, provider: selection.provider, attribution: selection.attribution });
+        setRemember(false);
+      } else if (response.status === 409 && (await response.json()).error?.code === "GUEST_PASS_PROVIDER_MISMATCH") {
+        setPassNotice("This trip uses a different address provider. You can use the remembered pickup on a compatible invite or forget it here.");
+      } else {
+        setPassNotice("Couldn’t load the remembered address. Try again.");
+      }
+    } catch {
+      setPassNotice("Couldn’t load the remembered address. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function forgetGuestPass(pass: GuestPass) {
+    try {
+      if (!await hideGuestPass(pass.secret, true)) return;
+      setGuestPass(readGuestPass());
+      if (selectedPass?.secret === pass.secret) {
+        setSelectedPass(null);
+        setAddress(null);
+        setPickerReset(value => value + 1);
+      }
+      setPassNotice("Remembered address removed from this browser.");
+      void retryGuestForgets(route);
+    } catch {
+      setPassNotice("Couldn’t remove the remembered address from this browser.");
+    }
+  }
+
+  const passControls = guestPass && (
+    <button type="button" disabled={busy} onClick={() => void forgetGuestPass(guestPass)}>Forget remembered address</button>
+  );
+
+  async function finishGuestPass(
+    op: PendingOperation,
+    pass: NonNullable<PendingOperation["guestPass"]>,
+    expiresAt: number | null,
+  ) {
+    if (!pass.cleanupPending) {
+      try {
+        if (await rememberGuestPass({ label: pass.label, secret: pass.secret, expiresAt }, pass.previousRevision ?? pass.previousSecret ?? null)) {
+          void retryGuestForgets(route);
+          return "saved";
+        }
+      } catch {
+        // A failed local installation must retire only this registration's pass.
+      }
+
+      // Keep the cleanup decision with the receipt key before dispatching a delete.
+      const cleanup: PendingOperation = { ...op, guestPass: { ...pass, cleanupPending: true } };
+      if (!claimSlot(cleanup).ok) return "retry";
+      setPending(cleanup);
+    }
+    return await discardUninstalledPass(route, pass.secret) ? "discarded" : "retry";
+  }
+
   async function send(op: PendingOperation) {
     if (!matchesPage(op, route, registrationFromUrl())) return;
     const path = window.location.pathname;
@@ -123,7 +252,8 @@ export function JoinForm({ inviteId, mode }: { inviteId: string; mode: "zone" | 
         if (isCurrent()) setError(uncertain);
         return;
       }
-      if (!isCurrent()) {
+      const current = readPending();
+      if (!isCurrent() || current?.key !== op.key) {
         // The shared invite still needs to deliver the registration receipt.
         if (!leaving && response.ok) return;
         clearPendingIfOwner(op.key);
@@ -135,6 +265,22 @@ export function JoinForm({ inviteId, mode }: { inviteId: string; mode: "zone" | 
           setJustJoined(false);
           setStatus({ state: "left" });
         } else {
+          if (current.guestPass) {
+            if (body.passSaved === true) {
+              const result = await finishGuestPass(current, current.guestPass, passExpiry(body.passExpiresAt));
+              if (!isCurrent() || readPending()?.key !== op.key) return;
+              if (result === "retry") {
+                setError("Your registration succeeded. Retry to finish handling the remembered address.");
+                return;
+              }
+              setGuestPass(readGuestPass());
+              if (result === "discarded") {
+                setPassNotice("Your registration succeeded. This browser couldn’t remember the address.");
+              }
+            } else {
+              setPassNotice("Your registration succeeded. The address wasn’t remembered.");
+            }
+          }
           const registeredRole = op.canonicalRoute.endsWith("/drivers") ? "driver" : "passenger";
           if (typeof body.leaveToken === "string") {
             const registration: Registration = { role: registeredRole, token: body.leaveToken };
@@ -148,7 +294,11 @@ export function JoinForm({ inviteId, mode }: { inviteId: string; mode: "zone" | 
         }
       } else {
         setError(body.error?.message ?? (leaving ? "Could not leave the trip." : "Registration could not be saved."));
-        if (body.error?.code === "LOCATION_SELECTION_INVALID") setAddress(null);
+        if (body.error?.code === "LOCATION_SELECTION_INVALID") {
+          setAddress(null);
+          setSelectedPass(null);
+          setPickerReset(value => value + 1);
+        }
       }
       clearPendingIfOwner(op.key);
       setPending(null);
@@ -159,7 +309,7 @@ export function JoinForm({ inviteId, mode }: { inviteId: string; mode: "zone" | 
     }
   }
 
-  function register(event: FormEvent<HTMLFormElement>) {
+  async function register(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy || visiblePending || joined || completedWithoutLink) return;
     const form = new FormData(event.currentTarget);
@@ -168,7 +318,7 @@ export function JoinForm({ inviteId, mode }: { inviteId: string; mode: "zone" | 
     const maxDetourMinutes = Number(form.get("detour"));
     const zoneId = form.get("zone");
     if (mode === "address" && !address) return;
-    let normalizedBody: unknown;
+    let normalizedBody: ReturnType<typeof normalizeAddDriver> | ReturnType<typeof normalizeAddRequest>;
     try {
       if (driver) {
         normalizedBody = normalizeAddDriver(mode === "zone"
@@ -183,14 +333,29 @@ export function JoinForm({ inviteId, mode }: { inviteId: string; mode: "zone" | 
       setError("Check your name and the registration fields.");
       return;
     }
-    submit(route + "/" + role, normalizedBody);
+    if (!driver && mode === "address" && remember && address && !usingPass) {
+      setBusy(true);
+      try {
+        const { pass, hash } = await newGuestPass(address.label);
+        submit(route + "/" + role, { ...normalizedBody, passHash: hash }, pass);
+      } catch {
+        setError("This browser couldn’t prepare a remembered address. Clear the checkbox to register without it.");
+        setBusy(false);
+      }
+    } else {
+      submit(route + "/" + role, normalizedBody);
+    }
   }
 
-  function submit(canonicalRoute: string, normalizedBody: unknown) {
-    const op: PendingOperation = { key: crypto.randomUUID(), method: "POST", canonicalRoute, normalizedBody, tripId: null };
-    if (!matchesPage(op, route, registrationFromUrl())) return;
+  function submit(canonicalRoute: string, normalizedBody: unknown, guestPass?: PendingOperation["guestPass"]) {
+    const op: PendingOperation = { key: crypto.randomUUID(), method: "POST", canonicalRoute, normalizedBody, tripId: null, ...(guestPass ? { guestPass } : {}) };
+    if (!matchesPage(op, route, registrationFromUrl())) {
+      setBusy(false);
+      return;
+    }
     const claim = claimSlot(op);
     if (!claim.ok) {
+      setBusy(false);
       setError(claim.reason === "blocked" ? "This browser couldn’t store a retry. Allow session storage and try again."
         : "This tab has an unfinished request. Return to the link where you started it to retry.");
       return;
@@ -216,7 +381,7 @@ export function JoinForm({ inviteId, mode }: { inviteId: string; mode: "zone" | 
   }
 
   if (joined && typeof status === "object" && status?.state === "left") {
-    return <section className="card notice"><h2>You left the trip</h2></section>;
+    return <section className="card notice"><h2>You left the trip</h2>{passControls}{passNotice && <p role="status">{passNotice}</p>}</section>;
   }
 
   if (joined && status === "invalid") {
@@ -245,6 +410,8 @@ export function JoinForm({ inviteId, mode }: { inviteId: string; mode: "zone" | 
       <button type="button" disabled={busy || !status || typeof status !== "object"} onClick={() => {
         if (window.confirm("Leave this trip and remove yourself from its active roster?")) submit(route + "/leave", joined);
       }}>Leave trip</button>
+      {passControls}
+      {passNotice && <p role="status">{passNotice}</p>}
       {error && <p role="alert">{error}</p>}
     </section>
   );
@@ -260,9 +427,11 @@ export function JoinForm({ inviteId, mode }: { inviteId: string; mode: "zone" | 
     <form className="card create-form" onSubmit={register}>
       <h2>Join this trip</h2>
       <label>Join as
-        <select value={role} onChange={event => {
+        <select disabled={busy} value={role} onChange={event => {
           setRole(event.target.value === "drivers" ? "drivers" : "requests");
           setAddress(null);
+          setSelectedPass(null);
+          setRemember(false);
           setError("");
         }}>
           <option value="requests">Passenger</option>
@@ -278,8 +447,38 @@ export function JoinForm({ inviteId, mode }: { inviteId: string; mode: "zone" | 
           </select>
         </label>
       ) : (
-        <LocationPicker key={role} inviteId={inviteId} purpose={driver ? "driver_start" : "pickup"}
-          label={driver ? "Starting address" : "Pickup address"} onSelect={setAddress} />
+        <>
+          <div hidden={usingPass}>
+            <LocationPicker key={role} inviteId={inviteId} purpose={driver ? "driver_start" : "pickup"}
+              label={driver ? "Starting address" : "Pickup address"} disabled={busy} resetSignal={pickerReset} onSelect={setAddress} />
+          </div>
+          {selectedPass && address && (
+            <div>
+              <p>Selected: {address.label}</p>
+              <p><Attribution provider={selectedPass.provider} sources={[selectedPass.attribution]} /></p>
+              <button type="button" disabled={busy} onClick={() => {
+                setSelectedPass(null);
+                setAddress(null);
+                setPickerReset(value => value + 1);
+              }}>Choose another pickup</button>
+            </div>
+          )}
+        </>
+      )}
+      {mode === "address" && !driver && (
+        <>
+          {guestPass && !usingPass && (
+            <button type="button" disabled={busy} onClick={() => void selectGuestPass(guestPass)}>Use remembered pickup{guestPass.expiresAt === null ? "" : ` · ${guestPass.label}`}</button>
+          )}
+          {passControls}
+          {!usingPass && (
+            <label className="checkbox-label">
+              <input type="checkbox" checked={remember} disabled={busy} onChange={event => setRemember(event.target.checked)} />
+              Remember this address on this device. Anyone using this browser profile will see it.
+            </label>
+          )}
+          {passNotice && <p role="status">{passNotice}</p>}
+        </>
       )}
       {driver && (
         <label>Seats available

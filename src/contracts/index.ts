@@ -121,6 +121,10 @@ const addressAddRequestSchema = z
   })
   .strict();
 
+const inviteAddressAddRequestSchema = addressAddRequestSchema.extend({
+  passHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+});
+
 const driverDetailsSchema = z.union([
   zoneAddDriverSchema,
   addressAddDriverSchema.partial({ startSelectionToken: true }),
@@ -273,6 +277,7 @@ export interface NormalizedZoneAddRequest {
 export interface NormalizedAddressAddRequest {
   name: string;
   pickupSelectionToken: string;
+  passHash?: string;
 }
 
 export type NormalizedAddRequest = NormalizedZoneAddRequest | NormalizedAddressAddRequest;
@@ -284,13 +289,12 @@ export function isAddressAddRequest(body: NormalizedAddRequest): body is Normali
 export function normalizeAddRequest(
   raw: unknown,
   knownZoneIds: ReadonlySet<string>,
+  { byInvite = false } = {},
 ): NormalizedAddRequest {
   if (isAddressForm(raw, "pickupSelectionToken")) {
-    const parsed = addressAddRequestSchema.parse(raw);
-    return {
-      name: normalizeLabel(parsed.name, LIMITS.participantNameCodePoints),
-      pickupSelectionToken: parsed.pickupSelectionToken,
-    };
+    const schema = byInvite ? inviteAddressAddRequestSchema : addressAddRequestSchema;
+    const parsed = schema.parse(raw);
+    return { ...parsed, name: normalizeLabel(parsed.name, LIMITS.participantNameCodePoints) };
   }
   const parsed = zoneAddRequestSchema.parse(raw);
   return {
