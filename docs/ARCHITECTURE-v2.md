@@ -620,7 +620,7 @@ The same endpoint accepts `recover` with a code in the JSON body and the authent
 | **B. Trip-local coordinate reuse** | Matrix credits when a second person registers at a known address in the same trip. Prevents new conflicting estimates (ISSUE-108, partly). | Nobody | REUSE-1 |
 | **C. Workspace saved places** | Search credits for venues and organizer-entered participants | The owner's sessions | REUSE-2 |
 | **D. Guest place pass** | Search credits for returning invitees | Only the guest's browser | REUSE-3 |
-| **E. Autocomplete response reuse** | Repeated query text | Nobody | Deferred until SC-14 |
+| **E. Autocomplete response reuse** | Repeated query text | Server-internal if implemented | Deferred at REUSE-4. [Decision](EVIDENCE.md#reuse-4-autocomplete-cache-decision) |
 
 ### 13.5 Data model (proposed migration `006_reuse.sql`)
 
@@ -844,7 +844,8 @@ REUSE-0 established the [isolated PostgreSQL baseline](EVIDENCE.md#reuse-0-measu
 
 | Scenario, same owner, within freshness | Today | With components A–D |
 |---|---:|---:|
-| Weekly 20×50 trip, same people and venue, every required finite observation fresh | ≈ 570 matrix credits plus searches | 0 matrix credits. Searches only for guests without a pass and for owner "Search all". |
+| Separate 20×50 fixture trip, same workspace and coordinates, every required finite observation fresh | A cold matrix plan plus searches | All matrix legs can come from the workspace store. Strict saved-place matches and guest passes can skip autocomplete. |
+| Separate 20×50 live trip, same people and venue | ≈ 570 base matrix credits for a cold plan plus searches | A separate trip starts cold for driving estimates. Guests who use a compatible pickup pass skip autocomplete for that pickup. |
 | Same trip growing from 49 to 50 passengers, all older legs covered | 21 (20 driver→pickup + 1 pickup→venue) | 21, or 0 if the new address is a known one |
 | Second person at a known address in the same trip | 21 | 0 |
 | First-ever trip, a non-owner's preview, or a new workspace | ≈ 570 | Unchanged |
@@ -921,6 +922,6 @@ All database checks use the designated PostgreSQL test database and a counting l
 | REUSE-1 · Workspace and driving times | Migration, sessions, ownership, steps 2 and 4, three-plan planner with P0 by today's rules, `onBatch`, abort order, evidence version 3, summary version 2, non-owner omission, committable identifiers, generation binding, purge | SC-01–SC-10 for workspace and routing, SC-13, SC-15, SC-16. Finish saved-place assertions in REUSE-2. |
 | REUSE-2 · Saved places | Post-commit saving, places list and select-by-ID including trip-less venues, strict-match withholding with the locality rule, delete | Saved-place assertions of SC-08 and SC-09, SC-11 |
 | REUSE-3 · Guest place pass | Browser states, endpoints, join and leave UI, logging exclusion | SC-12 |
-| REUSE-4 · Component E decision | Based on SC-14 | Recorded decision |
+| REUSE-4 · Component E decision | Defer a separate autocomplete response cache based on SC-14 and the integrated saved-place flows | [Measured decision](EVIDENCE.md#reuse-4-autocomplete-cache-decision) |
 
-Live cross-trip reuse stays off until the owner decides ISSUE-109. Until then, REUSE-1 can be built and tested on fixture and loopback providers.
+Live driving-time reuse is trip-scoped under ISSUE-109. Workspace saved places are fixture-only. Live guest pickup reuse is opt-in under ISSUE-112.

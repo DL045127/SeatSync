@@ -177,7 +177,7 @@ node --import tsx scripts/eval-reuse-search.ts
 node --import tsx scripts/eval-reuse-db.ts
 ```
 
-The browser probe starts a local production app and a counting autocomplete provider. The database probe creates and drops its own schema in the test database. Both print JSON with the observed results. [Inputs, results and limitations](docs/EVIDENCE.md#reuse-0-measurement-checkpoint)
+The browser probe starts a local production app and a counting autocomplete provider. REUSE-4 used its dispatch counts and the organizer and guest reuse workflows to defer a separate autocomplete cache. [Decision and verification](docs/EVIDENCE.md#reuse-4-autocomplete-cache-decision) The database probe creates and drops its own schema in the test database. Both print JSON with the observed results. [Inputs, results and limitations](docs/EVIDENCE.md#reuse-0-measurement-checkpoint)
 
 ### Verify directed driving-time reuse
 

@@ -1113,6 +1113,22 @@ A temporary Chromium case also exercised a legacy pickup without a revision and 
 
 All ten submitted guest-pass Chromium workflows, the additional legacy case, the production build, 24 targeted PostgreSQL checks, 485 unit tests, lint and typecheck passed independently. The full 64-workflow Chromium result belongs to the implementation run. The review made zero live Geoapify requests. ISSUE-149 and REUSE-3 pass independent technical review. Student inspection remains pending.
 
+### REUSE-4 autocomplete cache decision
+
+The student asked Codex to proceed after committing REUSE-3 at `9ecbed8`. REUSE-4 evaluates a separate autocomplete response cache using SC-14 and the organizer and guest workflows. Independent student review is pending. The first current SC-14 rerun timed out waiting for the fictional venue option. This episode includes synchronizing the probe with the current picker’s workspace initialization.
+
+**Decision.** Defer Component E and keep autocomplete responses transient. The SC-14 baseline counted one request per uninterrupted entry and three per entry with two pauses. Within each entry, neither pattern repeated a query. The correction pattern repeated one out of three requests. An exact-query cache could have skipped five of 35 loopback dispatches within the 15 scripted entries. This is a count for the chosen script mix. Repeated visits used the same fictional venue by design, so the probe cannot estimate actual cross-visit hit rates. [Baseline and methodology](#reuse-0-measurement-checkpoint) · [Per-trial counts](../eval/reuse-0-search.json)
+
+**Existing savings.** In the fixture organizer workflow, reusing a saved venue and a saved pickup bypasses autocomplete on the second trip. The explicit **Search all addresses** action still dispatches a search. The opted-in guest workflow bypasses autocomplete for the remembered pickup on a second invite. These paths reuse a selected place and issue a fresh selection token. A response cache would have to account for venue bias and keep search text and suggestions under a retention policy. The scripted evidence does not establish how often exact repeats occur after the saved-place paths are used. Revisit if privacy-preserving aggregate measurements establish a material share of duplicate provider dispatches after those paths. [Browser checks](../tests/e2e/address.spec.ts) · [Guest-pass contract](ARCHITECTURE-v2.md#1310-guest-place-pass)
+
+**Verification on the working diff over `9ecbed8`.** The first probe typed before the organizer workspace finished opening. Workspace initialization can remount the picker and clear its input. The updated harness waits for the workspace before typing. On Node 24.22.3 and Chromium 159.0.8154.6, the rerun of `node --import tsx scripts/eval-reuse-search.ts` reproduced 5, 15 and 15 loopback requests across five trials per pattern, with 0, 0 and 5 repeats within entries. The production build and both SC-11 and SC-12 workflows passed via `npm run test:e2e -- --grep 'SC-11|SC-12'`. Lint, typecheck, documentation links and `git diff --check` passed. The checks used zero live Geoapify requests. [Probe](../scripts/eval-reuse-search.ts)
+
+### Independent review of the REUSE-4 decision
+
+The working diff over `9ecbed8` passed independent technical review. The benchmark waits for a control that becomes enabled after the home page receives its workspace ID. The loopback rerun matched every recorded query in the 15 trials. Five uninterrupted entries produced five dispatches, five entries with pauses produced 15, and five correction entries produced 15. Each correction entry repeated its original query once. These counts support the stated conclusion for the scripted entries. The frequency of duplicate dispatches in ordinary use remains unmeasured.
+
+Both saved-place Chromium workflows passed on the production build. The organizer reused a venue and pickup, and a guest reused a pickup on a second invite, with zero autocomplete requests for those choices. Lint and typecheck passed. The independent checks used zero live Geoapify requests. Student inspection remains pending.
+
 ## Checkpoint D pilot preparation
 
 The student asked Codex to proceed from committed C (`2b50353`). This episode covers D1 attribution on suggestions, previews and saved estimates, and preparing the Geoapify search path against fictional provider responses. Live L-19 measurements depend on the owner’s L-18 project and credit confirmation. Student inspection is pending.
