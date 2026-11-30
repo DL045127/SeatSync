@@ -211,6 +211,11 @@ In fixture mode, open an address trip invite in a separate browser profile. Join
 
 Run `npm run test:concurrency -- guest-passes` and `npm run test:e2e -- --grep 'SC-12|ISSUE-14[3-9]'` separately against the designated test database. [Verification](docs/EVIDENCE.md#reuse-3-opt-in-guest-pickup-passes)
 
+### Run the offline shared-pickup benchmark
+
+With Node 24 and the pinned dev dependencies installed, run `npm run test:matching` for the exhaustive-oracle, shared-origin, timeout and benchmark exit checks. Run `npm run eval:shared-pickup` for 100 attempts per workload family. The benchmark uses fictional inputs, reports proof rates and latency for cold and warm workers, exercises contention, and models retry credits with the matrix planner. It uses local WebAssembly and needs no database or Geoapify key. The benchmark prints all family results and retry costs, then exits with status 1 if any required proof-rate or latency target fails. `npm run eval:shared-pickup -- 1` runs a one-sample smoke check with the same exit behavior. [Checkpoint evidence](docs/EVIDENCE.md#shared-pickup-checkpoint-1-benchmark-corrections)
+
+
 ## Course deliverables
 
 GroupRide is a solo final project by Derick Lee. The [contribution record](docs/EVIDENCE.md#attribution-and-contributions--rr-3) documents student and AI-agent work.
