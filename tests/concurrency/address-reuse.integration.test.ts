@@ -589,7 +589,7 @@ test("ISSUE-104: rematch a prior preview at the half-second boundary using its s
   const prior = { assignments: [], unassignedPassengerIds: [eligibleId, ineligibleId], matchedCount: 0, totalCost: 0 };
   await admin.query(
     "UPDATE match_previews SET algorithm_version=$2, optimal_result=$3, greedy_result=$3, evidence=$4 WHERE id=$1",
-    [first.previewId, first.algorithmVersion.replace("address-evidence-4", "address-evidence-3").replace(/\+detour-rounding-2$/, ""),
+    [first.previewId, first.algorithmVersion.replace("address-evidence-4", "address-evidence-3").replace(/\+detour-rounding-2\+shared-stop-1$/, ""),
       JSON.stringify(prior), legacyIdEvidence(await evidenceOf(first.previewId))],
   );
   expect(await commitPreview(pool, tripId, key(), { previewId: first.previewId })).toMatchObject({
@@ -632,7 +632,7 @@ describe("RT-04 and ISSUE-108: coordinate evidence across a legacy upgrade", () 
     const legacyLegs = evidence.legs.map(leg => leg.from !== sourceLocation.id ? leg :
       leg.to === alphaLocation.id ? { ...leg, seconds: earliest, observedAt: early } :
         leg.to === bravoLocation.id ? { ...leg, seconds: 960, observedAt: laterTime } : leg);
-    const oldAlgorithm = seed.algorithmVersion.replace("address-evidence-4", "address-evidence-3");
+    const oldAlgorithm = seed.algorithmVersion.replace("address-evidence-4", "address-evidence-3").replace(/\+shared-stop-1$/, "");
     await admin.query("UPDATE match_previews SET algorithm_version=$2, evidence=$3 WHERE id=$1",
       [seed.previewId, oldAlgorithm, { ...evidence, legs: legacyLegs }]);
     routing.reset();

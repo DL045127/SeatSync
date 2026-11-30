@@ -1176,7 +1176,7 @@ test("ISSUE-125: an in-flight preview hands off completed estimates to a co-loca
   }
 });
 
-test.each([false, true])("ISSUE-126: final cells publish with 240 ms left (store locked: %s)", async locked => {
+test.each([false, true])("ISSUE-126: a proved preview publishes with 240 ms left (store locked: %s)", async locked => {
   const owner = await bootstrapWorkspace(pool);
   await pinToWorkspace(tripId, owner.id);
   const final = barrier();
@@ -1190,9 +1190,10 @@ test.each([false, true])("ISSUE-126: final cells publish with 240 ms left (store
   });
   const admin = createPool(SETUP, 1);
   const locker = await admin.connect();
-  // Advance the request's monotonic clock only after the provider reaches the
-  // final response. Real SQL runs under the remaining statement time budget.
+  // Use the publication reserve after matching has completed. Real SQL runs
+  // under the remaining statement time budget.
   const clock = vi.spyOn(performance, "now").mockReturnValue(1000);
+  const restore = __setPublishBarrier(async () => { clock.mockReturnValue(10_760); });
   resetAddressCounters();
   const outcome = runPreview(() => publishPreview(pool, tripId, new PreviewDeadline(), owner.secret));
   try {
@@ -1201,7 +1202,6 @@ test.each([false, true])("ISSUE-126: final cells publish with 240 ms left (store
       await locker.query("BEGIN");
       await locker.query("LOCK travel_times IN SHARE MODE");
     }
-    clock.mockReturnValue(10_760);
     reply!();
     reply = undefined;
     const response = await outcome;
@@ -1211,6 +1211,7 @@ test.each([false, true])("ISSUE-126: final cells publish with 240 ms left (store
     expect(addressCounters.travelTimeWriteFailed).toBe(0);
     expect((await pool.query("SELECT 1 FROM travel_times WHERE workspace_id=$1", [owner.id])).rowCount).toBe(0);
   } finally {
+    restore();
     clock.mockRestore();
     reply?.();
     if (locked) await locker.query("ROLLBACK");
@@ -1919,7 +1920,8 @@ test("SC-16: five fetched logical legs save and reload from three physical cells
   expect(body.estimate).toMatchObject({ origins: { fetched: 5, trip: 0, store: 0, local: 0 },
     requests: shapes, predictedBaseCredits: 3 });
   expect((await commitPreview(pool, id, randomUUID(), { previewId: body.previewId })).httpStatus).toBe(200);
-  expect(await getTripSnapshot(pool, id, owner.secret)).toMatchObject({ estimate: body.estimate, totals: { matched: 2, totalCost: 462 } });
+  expect(await getTripSnapshot(pool, id, owner.secret)).toMatchObject({ estimate: body.estimate, totals: { matched: 2, totalCost: 231 },
+    stopCharges: [{ cost: 231, passengerIds: [expect.any(String), expect.any(String)] }] });
 });
 
 // Optional SC-13 measurement on the same real service, database and counting loopback as SC-04.

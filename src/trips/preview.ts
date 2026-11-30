@@ -8,6 +8,7 @@
 
 import { performance } from "node:perf_hooks";
 import type { Pool, PoolClient } from "pg";
+import { z } from "zod";
 import { StoredDataError, TerminalBusinessError, TransientFailure } from "../contracts/errors.ts";
 import { recordPreview } from "./preview-telemetry.ts";
 import { normalizeUuid } from "../contracts/index.ts";
@@ -17,6 +18,7 @@ import { datasetLock } from "../db/local-target.ts";
 import { PreviewDeadline } from "../db/deadline.ts";
 import { acquireRouting, notifyPublished, observeVersion, retainForLookup, retainForPublication, stale } from "./routing-permit.ts";
 import { legKey, requiredPairs, retentionPairs } from "../matching/address.ts";
+import { sharedPickupStops } from "../matching/shared-pickup/plan.ts";
 import { withTransaction } from "../db/transaction.ts";
 import { addressProvider } from "../locations/config.ts";
 import {
@@ -38,7 +40,7 @@ import {
   routingPolicyFor,
 } from "../routing/index.ts";
 import {
-  addressAlgorithmId, priorAddressAlgorithmId, roundedIdAlgorithmId, EVIDENCE_SCHEMA, ID_EVIDENCE_SCHEMA, LEGACY_SCHEMA,
+  addressAlgorithmId, coordinateAlgorithmId, isSharedPickupAlgorithm, priorAddressAlgorithmId, roundedIdAlgorithmId, EVIDENCE_SCHEMA, ID_EVIDENCE_SCHEMA, LEGACY_SCHEMA,
   parseSummary,
   validateCandidate,
   type EstimateSummary,
@@ -46,7 +48,7 @@ import {
 import { addressCounters } from "./address-metrics.ts";
 import { addressAttribution } from "../locations/attribution.ts";
 import { toAddressRoster, tripProvider, venueOf } from "./address-roster.ts";
-import { assertResultMatchesRoster, pickResult, type RosterFacts } from "./preview-integrity.ts";
+import { assertChargeStops, assertResultMatchesRoster, readPreviewResult, type PreviewPlan, type RosterFacts } from "./preview-integrity.ts";
 import { computeAddressPreview, type AddressPreviewComputation } from "./address-preview.ts";
 import * as repo from "./repository.ts";
 import { hasWorkspaceSession } from "../workspaces/service.ts";
@@ -81,8 +83,8 @@ export interface PreviewResponse {
     previewId: string;
     baseVersion: number;
     algorithmVersion: string;
-    optimal: MatchingResult;
-    greedy: MatchingResult;
+    optimal: PreviewPlan;
+    greedy: PreviewPlan;
     /** Address previews only: costs are in `costUnit` and `estimate` describes how they were observed. */
     locationMode?: "address";
     costUnit?: "detour_seconds";
@@ -114,83 +116,10 @@ async function readRoster(client: PoolClient, tripId: string): Promise<Roster> {
   };
 }
 
-/**
- * Validate a stored/computed result shape, including each nested element,
- * before serving it (ISSUE-025). A cached row with, e.g., `assignments: [null]`
- * is corrupt and must not be served as 200.
- */
-function nonNegInt(n: unknown): n is number {
-  return typeof n === "number" && Number.isInteger(n) && n >= 0;
-}
-
-/**
- * Participant IDs in a stored result must be canonical lowercase UUIDs, the
- * same form the matching domain requires on input. Checking the canonical form
- * (not just "a string") before the uniqueness scan makes that scan correct:
- * two spellings of one UUID (e.g. upper- vs lowercase) can no longer slip
- * through `seen` as distinct passengers (ISSUE-025).
- */
-const CANONICAL_UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-
-function canonicalUuid(id: unknown): id is string {
-  return typeof id === "string" && CANONICAL_UUID_RE.test(id);
-}
-
-/**
- * A valid assignment: canonical-UUID IDs and a cost that is an INTEGER within
- * the matching contract's [0, 10000] range. Fractional (0.5) or negative (-1)
- * costs are invalid even when a pair happens to sum to a plausible total
- * (ISSUE-025).
- */
-function validAssignment(a: unknown): boolean {
-  if (!a || typeof a !== "object") return false;
-  const x = a as { passengerId?: unknown; driverId?: unknown; cost?: unknown };
-  return (
-    canonicalUuid(x.passengerId) &&
-    canonicalUuid(x.driverId) &&
-    typeof x.cost === "number" &&
-    Number.isInteger(x.cost) &&
-    x.cost >= 0 &&
-    x.cost <= 10_000
-  );
-}
-
-function validResult(value: unknown): value is MatchingResult {
-  const r = value as MatchingResult;
-  if (
-    !r || typeof r !== "object" ||
-    !Array.isArray(r.assignments) ||
-    !r.assignments.every(validAssignment) ||
-    !Array.isArray(r.unassignedPassengerIds) ||
-    !r.unassignedPassengerIds.every(canonicalUuid) ||
-    !nonNegInt(r.matchedCount) ||
-    !nonNegInt(r.totalCost)
-  ) {
-    return false;
-  }
-  // Each passenger appears at most once across assignments AND the unassigned
-  // list, and never in both (ISSUE-025: a passenger assigned twice is corrupt).
-  const seen = new Set<string>();
-  for (const a of r.assignments) {
-    if (seen.has(a.passengerId)) return false;
-    seen.add(a.passengerId);
-  }
-  for (const id of r.unassignedPassengerIds) {
-    if (seen.has(id)) return false;
-    seen.add(id);
-  }
-  // Aggregate invariants: matchedCount equals the assignment count, and
-  // totalCost equals the summed assignment costs.
-  if (r.matchedCount !== r.assignments.length) return false;
-  const summed = r.assignments.reduce((s, a) => s + a.cost, 0);
-  if (r.totalCost !== summed) return false;
-  return true;
-}
-
 /** What a stored row is checked against before it is served: the roster at its version, and the trip's routing. */
 interface ResponseContext {
   facts: RosterFacts;
+  stopOf?: ReadonlyMap<string, string>;
   /** Present for an address trip: its pinned provider and the CURRENT routing policy for it. */
   address?: { provider: ProviderName; policyId: string; attribution: string; owner: boolean };
 }
@@ -204,6 +133,25 @@ async function addressResponseContext(client: PoolClient, trip: repo.TripRow, se
     owner: await hasWorkspaceSession(client, trip.workspace_id, secret) };
 }
 
+const pickupCoordinates = z.tuple([z.number().min(-180).max(180), z.number().min(-90).max(90)]);
+
+async function responseContext(
+  client: PoolClient, trip: repo.TripRow, algorithm: string, secret?: string,
+): Promise<ResponseContext> {
+  const shared = isSharedPickupAlgorithm(algorithm);
+  const facts = await repo.listParticipantFacts(client, trip.id, shared);
+  const address = await addressResponseContext(client, trip, secret);
+  if (!shared) return { facts, address };
+
+  const passengers = facts.passengers.filter(row => row.active).map(({ id, active, coordinates }) => {
+    const parsed = pickupCoordinates.safeParse(coordinates);
+    if (!parsed.success) throw new StoredDataError("An active pickup has invalid stored coordinates.");
+    const [lon, lat] = parsed.data;
+    return { id, active, location: { lon, lat } };
+  });
+  return { facts, address, stopOf: sharedPickupStops(passengers).stopOf };
+}
+
 /**
  * Build the response for a stored or freshly published row. Nothing is echoed
  * raw: the results are copied field by field, must describe THIS trip's roster,
@@ -211,18 +159,23 @@ async function addressResponseContext(client: PoolClient, trip: repo.TripRow, se
  * policy. Anything inconsistent is a server-side StoredDataError (HTTP 500).
  */
 function toResponse(preview: repo.PreviewRow, context: ResponseContext): PreviewResponse {
-  if (!validResult(preview.optimal_result) || !validResult(preview.greedy_result)) {
-    // A corrupt cached preview is an invariant violation, not a servable 200.
-    throw new StoredDataError("Stored preview result is malformed.");
+  const shared = isSharedPickupAlgorithm(preview.algorithm_version);
+  const optimal = readPreviewResult(preview.optimal_result, shared);
+  const greedy = readPreviewResult(preview.greedy_result, shared);
+  assertResultMatchesRoster(optimal, context.facts, "optimal");
+  assertResultMatchesRoster(greedy, context.facts, "greedy");
+  for (const plan of [optimal, greedy]) {
+    if ("charges" in plan) {
+      if (!context.stopOf) throw new StoredDataError("A shared-pickup preview has no roster stops.");
+      assertChargeStops(plan.charges, context.stopOf);
+    }
   }
-  assertResultMatchesRoster(preview.optimal_result, context.facts, "optimal");
-  assertResultMatchesRoster(preview.greedy_result, context.facts, "greedy");
   const body: PreviewResponse["body"] = {
     previewId: preview.id,
     baseVersion: preview.base_version,
     algorithmVersion: preview.algorithm_version,
-    optimal: pickResult(preview.optimal_result),
-    greedy: pickResult(preview.greedy_result),
+    optimal,
+    greedy,
   };
   if ((preview.cost_unit === "detour_seconds") !== (context.address !== undefined)) {
     throw new StoredDataError("A stored preview's cost unit disagrees with its trip's mode.");
@@ -231,8 +184,7 @@ function toResponse(preview: repo.PreviewRow, context: ResponseContext): Preview
     if (preview.routing_policy !== context.address.policyId) {
       throw new StoredDataError("A stored preview's routing policy is not the applicable one.");
     }
-    // A display read validates the public summary only; the private evidence is
-    // never loaded here (it is checked on publication and at commit).
+    // The summary and stop membership can be checked without private leg evidence.
     body.locationMode = "address";
     body.costUnit = "detour_seconds";
     body.attribution = context.address.attribution;
@@ -267,7 +219,9 @@ async function readReuseCandidate(
   policyId: string,
   locationHistorySince: ReadonlyMap<string, number>,
 ): Promise<{ legs: Map<string, Leg> | null; coordinates: Map<string, Leg>; historicalPoints: AddressPoint[] }> {
-  const row = await repo.findReuseCandidate(client, tripId, policyId, version, addressAlgorithmId(policyId));
+  const row = await repo.findReuseCandidate(client, tripId, policyId, version, [
+    addressAlgorithmId(policyId), coordinateAlgorithmId(policyId),
+  ]);
   const history = await repo.listReplacedLocations(client, tripId, row?.baseVersion ?? 0);
   const historicalPoints = history.map(record => record.location);
   if (!row) return { legs: new Map(), coordinates: new Map(), historicalPoints };
@@ -280,7 +234,7 @@ async function readReuseCandidate(
   if (legacy !== undefined && row.algorithmVersion === legacy) return { legs: new Map(), coordinates: new Map(), historicalPoints };
   try {
     const compatible = schema === EVIDENCE_SCHEMA
-      ? [addressAlgorithmId(policyId)]
+      ? [addressAlgorithmId(policyId), coordinateAlgorithmId(policyId)]
       : schema === ID_EVIDENCE_SCHEMA ? [roundedIdAlgorithmId(policyId), priorAddressAlgorithmId(policyId)]
         : schema === LEGACY_SCHEMA ? [priorAddressAlgorithmId(policyId, LEGACY_SCHEMA)] : [];
     if (!compatible.includes(row.algorithmVersion)) {
@@ -352,10 +306,7 @@ async function publishPreviewInner(
     let hit: ResponseContext | undefined;
     if (existing) {
       // A stored hit is judged against the roster at its version before it is served.
-      hit = {
-        facts: await repo.listParticipantFacts(client, tripId),
-        address: await addressResponseContext(client, trip, workspaceSecret),
-      };
+      hit = await responseContext(client, trip, existing.algorithm_version, workspaceSecret);
     } else {
       if (provider) {
         const [drivers, requests] = await Promise.all([
@@ -423,10 +374,7 @@ async function publishPreviewInner(
         if (!trip) throw new TerminalBusinessError(404, "NOT_FOUND", "Trip not found.");
         if (trip.version !== version) throw stale(trip.version);
         const row = await repo.findPreviewByKey(client, tripId, version, snapshot.algorithm);
-        if (row) return toResponse(row, {
-          facts: await repo.listParticipantFacts(client, tripId),
-          address: await addressResponseContext(client, trip, workspaceSecret),
-        });
+        if (row) return toResponse(row, await responseContext(client, trip, row.algorithm_version, workspaceSecret));
       }, deadline);
       if (winner) {
         notifyPublished(tripId, version, livePolicy);
@@ -479,6 +427,7 @@ async function publishPreviewInner(
           snapshot.addressRoster,
           {
             provider,
+            match: { tripId, deadline, signal: routingSignal },
             signal: routingSignal,
             settled: holder?.settled,
             baselineKnown: snapshot.baselineKnown,
@@ -561,10 +510,7 @@ async function publishPreviewInner(
       }));
       // Whether inserted just now or published by a concurrent request, the row is checked the
       // same way before it is returned.
-      return toResponse(preview, {
-        facts: await repo.listParticipantFacts(client, tripId),
-        address: await addressResponseContext(client, trip, workspaceSecret),
-      });
+      return toResponse(preview, await responseContext(client, trip, preview.algorithm_version, workspaceSecret));
     }, deadline);
     if (livePolicy) notifyPublished(tripId, version, livePolicy);
     return published;

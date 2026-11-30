@@ -219,6 +219,10 @@ With Node 24 and the pinned dev dependencies installed, run `npm run test:matchi
 
 With the designated local test database free, run `npm run test:concurrency` for the coordinate evidence upgrade, withdrawal, routing and Save regressions. RT-04 seeds different driving times for two riders at one pickup and checks that the earlier observation survives withdrawal. With all legs covered, a rematch or adding another rider at that pickup requires zero routing calls. These tests use fictional fixtures and the counting loopback adapter. [Checkpoint evidence](docs/EVIDENCE.md#shared-pickup-checkpoint-2-coordinate-evidence)
 
+### Verify the shared-pickup plan
+
+Run `npm run test:concurrency -- shared-pickup` with the designated local test database free. These cases cover the exact shared ride, a forced split, corrupted charges, a worker timeout, receipt replay and older saved totals. The production Chromium case is in `npm run test:e2e -- --grep "one charge for two riders"`. It uses the installed HiGHS worker and fictional addresses to verify Preview, Save and reload. [Checkpoint evidence](docs/EVIDENCE.md#shared-pickup-checkpoint-3-preview-save-and-reload)
+
 
 ## Course deliverables
 

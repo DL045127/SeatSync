@@ -20,12 +20,12 @@ import { validateCandidate, validateEvidence } from "../../src/trips/address-evi
 import { projectAddressMatchInput, retentionPairs, type AddressRoster } from "../../src/matching/address.ts";
 import { expandTripObservations } from "../../src/trips/travel-times.ts";
 import type { RoutingAdapter } from "../../src/routing/index.ts";
-import { oracleObjective } from "./oracle.ts";
 import {
   applyEdit,
   generateScenario,
   rawSeconds,
   referenceEdges,
+  sharedPickupObjective,
   stepLineage,
   type Scenario,
   type State,
@@ -103,7 +103,7 @@ async function runScenario(scenario: Scenario): Promise<void> {
       expect(edgesOf(reused, roster), "reused edges differ from the reference").toEqual(expected);
       expect(edgesOf(cold, roster), "cold edges differ from the reference").toEqual(expected);
 
-      const oracle = oracleObjective(reference.input);
+      const oracle = sharedPickupObjective(reference.input, state);
       for (const [name, result] of [["reused", reused], ["cold", cold]] as const) {
         expect({ matchedCount: result.optimal.matchedCount, totalCost: result.optimal.totalCost }, `${name} objective`).toEqual(oracle);
       }

@@ -276,6 +276,37 @@ export function referenceEdges(scenario: Scenario, state: State): RefResult {
   };
 }
 
+/** Enumerate passenger assignments and charge each car once per physical stop. */
+export function sharedPickupObjective(input: MatchInput, state: State) {
+  const stops = new Map(state.passengers.map(rider => [rider.id, coordKey(rider.loc)]));
+  const cars = input.drivers.map(driver => ({ ...driver, seats: driver.seatCapacity, visited: new Set<string>() }));
+  let best = { matchedCount: 0, totalCost: 0 };
+  function visit(index: number, matchedCount: number, totalCost: number) {
+    if (index === input.passengers.length) {
+      if (matchedCount > best.matchedCount || (matchedCount === best.matchedCount && totalCost < best.totalCost)) {
+        best = { matchedCount, totalCost };
+      }
+      return;
+    }
+    visit(index + 1, matchedCount, totalCost);
+    const { id } = input.passengers[index];
+    const stop = stops.get(id)!;
+    for (const car of cars) {
+      if (!car.seats) continue;
+      const edge = input.edges.find(edge => edge.driverId === car.id && edge.passengerId === id);
+      if (!edge) continue;
+      const alreadyVisited = car.visited.has(stop);
+      car.seats--;
+      car.visited.add(stop);
+      visit(index + 1, matchedCount + 1, totalCost + (alreadyVisited ? 0 : edge.cost));
+      car.seats++;
+      if (!alreadyVisited) car.visited.delete(stop);
+    }
+  }
+  visit(0, 0, 0);
+  return best;
+}
+
 // ---- expected upstream cells (an independent model of reuse) -------------------
 
 const idKey = (a: Loc, b: Loc) => `${a.id}>${b.id}`;

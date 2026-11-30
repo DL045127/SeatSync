@@ -43,6 +43,7 @@ async function chooseByKeyboard(page: Page, name: string, text: string, expected
 
 async function createAddressTrip(page: Page, name: string): Promise<string> {
   await page.goto("/");
+  await expect(page.getByRole("button", { name: "Rotate recovery code", includeHidden: true })).toBeEnabled();
   await page.getByLabel("Trip type").selectOption("address");
   await page.getByLabel("Trip name").fill(name);
   await fillDeparture(page, "2027-03-05", "17:30", "America/Chicago");
@@ -60,6 +61,7 @@ test.describe("phone layout", () => {
 
   test("a venue can be selected by touch and the trip dashboard fits the viewport", async ({ page }) => {
     await page.goto("/");
+    await expect(page.getByRole("button", { name: "Rotate recovery code", includeHidden: true })).toBeEnabled();
     await page.getByLabel("Trip name").fill("Mobile event");
     await page.getByLabel("Trip type").selectOption("address");
     await page.getByRole("combobox", { name: "Venue" }).fill("event hall");
@@ -140,24 +142,24 @@ test("L-03: keyboard search, confirm, register, preview, save and reload, with f
   // Preview shows the named pairing, its unit and the fixture provenance BEFORE saving.
   await page.getByRole("button", { name: "Preview" }).click();
   await expect(page.getByTestId("preview-ready")).toBeVisible();
-  await expect(page.getByTestId("preview-assignments").getByRole("article", { name: "Dana" }).getByRole("listitem"))
-    .toHaveText(/Pat.*extra 3 min 50 s/);
-  await expect(page.getByTestId("preview-ready")).toContainText("sum of estimated individual pickup detours 3 min 50 s");
+  await expect(page.getByTestId("preview-assignments").getByRole("article", { name: "Dana" }).getByTestId("pickup-stop"))
+    .toHaveText(/3 min 50 s estimated detour.*Pat/);
+  await expect(page.getByTestId("preview-ready")).toContainText("sum of pickup-stop detours 3 min 50 s");
   await expect(page.getByTestId("preview-estimate")).toContainText("Fixture estimate: fictional driving times.");
   await expect(page.getByTestId("preview-estimate")).toContainText("3 fetched");
 
   await page.getByRole("button", { name: "Save plan" }).click();
   await expect(page.getByTestId("trip-status")).toContainText("Plan saved");
   await expect(page.getByTestId("trip-status")).toContainText("Matched: 1");
-  await expect(page.getByTestId("trip-status")).toContainText("Sum of estimated individual pickup detours: 3 min 50 s (230 s)");
-  await expect(page.getByTestId("saved-assignments").getByRole("article", { name: "Dana" }).getByRole("listitem"))
-    .toHaveText(/Pat.*extra 3 min 50 s/);
+  await expect(page.getByTestId("trip-status")).toContainText("Sum of pickup-stop detours: 3 min 50 s");
+  await expect(page.getByTestId("saved-assignments").getByRole("article", { name: "Dana" }).getByTestId("pickup-stop"))
+    .toHaveText(/3 min 50 s estimated detour.*Pat/);
 
   // Reload reproduces the reviewed assignment and its estimate.
   await page.reload();
   await expect(page.getByTestId("trip-status")).toContainText("Plan saved");
-  await expect(page.getByTestId("saved-assignments").getByRole("article", { name: "Dana" }).getByRole("listitem"))
-    .toHaveText(/Pat.*extra 3 min 50 s/);
+  await expect(page.getByTestId("saved-assignments").getByRole("article", { name: "Dana" }).getByTestId("pickup-stop"))
+    .toHaveText(/3 min 50 s estimated detour.*Pat/);
   await expect(page.getByTestId("trip-venue")).toContainText("Fixture data");
   await expect(page.getByTestId("saved-estimate")).toContainText("0 predicted base credits");
   const visitor = await browser.newPage();
@@ -165,7 +167,7 @@ test("L-03: keyboard search, confirm, register, preview, save and reload, with f
     await visitor.goto(page.url());
     await expect(visitor.getByTestId("saved-estimate")).toContainText("GroupRide fixture data");
     await expect(visitor.getByTestId("saved-estimate")).not.toContainText(/Observed|fetched|credits/);
-    await expect(visitor.getByTestId("saved-assignments")).toContainText("extra 3 min 50 s");
+    await expect(visitor.getByTestId("saved-assignments")).toContainText("3 min 50 s estimated detour");
   } finally {
     await visitor.close();
   }
@@ -179,6 +181,41 @@ test("L-03: keyboard search, confirm, register, preview, save and reload, with f
   await page.getByRole("button", { name: "Save plan" }).click();
   await expect(page.getByTestId("trip-status")).toContainText("Matched: 1");
   expect(external).toEqual([]); // the whole workflow stayed on loopback
+});
+
+test("a production preview and saved reload show one charge for two riders at the same pickup", async ({ page }) => {
+  const external = watchExternalRequests(page);
+  await createAddressTrip(page, "Shared pickup");
+  await page.getByLabel("driver name").fill("Dana");
+  await page.getByLabel("driver seats").fill("2");
+  await chooseByKeyboard(page, "Driver start address", "driver start delta", "GROUPRIDE FIXTURE — Driver Start Delta");
+  await page.getByRole("button", { name: "Add driver" }).click();
+  await expect(page.getByRole("button", { name: "Edit driver Dana" })).toBeVisible();
+  for (const name of ["Alex", "Casey"]) {
+    await page.getByLabel("passenger name").fill(name);
+    await chooseByKeyboard(page, "Passenger pickup address", "pickup alpha", "GROUPRIDE FIXTURE — Pickup Alpha");
+    await page.getByRole("button", { name: "Add passenger" }).click();
+    await expect(page.getByRole("button", { name: `Edit passenger ${name}` })).toBeVisible();
+  }
+  await page.getByRole("button", { name: "Preview", exact: true }).click();
+  const ready = page.getByTestId("preview-ready");
+  await expect(ready).toContainText("Optimal: 2 matched, sum of pickup-stop detours 3 min 50 s");
+  const previewStop = ready.getByTestId("pickup-stop");
+  await expect(previewStop).toHaveCount(1);
+  await expect(previewStop.getByRole("list", { name: "Passengers" }).getByRole("listitem")).toHaveCount(2);
+  await expect(previewStop).toContainText("3 min 50 s estimated detour");
+  await page.getByRole("button", { name: "Save plan" }).click();
+  const status = page.getByTestId("trip-status");
+  await expect(status).toContainText("Plan saved");
+  await page.reload();
+  const saved = page.getByTestId("saved-assignments");
+  await expect(status).toContainText("Sum of pickup-stop detours: 3 min 50 s");
+  await expect(saved).toContainText("2 of 2 seats filled");
+  const savedStop = saved.getByTestId("pickup-stop");
+  await expect(savedStop).toHaveCount(1);
+  await expect(savedStop).toContainText("Alex");
+  await expect(savedStop).toContainText("Casey");
+  expect(external).toEqual([]);
 });
 
 test("L-03: ambiguous results are shown but cannot be chosen, and empty results say so", async ({ page }) => {
@@ -533,10 +570,10 @@ test("ISSUE-152: Save of a superseded preview asks for a fresh preview at the sa
     await preview.click();
     const previous = await (await published).json();
     await expect(save).toBeEnabled();
-    expect(previous.algorithmVersion).toMatch(/\+detour-rounding-2$/);
+    expect(previous.algorithmVersion).toMatch(/\+shared-stop-1$/);
     expect((await admin.query(
-      "UPDATE match_previews SET algorithm_version=$3, evidence=jsonb_set(evidence, '{schema}', to_jsonb($4::text)) WHERE id=$1 AND trip_id=$2",
-      [previous.previewId, tripId, previous.algorithmVersion.replace("address-evidence-4", "address-evidence-3"), "address-evidence-3"],
+      "UPDATE match_previews SET algorithm_version=$3, optimal_result=optimal_result - 'pricing' - 'charges', greedy_result=greedy_result - 'pricing' - 'charges' WHERE id=$1 AND trip_id=$2",
+      [previous.previewId, tripId, previous.algorithmVersion.replace(/\+shared-stop-1$/, "")],
     )).rowCount).toBe(1);
 
     const rejected = page.waitForResponse(r => r.url().endsWith("/match/commit"));

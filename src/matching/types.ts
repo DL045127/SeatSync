@@ -51,6 +51,19 @@ export interface MatchingResult {
   totalCost: number;
 }
 
+export interface StopCharge {
+  driverId: string;
+  /** The lowest participant UUID at the stop in this roster version. */
+  stopId: string;
+  cost: number;
+  passengerIds: string[];
+}
+
+export interface SharedPickupResult extends MatchingResult {
+  pricing: "shared-stop-v1";
+  charges: StopCharge[];
+}
+
 export class MatchInputError extends Error {
   constructor(message: string) {
     super(message);

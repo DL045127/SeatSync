@@ -25,8 +25,11 @@ import {
 import { saveGuestPass } from "../locations/place-passes.ts";
 import { verifyPlace } from "../locations/saved-places.ts";
 import { parseStoredSnapshot, type LocationSnapshot } from "../locations/snapshot.ts";
-import { parseSummary, type EstimateSummary } from "./address-evidence.ts";
-import { tripProvider } from "./address-roster.ts";
+import { isSharedPickupAlgorithm, parseSummary, type EstimateSummary } from "./address-evidence.ts";
+import { assertChargeStops, readStopCharges } from "./preview-integrity.ts";
+import type { StopCharge } from "../matching/types.ts";
+import { toAddressRoster, tripProvider } from "./address-roster.ts";
+import { sharedPickupStops } from "../matching/shared-pickup/plan.ts";
 import { assertDataset, canonicalDataset } from "../db/dataset.ts";
 import { datasetLock } from "../db/local-target.ts";
 import { withTransaction } from "../db/transaction.ts";
@@ -94,6 +97,7 @@ export interface TripSnapshot {
     active: boolean;
   }>;
   assignments: Array<{ requestId: string; driverId: string; pickupCost: number }>;
+  stopCharges?: StopCharge[];
   totals: { matched: number; totalCost: number; seatsUsed: number; seatsAvailable: number };
 }
 
@@ -153,8 +157,10 @@ export async function getTripSnapshot(
       ? await hasWorkspaceSession(client, trip.workspace_id, workspaceSecret)
       : undefined;
     let estimate: EstimateSummary | null = null;
+    let stopCharges: StopCharge[] | undefined;
     if (trip.location_mode === "address" && trip.committed_preview_id) {
-      const stored = await repo.findPreviewSummary(client, tripId, trip.committed_preview_id);
+      const shared = isSharedPickupAlgorithm(trip.algorithm_version ?? "");
+      const stored = await repo.findPreviewSummary(client, tripId, trip.committed_preview_id, shared);
       if (!stored || stored.routingPolicy === null) {
         throw new StoredDataError("The committed preview of an address trip has no estimate summary.");
       }
@@ -165,9 +171,16 @@ export async function getTripSnapshot(
         allowFirstSchema: true,
       });
       if (trip.algorithm_version !== stored.algorithmVersion) throw new StoredDataError("Saved plan identifier disagrees with its preview.");
+      if (shared) {
+        stopCharges = readStopCharges(stored.charges, assignments.map(row => ({
+          passengerId: row.request_id, driverId: row.driver_id, cost: row.pickup_cost,
+        })));
+        const { stopOf } = sharedPickupStops(toAddressRoster(trip, drivers, requests).passengers);
+        assertChargeStops(stopCharges, stopOf);
+      }
       if (!canViewEstimate) estimate = null;
     }
-    return toSnapshot(trip, drivers, requests, assignments, estimate, canViewEstimate);
+    return toSnapshot(trip, drivers, requests, assignments, estimate, canViewEstimate, stopCharges);
   });
 }
 
@@ -193,8 +206,11 @@ function toSnapshot(
   assignments: repo.AssignmentRow[],
   estimate: EstimateSummary | null,
   canViewEstimate: boolean | undefined,
+  stopCharges: StopCharge[] | undefined,
 ): TripSnapshot {
-  const totalCost = assignments.reduce((s, a) => s + a.pickup_cost, 0);
+  const totalCost = stopCharges
+    ? stopCharges.reduce((sum, charge) => sum + charge.cost, 0)
+    : assignments.reduce((sum, assignment) => sum + assignment.pickup_cost, 0);
   const seatsAvailable = drivers
     .filter((d) => d.active)
     .reduce((s, d) => s + d.seat_capacity, 0);
@@ -209,6 +225,7 @@ function toSnapshot(
     venue: trip.location_mode === "address" ? viewOf(trip.venue_location) : null,
     estimate,
     ...(canViewEstimate !== undefined ? { canViewEstimate } : {}),
+    ...(stopCharges !== undefined ? { stopCharges } : {}),
     status: trip.status,
     version: trip.version,
     planVersion: trip.plan_version,

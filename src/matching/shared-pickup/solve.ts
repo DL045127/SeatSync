@@ -1,7 +1,7 @@
-// Checkpoint 1 only. This solver has no dependency on address lookup or persistence.
+// Exact shared-stop optimizer. This solver has no dependency on address lookup or persistence.
 import type { Highs, ModelData } from "highs";
-import { assertFeasible, minCostFlowMatch, type MatchInput } from "../../src/matching/index.ts";
-import { asciiLess, edgeKey, type MatchDriver } from "../../src/matching/types.ts";
+import { assertFeasible, minCostFlowMatch, type MatchInput } from "../index.ts";
+import { asciiLess, edgeKey, type MatchDriver } from "../types.ts";
 
 export interface SharedPickupInput {
   drivers: readonly MatchDriver[];

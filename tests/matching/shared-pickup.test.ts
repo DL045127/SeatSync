@@ -2,8 +2,8 @@ import { spawnSync } from "node:child_process";
 import loadHighs from "highs";
 import { afterAll, expect, test, vi } from "vitest";
 import { fixture, seededRandom, workload } from "../../scripts/shared-pickup/fixtures.ts";
-import { SharedPickupRunner } from "../../scripts/shared-pickup/runner.ts";
-import { solveSharedPickup, type SharedPickupInput, type SharedPickupPlan } from "../../scripts/shared-pickup/solve.ts";
+import { SharedPickupRunner } from "../../src/matching/shared-pickup/runner.ts";
+import { solveSharedPickup, type SharedPickupInput, type SharedPickupPlan } from "../../src/matching/shared-pickup/solve.ts";
 
 const runner = new SharedPickupRunner();
 afterAll(() => runner.close());
@@ -157,8 +157,22 @@ test("ISSUE-156: initialized HiGHS returns native time-limit status and no plan"
   expect(result).toEqual({ kind: "timeout", modelStatus: 13 });
 });
 
+test("aborting a running preview frees its worker for a different trip", async () => {
+  const runner = new SharedPickupRunner();
+  const controller = new AbortController();
+  try {
+    const cancelled = runner.submit("abort", workload("tight", 0), deadline(), controller.signal);
+    const waiting = runner.submit("next", fixture([2], [2], () => 60), deadline());
+    controller.abort();
+    expect(await cancelled).toMatchObject({ admitted: true, cancelled: true, reply: { result: { kind: "timeout" } } });
+    expect(await waiting).toMatchObject({ admitted: true, reply: { result: { kind: "optimal", plan: { totalCost: 60 } } } });
+  } finally {
+    await runner.close();
+  }
+});
+
 test("ISSUE-155: the benchmark reports later families and retry costs before exiting 1 on a failed gate", () => {
-  const runner = new URL("../../scripts/shared-pickup/runner.ts", import.meta.url).href;
+  const runner = new URL("../../src/matching/shared-pickup/runner.ts", import.meta.url).href;
   const fixtures = new URL("../../scripts/shared-pickup/fixtures.ts", import.meta.url).href;
   const benchmark = new URL("../../scripts/eval-shared-pickup.ts", import.meta.url).href;
   const run = spawnSync(process.execPath, ["--input-type=module", "--eval", `
@@ -187,5 +201,6 @@ test("ISSUE-155: the benchmark reports later families and retry costs before exi
     expect.objectContaining({ family: "contention" }),
     expect.objectContaining({ modeledRouting: expect.any(Object), liveRequests: 0 }),
   ]));
-  expect(report.at(-1)).toEqual({ gatePassed: false, failedFamilies: ["shared-origin", "near-ties"] });
+  const failedFamilies = report.filter(row => row.thresholdMet === false).map(row => row.family);
+  expect(report.at(-1)).toEqual({ gatePassed: false, failedFamilies });
 });

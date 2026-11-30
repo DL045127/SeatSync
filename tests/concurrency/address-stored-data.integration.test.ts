@@ -139,13 +139,14 @@ describe("ISSUE-066: a cached preview is never echoed raw and never names someon
     const first = await publishPreview(pool, tripId);
     await admin.query(
       `UPDATE match_previews SET
-         optimal_result = jsonb_set(jsonb_set(optimal_result, '{marker}', '"SECRET-ROOT"'), '{assignments,0,marker}', '"SECRET-ASSIGNMENT"'),
+         optimal_result = jsonb_set(jsonb_set(jsonb_set(optimal_result, '{marker}', '"SECRET-ROOT"'),
+           '{assignments,0,marker}', '"SECRET-ASSIGNMENT"'), '{charges,0,marker}', '"SECRET-CHARGE"'),
          greedy_result  = jsonb_set(greedy_result, '{marker}', '"SECRET-GREEDY"')
        WHERE id = $1`, [first.body.previewId]);
     const hit = await publishPreview(pool, tripId);
     const text = JSON.stringify(hit.body);
     expect(text).not.toContain("SECRET");
-    expect(Object.keys(hit.body.optimal).sort()).toEqual(["assignments", "matchedCount", "totalCost", "unassignedPassengerIds"]);
+    expect(Object.keys(hit.body.optimal).sort()).toEqual(["assignments", "charges", "matchedCount", "pricing", "totalCost", "unassignedPassengerIds"]);
     expect(Object.keys(hit.body.optimal.assignments[0]).sort()).toEqual(["cost", "driverId", "passengerId"]);
   });
 
@@ -242,7 +243,7 @@ describe("ISSUE-067: stored routing metadata is checked, and a corrupt summary i
     const { tripId } = await onePair("i67c");
     const preview = await publishPreview(pool, tripId);
     await commitPreview(pool, tripId, key(), { previewId: preview.body.previewId });
-    const priorAlgorithm = preview.body.algorithmVersion.replace("address-evidence-4", "address-evidence-3").replace(/\+detour-rounding-2$/, "");
+    const priorAlgorithm = preview.body.algorithmVersion.replace("address-evidence-4", "address-evidence-3").replace(/\+detour-rounding-2\+shared-stop-1$/, "");
     await admin.query("UPDATE match_previews SET algorithm_version=$2 WHERE id=$1", [preview.body.previewId, priorAlgorithm]);
     await admin.query("UPDATE trips SET algorithm_version=$2 WHERE id=$1", [tripId, priorAlgorithm]);
     routing.restore();

@@ -8,7 +8,13 @@
 // A rematch whose required legs are all carried over or local therefore
 // publishes even while routing is unavailable.
 
-import { computeMatch, type MatchingResult } from "../matching/index.ts";
+import { isDeepStrictEqual } from "node:util";
+import { computeMatch, greedyMatch, type MatchInput } from "../matching/index.ts";
+import { buildCostLookup, edgeKey, type SharedPickupResult } from "../matching/types.ts";
+import { groupSharedPickups, priceSharedPickups } from "../matching/shared-pickup/plan.ts";
+import { matchingDeadline, SharedPickupRunner } from "../matching/shared-pickup/runner.ts";
+import { TransientFailure } from "../contracts/errors.ts";
+import { PreviewDeadline } from "../db/deadline.ts";
 import {
   type AddressRoster,
   type DirectedPair,
@@ -42,18 +48,64 @@ export interface LegSource {
   /** Required legs that already had an ID match before coordinate and workspace reuse. */
   baselineKnown?: ReadonlySet<string>;
   recordBatch?: (observations: ReadonlyArray<{ pair: DirectedPair; leg: Leg }>) => void;
+  match?: { tripId: string; deadline: PreviewDeadline; signal: AbortSignal };
 }
 
 export interface AddressPreviewComputation {
   algorithmVersion: string;
-  optimal: MatchingResult;
-  greedy: MatchingResult;
+  optimal: SharedPickupResult;
+  greedy: SharedPickupResult;
   evidence: AddressEvidence;
   summary: EstimateSummary;
   /** Logical misses filled by routing. A matrix can bill more or fewer physical cells. */
   fetchedCells: number;
   matrix?: MatrixPrediction;
   matcherMs: number;
+}
+
+const solver = new SharedPickupRunner();
+
+function assertMatchingTime(end: number, signal: AbortSignal) {
+  signal.throwIfAborted();
+  if (performance.now() >= end) {
+    throw new TransientFailure("MATCHING_UNAVAILABLE", "The matching deadline expired. Retry the preview.");
+  }
+}
+
+async function matchSharedPickups(roster: AddressRoster, input: MatchInput, context: {
+  tripId: string; signal: AbortSignal; previewEnd: number; matchingStartedAt: number;
+}) {
+  const { problem, stopOf, requiresWorker } = groupSharedPickups(roster, input);
+  const { tripId, signal, previewEnd, matchingStartedAt } = context;
+  const matchingEnd = matchingDeadline(matchingStartedAt, previewEnd);
+  assertMatchingTime(matchingEnd, signal);
+  if (!requiresWorker) {
+    const { optimal, greedy } = computeMatch(input);
+    return { optimal: priceSharedPickups(input, stopOf, optimal), greedy: priceSharedPickups(input, stopOf, greedy) };
+  }
+
+  const attempt = await solver.submit(tripId, problem, previewEnd, signal, matchingStartedAt);
+  assertMatchingTime(matchingEnd, signal);
+  if (!attempt.admitted) throw new TransientFailure("MATCHING_UNAVAILABLE", "Matching is busy or out of time. Retry the preview.");
+  const solved = attempt.reply.result;
+  if (solved.kind !== "optimal" || solved.method !== "highs" || solved.modelStatus !== 7 ||
+      !Number.isFinite(solved.lowerBound) || solved.lowerBound <= solved.plan.totalCost - 1 ||
+      solved.lowerBound > solved.plan.totalCost + 1e-7) {
+    throw new TransientFailure("MATCHING_UNAVAILABLE", "Matching could not prove an optimal plan. Retry the preview.");
+  }
+  const costs = buildCostLookup(input);
+  const optimal = priceSharedPickups(input, stopOf, {
+    ...solved.plan,
+    assignments: solved.plan.assignments.map(assignment => ({
+      ...assignment,
+      cost: costs.get(edgeKey(assignment.driverId, assignment.passengerId))!,
+    })),
+  });
+  if (optimal.totalCost !== solved.plan.totalCost ||
+      !isDeepStrictEqual(optimal.charges.map(({ driverId, stopId, cost }) => ({ driverId, stopId, cost })), solved.plan.charges)) {
+    throw new Error("Solver charges disagree with the projected assignments.");
+  }
+  return { optimal, greedy: priceSharedPickups(input, stopOf, greedyMatch(input)) };
 }
 
 export async function computeAddressPreview(
@@ -63,6 +115,7 @@ export async function computeAddressPreview(
   candidate: ReadonlyMap<string, Leg> | undefined,
   now: () => Date = () => new Date(),
 ): Promise<AddressPreviewComputation> {
+  const deadline = source.match?.deadline ?? new PreviewDeadline();
   const required = requiredPairs(roster);
   const retained = new Set(retentionPairs(roster).map((p) => legKey(p.from.id, p.to.id)));
 
@@ -124,12 +177,18 @@ export async function computeAddressPreview(
   }
 
   const evidence = buildEvidence(roster, source.policyId, legs);
+  const signal = source.match?.signal ?? source.signal ?? deadline.signal;
+  const matchingStartedAt = performance.now();
+  const previewEnd = matchingStartedAt + deadline.remaining();
+  const matchingEnd = matchingDeadline(matchingStartedAt, previewEnd);
+  assertMatchingTime(matchingEnd, signal);
   const { input, stats } = projectCoordinateAddressMatchInput(roster, legs);
   addressCounters.negativeDetourClamped += stats.clampedNegative;
-  source.signal?.throwIfAborted();
-  const start = performance.now();
-  const computed = computeMatch(input);
-  const matcherMs = performance.now() - start;
+  const computed = await matchSharedPickups(roster, input, {
+    tripId: source.match?.tripId ?? roster.venue.id, signal, previewEnd, matchingStartedAt,
+  });
+  assertMatchingTime(matchingEnd, signal);
+  const matcherMs = performance.now() - matchingStartedAt;
   const requiredLegs = required.map((pair) => legs.get(legKey(pair.from.id, pair.to.id))!);
   const summary = buildDetailedSummary(source.provider, source.policyId, requiredLegs, matrix?.prediction.requests ?? []);
   return {

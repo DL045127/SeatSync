@@ -38,9 +38,19 @@ export function priorAddressAlgorithmId(
   return `${ALGORITHM_VERSION}+${schema}+${policyId}`;
 }
 
-/** The detour projection revision is separate from the format and routing observations. */
-export function addressAlgorithmId(policyId: string): string {
+/** Keep the coordinate evidence format compatible with previews from checkpoint 2. */
+export function coordinateAlgorithmId(policyId: string): string {
   return `${ALGORITHM_VERSION}+${EVIDENCE_SCHEMA}+${policyId}+detour-rounding-2`;
+}
+
+const sharedPickupRevision = "+shared-stop-1";
+
+export function addressAlgorithmId(policyId: string): string {
+  return `${coordinateAlgorithmId(policyId)}${sharedPickupRevision}`;
+}
+
+export function isSharedPickupAlgorithm(id: string): boolean {
+  return id.endsWith(`+detour-rounding-2${sharedPickupRevision}`);
 }
 
 export function roundedIdAlgorithmId(policyId: string): string {
@@ -183,7 +193,7 @@ export function parseSummary(value: unknown, context: SummaryContext = {}): Esti
   if (context.provider !== undefined && summary.provider !== context.provider) bad("names another provider");
   const versioned = "version" in summary;
   const expected = versioned
-    ? [addressAlgorithmId(summary.routingPolicy), roundedIdAlgorithmId(summary.routingPolicy), priorAddressAlgorithmId(summary.routingPolicy)]
+    ? [addressAlgorithmId(summary.routingPolicy), coordinateAlgorithmId(summary.routingPolicy), roundedIdAlgorithmId(summary.routingPolicy), priorAddressAlgorithmId(summary.routingPolicy)]
     : [priorAddressAlgorithmId(summary.routingPolicy, LEGACY_SCHEMA)];
   if (!versioned && context.allowFirstSchema) {
     expected.push(priorAddressAlgorithmId(summary.routingPolicy, FIRST_EVIDENCE_SCHEMA));

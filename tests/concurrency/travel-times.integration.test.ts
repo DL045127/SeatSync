@@ -98,7 +98,7 @@ test("a new pickup ID at the same coordinates reuses trip evidence with sharing 
   await passenger(id, "Second rider");
   process.env.GROUPRIDE_ADDRESS_PROVIDER = "off";
   const result = await ownedPreview(id, owner.secret!);
-  expect(result.body).toMatchObject({ optimal: { matchedCount: 2, totalCost: 460 }, estimate: { legs: { reused: 5, fetched: 0 } } });
+  expect(result.body).toMatchObject({ optimal: { matchedCount: 2, totalCost: 230 }, estimate: { legs: { reused: 5, fetched: 0 } } });
   expect((await admin.query("SELECT 1 FROM travel_times")).rowCount).toBe(0);
 });
 

@@ -22,6 +22,7 @@ export type ErrorCode =
   | "PREVIEW_BUSY"
   | "ROUTING_QUOTA"
   | "ROUTING_UNAVAILABLE"
+  | "MATCHING_UNAVAILABLE"
   | "RECOVERY_VERSION_CHANGED"
   | "WORKSPACE_CHANGED"
   | "WORKSPACE_REQUIRED"
@@ -101,6 +102,7 @@ export class TransientFailure extends Error {
     | "ADDRESS_PROVIDER_UNAVAILABLE"
     | "ROUTING_QUOTA"
     | "ROUTING_UNAVAILABLE"
+    | "MATCHING_UNAVAILABLE"
   >;
   readonly retryAfterSeconds?: number;
   constructor(code: TransientFailure["code"], message: string, cause?: unknown, retryAfterSeconds?: number) {

@@ -96,7 +96,8 @@ function loadLive(env: Env): MasterKey {
 
 async function loadFixture(options: MasterKeyOptions, env: Env): Promise<MasterKey> {
   const root = options.rootDir ?? defaultRootDir(env);
-  const dir = path.join(root, options.target);
+  // Local signing keys are runtime state and must stay out of deployment traces.
+  const dir = path.join(/* turbopackIgnore: true */ root, options.target);
   const file = path.join(dir, FIXTURE_KEY_FILE);
 
   try {

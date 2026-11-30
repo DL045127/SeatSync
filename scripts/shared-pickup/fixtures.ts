@@ -1,4 +1,4 @@
-import type { SharedPickupInput } from "./solve.ts";
+import type { SharedPickupInput } from "../../src/matching/shared-pickup/solve.ts";
 
 const id = (value: number) => `00000000-0000-4000-8000-${String(value).padStart(12, "0")}`;
 

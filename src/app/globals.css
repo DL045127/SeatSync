@@ -173,7 +173,7 @@ button:disabled { background: #e8eee8; border-color: #d9e2d9; color: #53675a; cu
 .driver-plan { min-width: 0; border: 1px solid var(--line); border-radius: .8rem; background: var(--surface); }
 .driver-plan header { padding: .55rem .75rem; border-radius: .75rem .75rem 0 0; background: var(--driver-tint); }
 .driver-plan header p { margin-top: .25rem; color: var(--muted); font-size: .82rem; }
-.driver-plan li {
+.driver-plan > ul > li {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
@@ -182,8 +182,10 @@ button:disabled { background: #e8eee8; border-color: #d9e2d9; color: #53675a; cu
   border-top: 1px solid var(--line);
   background: var(--passenger-tint);
 }
-.driver-plan li:last-child { border-radius: 0 0 .75rem .75rem; }
-.driver-plan li > span { min-width: 0; }
+.driver-plan > ul > li:last-child { border-radius: 0 0 .75rem .75rem; }
+.driver-plan > ul > li > span { min-width: 0; }
+.pickup-stop > ul { flex-basis: 100%; }
+.pickup-stop > ul > li { font-size: .875rem; }
 .driver-plan > .empty-state { padding: .4rem .75rem; }
 .pickup-cost { color: var(--muted); font-size: .875rem; }
 .empty-state, [data-testid=preview-none] { color: var(--muted); }

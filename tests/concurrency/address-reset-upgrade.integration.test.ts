@@ -673,7 +673,7 @@ test("SC-02/03: a pre-workspace trip preserves a pending v2 preview across upgra
   expect(current.body.previewId).not.toBe(old.id);
   expect(current.body.estimate).toBeUndefined();
   expect(current.body.attribution).toBeTruthy();
-  expect(current.body.optimal).toEqual(old.optimal_result);
+  expect(current.body.optimal).toMatchObject(old.optimal_result);
   const hit = await publishPreview(p, id, undefined, stranger.secret);
   expect(hit.body).toEqual(current.body);
   const stats = await p.query("SELECT summary FROM match_previews WHERE id=$1", [hit.body.previewId]);

@@ -5,21 +5,23 @@
 // trusted server computation and an unchanged input version.
 
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { Pool } from "pg";
 import { TerminalBusinessError } from "../contracts/errors.ts";
 import { normalizeCommit, normalizeUuid } from "../contracts/index.ts";
 import {
-  type MatchingResult,
   type Roster,
   assertFeasible,
   projectMatchInput,
 } from "../matching/index.ts";
 import { projectAddressMatchInput, projectCoordinateAddressMatchInput } from "../matching/address.ts";
+import { groupSharedPickups, priceSharedPickups } from "../matching/shared-pickup/plan.ts";
 import { routingPolicyFor } from "../routing/index.ts";
-import { priorAddressAlgorithmId, EVIDENCE_SCHEMA, LEGACY_SCHEMA, assertSummaryMatchesEvidence, parseSummary, validateEvidence } from "./address-evidence.ts";
+import { isSharedPickupAlgorithm, priorAddressAlgorithmId, EVIDENCE_SCHEMA, LEGACY_SCHEMA, assertSummaryMatchesEvidence, parseSummary, validateEvidence } from "./address-evidence.ts";
 import { toAddressRoster, tripProvider } from "./address-roster.ts";
 import { type AppliedResult, type MutationResponse, runKeyedMutation } from "./mutation.ts";
 import { expectedAlgorithm } from "./preview.ts";
+import { readPreviewResult } from "./preview-integrity.ts";
 import * as repo from "./repository.ts";
 
 // Test-only sensitivity mutant (C-01). When disabled, the stale-version guard
@@ -83,7 +85,7 @@ export function commitPreview(
       // Re-validate the stored optimal result against the CURRENT authoritative
       // roster/costs under the lock. Invalid stored JSON surfaces as an internal
       // error (no mutation), per C-14.
-      const optimal = parseStoredResult(preview.optimal_result);
+      const optimal = readPreviewResult(preview.optimal_result, isSharedPickupAlgorithm(preview.algorithm_version));
       if (trip.location_mode === "address") {
         // Rebuild the eligible edges from the stored frozen durations, after
         // proving the private evidence matches the CURRENT roster, locations
@@ -119,7 +121,15 @@ export function commitPreview(
         const { input } = legacy
           ? projectAddressMatchInput(addressRoster, legs, seconds => Math.floor(seconds + 0.5))
           : projectCoordinateAddressMatchInput(addressRoster, legs);
-        assertFeasible(input, optimal);
+        if ("charges" in optimal) {
+          const { stopOf } = groupSharedPickups(addressRoster, input);
+          const expected = priceSharedPickups(input, stopOf, optimal);
+          if (!isDeepStrictEqual(expected.charges, optimal.charges)) {
+            throw new Error("Stored pickup charges disagree with the frozen evidence.");
+          }
+        } else {
+          assertFeasible(input, optimal);
+        }
       } else {
         const roster = await readRoster(client, tripId);
         assertFeasible(projectMatchInput(roster), optimal); // throws on any infeasibility
@@ -184,22 +194,4 @@ async function readRoster(
       cost: c.cost,
     })),
   };
-}
-
-/**
- * Parse a stored preview result. Only the server ever wrote this JSON, but we
- * validate its shape at the service boundary; malformed JSON is an invariant
- * violation (internal error), never a silently accepted plan (C-14).
- */
-function parseStoredResult(value: unknown): MatchingResult {
-  if (
-    !value || typeof value !== "object" ||
-    !Array.isArray((value as MatchingResult).assignments) ||
-    !Array.isArray((value as MatchingResult).unassignedPassengerIds) ||
-    typeof (value as MatchingResult).matchedCount !== "number" ||
-    typeof (value as MatchingResult).totalCost !== "number"
-  ) {
-    throw new Error("Stored preview result is malformed.");
-  }
-  return value as MatchingResult;
 }

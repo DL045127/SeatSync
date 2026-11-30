@@ -1,4 +1,5 @@
 import { Worker } from "node:worker_threads";
+import { resolve } from "node:path";
 import type { HighsVersion } from "highs";
 import type { SharedPickupInput, SolveResult } from "./solve.ts";
 
@@ -15,6 +16,12 @@ interface Job {
   deadline: number;
   resolve: (attempt: Attempt) => void;
   timer: ReturnType<typeof setTimeout>;
+  signal?: AbortSignal;
+  cancel: () => void;
+}
+
+export function matchingDeadline(start: number, previewDeadline: number): number {
+  return Math.min(start + 3_000, previewDeadline - 1_000);
 }
 
 export class SharedPickupRunner {
@@ -24,19 +31,21 @@ export class SharedPickupRunner {
   private queue: Job[] = [];
   private closed = false;
 
-  submit(trip: string, input: SharedPickupInput, previewDeadline: number): Promise<Attempt> {
+  submit(trip: string, input: SharedPickupInput, previewDeadline: number, signal?: AbortSignal,
+    matchingStartedAt = performance.now()): Promise<Attempt> {
     if (this.closed) throw new Error("Solver runner is closed.");
     const start = performance.now();
-    const deadline = Math.min(start + 3_000, previewDeadline - 1_000);
-    if (deadline - start < 1) return Promise.resolve({ admitted: false, reason: "deadline" });
+    const deadline = matchingDeadline(matchingStartedAt, previewDeadline);
+    if (deadline - start < 1 || signal?.aborted) return Promise.resolve({ admitted: false, reason: "deadline" });
     if (this.active?.trip === trip || this.queue.some(job => job.trip === trip)) {
       return Promise.resolve({ admitted: false, reason: "same-trip" });
     }
     if (this.queue.length >= 2) return Promise.resolve({ admitted: false, reason: "queue-full" });
 
     return new Promise(resolve => {
-      const job: Job = { trip, input, start, deadline, resolve,
+      const job: Job = { trip, input, start, deadline, resolve, signal, cancel: () => this.timeout(job),
         timer: setTimeout(() => this.timeout(job), Math.ceil(deadline - start)) };
+      signal?.addEventListener("abort", job.cancel, { once: true });
       this.queue.push(job);
       this.runNext();
     });
@@ -45,6 +54,7 @@ export class SharedPickupRunner {
   private finish(job: Job, reply: Extract<Attempt, { admitted: true }>["reply"],
     worker: Extract<Attempt, { admitted: true }>["worker"], cancelled: boolean) {
     clearTimeout(job.timer);
+    job.signal?.removeEventListener("abort", job.cancel);
     job.resolve({ admitted: true, ms: performance.now() - job.start, worker, cancelled, reply });
   }
 
@@ -85,7 +95,15 @@ export class SharedPickupRunner {
     this.active = job;
     this.activeWorker = this.worker ? "warm" : "cold";
     if (!this.worker) {
-      const worker = new Worker(new URL("./worker.ts", import.meta.url), { execArgv: [] });
+      let worker: Worker;
+      try {
+        worker = new Worker(resolve(process.cwd(), "src/matching/shared-pickup/worker.ts"), { execArgv: [] });
+      } catch {
+        this.active = undefined;
+        this.finish(job, { result: { kind: "error", message: "Could not start the solver worker." } }, "cold", false);
+        this.runNext();
+        return;
+      }
       this.worker = worker;
       worker.on("message", (reply: Reply) => {
         const active = this.active;
@@ -97,6 +115,7 @@ export class SharedPickupRunner {
       });
       worker.on("error", error => this.workerFailed(worker, error.message));
       worker.on("exit", code => this.workerFailed(worker, `Worker exited with code ${code}.`));
+      worker.unref();
     }
     this.worker.postMessage({ input: job.input, deadline: job.deadline });
   }

@@ -6,8 +6,8 @@ import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import loadHighs from "highs";
 import { families, workload, fixture } from "./shared-pickup/fixtures.ts";
-import { SharedPickupRunner } from "./shared-pickup/runner.ts";
-import { solveSharedPickup, solverOptions } from "./shared-pickup/solve.ts";
+import { SharedPickupRunner } from "../src/matching/shared-pickup/runner.ts";
+import { solveSharedPickup, solverOptions } from "../src/matching/shared-pickup/solve.ts";
 import { coordinateKey, planMatrix } from "../src/routing/matrix.ts";
 import type { AddressPoint } from "../src/matching/address.ts";
 

@@ -123,7 +123,7 @@ describe("one driver, one passenger: 230 seconds", () => {
     expect(preview.body.locationMode).toBe("address");
     expect(preview.body.optimal).toMatchObject({ matchedCount: 1, totalCost: 230 });
     expect(preview.body.optimal.assignments[0].cost).toBe(230);
-    expect(preview.body.algorithmVersion).toBe("mincostflow-v1+address-evidence-4+fixture/drive/fixture-catalog-1/rounding-1+detour-rounding-2");
+    expect(preview.body.algorithmVersion).toBe("mincostflow-v1+address-evidence-4+fixture/drive/fixture-catalog-1/rounding-1+detour-rounding-2+shared-stop-1");
     expect(preview.body.estimate).toMatchObject({
       costUnit: "detour_seconds",
       provider: "fixture",
@@ -230,7 +230,8 @@ describe("empty rosters make no provider request", () => {
     const tripId = await createAddressTrip(pool);
     await registerDriver(pool, tripId, "Dana", "Driver Start Delta", 1);
     const preview = await publishPreview(pool, tripId);
-    expect(preview.body.optimal).toEqual({ assignments: [], unassignedPassengerIds: [], matchedCount: 0, totalCost: 0 });
+    expect(preview.body.optimal).toEqual({ assignments: [], unassignedPassengerIds: [], matchedCount: 0, totalCost: 0,
+      pricing: "shared-stop-v1", charges: [] });
     expect(preview.body.estimate).toMatchObject({ observedFrom: null, observedTo: null, legs: { required: 0, fetched: 0, reused: 0, local: 0 } });
   });
 });

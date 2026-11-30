@@ -9,6 +9,7 @@ import {
 } from "../reducer.ts";
 import { LIMITS } from "../../../contracts/index.ts";
 import { normalizeLabel } from "../../../contracts/normalize.ts";
+import type { StopCharge } from "../../../matching/types.ts";
 import { Attribution } from "../../locations/Attribution.tsx";
 import { LocationPicker, type Selection } from "../../locations/LocationPicker.tsx";
 import { type CostUnit, formatCost, formatSeconds, formatTotal } from "../format.ts";
@@ -41,6 +42,7 @@ interface MatchResult {
   unassignedPassengerIds: string[];
   matchedCount: number;
   totalCost: number;
+  charges?: StopCharge[];
 }
 interface Estimate {
   origins?: { store: number; trip: number; fetched: number; local: number };
@@ -99,6 +101,7 @@ interface Snapshot {
     active: boolean;
   }>;
   assignments: Array<{ requestId: string; driverId: string; pickupCost: number }>;
+  stopCharges?: StopCharge[];
   totals: { matched: number; totalCost: number; seatsUsed: number; seatsAvailable: number };
   [key: string]: unknown;
 }
@@ -164,8 +167,9 @@ function InviteLink({ inviteId }: { inviteId: string }) {
   );
 }
 
-function PlanCards({ assignments, drivers, passengers, unit, saved = false }: {
+function PlanCards({ assignments, stopCharges, drivers, passengers, unit, saved = false }: {
   assignments: Assignment[];
+  stopCharges?: StopCharge[];
   drivers: Driver[];
   passengers: Passenger[];
   unit: CostUnit;
@@ -177,12 +181,13 @@ function PlanCards({ assignments, drivers, passengers, unit, saved = false }: {
     if (group) group.push(assignment);
     else byDriver.set(assignment.driverId, [assignment]);
   }
-  const names = new Map(passengers.map(passenger => [passenger.id, passenger.name]));
+  const people = new Map(passengers.map(passenger => [passenger.id, passenger]));
   return (
     <div className="plan-grid" data-testid={saved ? "saved-assignments" : "preview-assignments"}>
       {drivers.length === 0 && <p className="empty-state">No active drivers.</p>}
       {drivers.map(driver => {
         const riders = byDriver.get(driver.id) ?? [];
+        const stops = stopCharges?.filter(charge => charge.driverId === driver.id);
         return (
           <article key={driver.id} className="driver-plan" aria-label={driver.name}>
             <header>
@@ -191,9 +196,17 @@ function PlanCards({ assignments, drivers, passengers, unit, saved = false }: {
             </header>
             {riders.length ? (
               <ul>
-                {riders.map(({ passengerId, cost }) => (
+                {stops ? stops.map(({ stopId, cost, passengerIds }) => (
+                  <li key={stopId} className="pickup-stop" data-testid="pickup-stop">
+                    <span>{people.get(passengerIds[0])?.location?.label ?? "Pickup stop"}</span>
+                    <span className="pickup-cost">{formatSeconds(cost)} estimated detour</span>
+                    <ul aria-label="Passengers">
+                      {passengerIds.map(id => <li key={id}>{people.get(id)?.name ?? id}</li>)}
+                    </ul>
+                  </li>
+                )) : riders.map(({ passengerId, cost }) => (
                   <li key={passengerId}>
-                    <span>{names.get(passengerId) ?? passengerId}</span>
+                    <span>{people.get(passengerId)?.name ?? passengerId}</span>
                     <span className="pickup-cost">{formatCost(unit, cost)}</span>
                   </li>
                 ))}
@@ -578,7 +591,9 @@ function TripDashboard({ tripId }: { tripId: string }) {
             <span className="trip-state" data-state={snapshot.status}>{tripStatusLabels[snapshot.status]}</span>
             <span>Matched: {snapshot.totals.matched}</span>
             <span>Seats available: {snapshot.totals.seatsAvailable}</span>
-            <span>{formatTotal(snapshot.costUnit, snapshot.totals.totalCost)}</span>
+            <span>{snapshot.stopCharges
+              ? `Sum of pickup-stop detours: ${formatSeconds(snapshot.totals.totalCost)}`
+              : formatTotal(snapshot.costUnit, snapshot.totals.totalCost)}</span>
           </div>
           {snapshot.venue ? (
             <p data-testid="trip-venue">
@@ -643,7 +658,7 @@ function TripDashboard({ tripId }: { tripId: string }) {
                 <p>
                   Optimal: {previewDetail.optimal.matchedCount} matched,{" "}
                   {previewDetail.costUnit === "detour_seconds"
-                    ? `sum of estimated individual pickup detours ${formatSeconds(previewDetail.optimal.totalCost)}`
+                    ? `sum of pickup-stop detours ${formatSeconds(previewDetail.optimal.totalCost)}`
                     : `cost ${previewDetail.optimal.totalCost}`}
                   . Greedy: {previewDetail.greedy.matchedCount} matched,{" "}
                   {previewDetail.costUnit === "detour_seconds"
@@ -654,7 +669,7 @@ function TripDashboard({ tripId }: { tripId: string }) {
                 {previewDetail.costUnit === "detour_seconds" ? (
                   <EstimateDetails estimate={previewDetail.estimate} snapshot={snapshot} />
                 ) : null}
-                <PlanCards assignments={previewDetail.optimal.assignments} drivers={activeDrivers}
+                <PlanCards assignments={previewDetail.optimal.assignments} stopCharges={previewDetail.optimal.charges} drivers={activeDrivers}
                   passengers={activePassengers} unit={previewDetail.costUnit ?? snapshot.costUnit} />
                 {previewDetail.optimal.unassignedPassengerIds.length > 0 ? (
                   <p data-testid="preview-unassigned">
@@ -685,7 +700,7 @@ function TripDashboard({ tripId }: { tripId: string }) {
               {snapshot.locationMode === "address" && <EstimateDetails estimate={snapshot.estimate} snapshot={snapshot} saved />}
               <PlanCards assignments={snapshot.assignments.map(({ requestId, driverId, pickupCost }) =>
                 ({ passengerId: requestId, driverId, cost: pickupCost }))}
-                drivers={activeDrivers} passengers={activePassengers} unit={snapshot.costUnit} saved />
+                stopCharges={snapshot.stopCharges} drivers={activeDrivers} passengers={activePassengers} unit={snapshot.costUnit} saved />
               <p data-testid="saved-unassigned">
                 Unassigned:{" "}
                 {snapshot.requests

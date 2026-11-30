@@ -105,10 +105,10 @@ test("address invite selections are scoped to the invite and a late guest trigge
   const preview = page.getByRole("button", { name: "Preview", exact: true });
   const save = page.getByRole("button", { name: "Save plan", exact: true });
   const status = page.getByTestId("trip-status");
-  const savedRiders = page.getByTestId("saved-assignments").getByRole("article", { name: "Dana" }).getByRole("listitem");
+  const savedRiders = page.getByTestId("saved-assignments").getByRole("article", { name: "Dana" }).getByTestId("pickup-stop");
   await preview.click();
   await save.click();
-  await expect(savedRiders).toHaveText(/Pat.*extra 3 min 50 s/);
+  await expect(savedRiders).toHaveText(/3 min 50 s estimated detour.*Pat/);
 
   const lateGuest = await browser.newPage();
   try {
@@ -128,11 +128,11 @@ test("address invite selections are scoped to the invite and a late guest trigge
   await expect(page.getByText(/Brooke \(GROUPRIDE FIXTURE — Pickup Bravo\)/)).toHaveCount(1);
   await preview.click();
   await save.click();
-  await expect(savedRiders).toHaveText(/Brooke.*extra 1 min 4 s/);
+  await expect(savedRiders).toHaveText(/1 min 4 s estimated detour.*Brooke/);
   await page.reload();
   // One seat. The fixture gives Bravo 239 + 344 - 519 = 64 seconds versus Alpha's 230.
-  await expect(status).toContainText("1 min 4 s (64 s)");
-  await expect(savedRiders).toHaveText(/Brooke.*extra 1 min 4 s/);
+  await expect(status).toContainText("Sum of pickup-stop detours: 1 min 4 s");
+  await expect(savedRiders).toHaveText(/1 min 4 s estimated detour.*Brooke/);
   await expect(page.getByTestId("saved-unassigned")).toHaveText("Unassigned: Pat");
 
   const invalid = await page.goto("/join/" + crypto.randomUUID());

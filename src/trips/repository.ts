@@ -480,16 +480,16 @@ export async function findReuseCandidate(
   tripId: string,
   routingPolicy: string,
   maxVersion: number,
-  currentAlgorithm: string,
+  preferredAlgorithms: readonly string[],
 ): Promise<{ id: string; baseVersion: number; algorithmVersion: string; evidence: unknown } | undefined> {
   const result = await client.query<{ id: string; base_version: number; algorithm_version: string; evidence: unknown }>(
     `SELECT id, base_version, algorithm_version, evidence
        FROM match_previews
       WHERE trip_id = $1 AND routing_policy = $2 AND cost_unit = 'detour_seconds'
         AND base_version <= $3
-      ORDER BY base_version DESC, (algorithm_version = $4) DESC, id DESC
+      ORDER BY base_version DESC, array_position($4::text[], algorithm_version) NULLS LAST, id DESC
       LIMIT 1`,
-    [tripId, routingPolicy, maxVersion, currentAlgorithm],
+    [tripId, routingPolicy, maxVersion, preferredAlgorithms],
   );
   const row = result.rows[0];
   return row && { id: row.id, baseVersion: row.base_version, algorithmVersion: row.algorithm_version, evidence: row.evidence };
@@ -504,32 +504,37 @@ export async function findPreviewSummary(
   client: PoolClient,
   tripId: string,
   previewId: string,
-): Promise<{ summary: unknown; algorithmVersion: string; routingPolicy: string | null } | undefined> {
-  const result = await client.query<{ summary: unknown; algorithm_version: string; routing_policy: string | null }>(
-    "SELECT summary, algorithm_version, routing_policy FROM match_previews WHERE trip_id = $1 AND id = $2",
+  includeCharges: boolean,
+): Promise<{ summary: unknown; algorithmVersion: string; routingPolicy: string | null; charges?: unknown } | undefined> {
+  const result = await client.query<{ summary: unknown; algorithm_version: string; routing_policy: string | null; charges?: unknown }>(
+    `SELECT summary, algorithm_version, routing_policy${includeCharges ? ", optimal_result->'charges' AS charges" : ""}
+     FROM match_previews WHERE trip_id = $1 AND id = $2`,
     [tripId, previewId],
   );
   const row = result.rows[0];
-  return row && { summary: row.summary, algorithmVersion: row.algorithm_version, routingPolicy: row.routing_policy };
+  return row && { summary: row.summary, algorithmVersion: row.algorithm_version, routingPolicy: row.routing_policy, charges: row.charges };
 }
 
 /**
  * What a stored result is checked against before it is served again: the id,
  * seat count and activity of every driver and the id and activity of every
- * passenger. No locations and no private evidence.
+ * passenger. Include only active pickup coordinates when validating shared stops.
  */
 export async function listParticipantFacts(
   client: PoolClient,
   tripId: string,
+  includePickupCoordinates: boolean,
 ): Promise<{
   drivers: Array<{ id: string; seats: number; active: boolean }>;
-  passengers: Array<{ id: string; active: boolean }>;
+  passengers: Array<{ id: string; active: boolean; coordinates?: unknown }>;
 }> {
   const [drivers, passengers] = await Promise.all([
     client.query<{ id: string; seat_capacity: number; active: boolean }>(
       "SELECT id, seat_capacity, active FROM drivers WHERE trip_id = $1", [tripId]),
-    client.query<{ id: string; active: boolean }>(
-      "SELECT id, active FROM ride_requests WHERE trip_id = $1", [tripId]),
+    client.query<{ id: string; active: boolean; coordinates?: unknown }>(
+      `SELECT id, active${includePickupCoordinates
+        ? ", CASE WHEN active THEN jsonb_build_array(location->'lon', location->'lat') END AS coordinates"
+        : ""} FROM ride_requests WHERE trip_id = $1`, [tripId]),
   ]);
   return {
     drivers: drivers.rows.map((d) => ({ id: d.id, seats: d.seat_capacity, active: d.active })),
