@@ -346,6 +346,9 @@ function TripDashboard({ tripId }: { tripId: string }) {
         clearPendingIfOwner(key); // release only a slot this key still owns
         if (res.ok) {
           dispatch({ type: "mutation/applied", key, mutationVersion: body.mutationVersion ?? 0 });
+        } else if (res.status === 409 && body.error?.code === "ALGORITHM_CHANGED") {
+          dispatch({ type: "mutation/notApplied", key });
+          setMessage("This preview is out of date. Click Preview to create a fresh preview, then review it before saving.");
         } else if (res.status === 409) {
           dispatch({ type: "mutation/conflict", key, currentVersion: body.error?.currentVersion ?? state.highestObservedVersion });
           setMessage("The trip changed. Review the refreshed state and resubmit.");
@@ -393,6 +396,7 @@ function TripDashboard({ tripId }: { tripId: string }) {
     const generation = state.previewGeneration + 1;
     const controller = new AbortController();
     inFlight.current = { generation, controller };
+    setMessage(null);
     dispatch({ type: "preview/start" });
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]);
     try {

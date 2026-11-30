@@ -469,6 +469,9 @@ test("L-18: live-format fixture credits remain visible on suggestions, previews 
     const response = await route.fetch();
     const trip = await response.json();
     trip.venue = { ...trip.venue, provider: "geoapify", attribution: source };
+    for (const driver of trip.drivers) {
+      if (driver.location) driver.location = { ...driver.location, attribution: "© OpenStreetMap contributors" };
+    }
     if (trip.estimate) trip.estimate.provider = "geoapify";
     await route.fulfill({ response, json: trip });
   });
@@ -489,6 +492,7 @@ test("L-18: live-format fixture credits remain visible on suggestions, previews 
       await expect(link).toHaveAttribute("href", href);
     }
     await expect(section).toContainText(source);
+    expect((await section.innerText()).split("© OpenStreetMap contributors")).toHaveLength(2);
   };
   await page.goto("/");
   await page.getByLabel("Trip type").selectOption("address");
@@ -501,6 +505,10 @@ test("L-18: live-format fixture credits remain visible on suggestions, previews 
   await credits("provider-attribution");
   await suggestions(page).first().click();
   await page.getByRole("button", { name: "Create trip" }).click();
+  await page.getByLabel("driver name").fill("Fixture driver");
+  await chooseByKeyboard(page, "Driver start address", "driver start delta", "GROUPRIDE FIXTURE — Driver Start Delta");
+  await page.getByRole("button", { name: "Add driver" }).click();
+  await expect(page.getByRole("button", { name: "Edit driver Fixture driver" })).toBeVisible();
   await page.getByRole("button", { name: "Preview", exact: true }).click();
   await credits("preview-estimate");
   await page.getByRole("button", { name: "Save plan" }).click();
@@ -508,6 +516,63 @@ test("L-18: live-format fixture credits remain visible on suggestions, previews 
   await page.reload();
   await credits("saved-estimate");
   expect(external).toEqual([]);
+});
+
+test("ISSUE-152: Save of a superseded preview asks for a fresh preview at the same trip version", async ({ page }) => {
+  const setupUrl = process.env.TEST_SETUP_DATABASE_URL!;
+  assertLocalTarget(setupUrl, testDatabase, setupRole);
+  const admin = createPool(setupUrl, 1);
+  const external = watchExternalRequests(page);
+  try {
+    const tripId = await createAddressTrip(page, "Superseded preview");
+    const status = page.getByTestId("trip-status");
+    const preview = page.getByRole("button", { name: "Preview", exact: true });
+    const save = page.getByRole("button", { name: "Save plan" });
+    await expect(status).toHaveAttribute("data-version", "0");
+    const published = page.waitForResponse(r => r.url().endsWith("/match/preview") && r.ok());
+    await preview.click();
+    const previous = await (await published).json();
+    await expect(save).toBeEnabled();
+    expect(previous.algorithmVersion).toMatch(/\+detour-rounding-2$/);
+    expect((await admin.query(
+      "UPDATE match_previews SET algorithm_version=$3 WHERE id=$1 AND trip_id=$2",
+      [previous.previewId, tripId, previous.algorithmVersion.replace(/\+detour-rounding-2$/, "")],
+    )).rowCount).toBe(1);
+
+    const rejected = page.waitForResponse(r => r.url().endsWith("/match/commit"));
+    await save.click();
+    const conflict = await rejected;
+    expect(conflict.status()).toBe(409);
+    expect(await conflict.json()).toMatchObject({
+      error: { code: "ALGORITHM_CHANGED" },
+      operation: { outcome: "not_applied", key: conflict.request().headers()["idempotency-key"] },
+    });
+    const guidance = page.getByText(/Click Preview to create a fresh preview/);
+    await expect(guidance).toBeVisible();
+    await expect(page.getByText(/The trip changed/)).toHaveCount(0);
+    await expect(status).toHaveAttribute("data-version", "0");
+    await expect(page.getByTestId("preview-ready")).toHaveCount(0);
+    await expect(save).toBeDisabled();
+    await expect(preview).toBeEnabled();
+
+    const republished = page.waitForResponse(r => r.url().endsWith("/match/preview") && r.ok());
+    await preview.click();
+    const fresh = await (await republished).json();
+    expect(fresh.baseVersion).toBe(previous.baseVersion);
+    expect(fresh.previewId).not.toBe(previous.previewId);
+    await expect(guidance).toHaveCount(0);
+    await expect(save).toBeEnabled();
+    const saved = page.waitForResponse(r => r.url().endsWith("/match/commit"));
+    await save.click();
+    const success = await saved;
+    expect(success.status()).toBe(200);
+    expect(success.request().headers()["idempotency-key"]).not.toBe(conflict.request().headers()["idempotency-key"]);
+    await expect(status).toContainText("Plan saved");
+    await expect(status).toHaveAttribute("data-version", "1");
+    expect(external).toEqual([]);
+  } finally {
+    await admin.end();
+  }
 });
 
 test("ISSUE-133: an open trip drops estimate details on session loss and ignores a delayed owner preview", async ({ page }) => {

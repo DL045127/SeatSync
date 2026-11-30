@@ -7,8 +7,8 @@ export function addressAttribution(provider: string, sources: readonly string[])
       { text: "© OpenStreetMap contributors", href: "https://www.openstreetmap.org/copyright" },
     );
   }
-  for (const source of new Set(sources.filter(Boolean))) {
-    if (provider === "geoapify" && source === "Geoapify") continue;
+  for (const source of sources.filter(Boolean)) {
+    if (credits.some(credit => credit.text === source)) continue;
     credits.push({ text: source });
   }
   return credits;

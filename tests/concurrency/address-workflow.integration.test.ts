@@ -123,7 +123,7 @@ describe("one driver, one passenger: 230 seconds", () => {
     expect(preview.body.locationMode).toBe("address");
     expect(preview.body.optimal).toMatchObject({ matchedCount: 1, totalCost: 230 });
     expect(preview.body.optimal.assignments[0].cost).toBe(230);
-    expect(preview.body.algorithmVersion).toBe("mincostflow-v1+address-evidence-3+fixture/drive/fixture-catalog-1/rounding-1");
+    expect(preview.body.algorithmVersion).toBe("mincostflow-v1+address-evidence-3+fixture/drive/fixture-catalog-1/rounding-1+detour-rounding-2");
     expect(preview.body.estimate).toMatchObject({
       costUnit: "detour_seconds",
       provider: "fixture",

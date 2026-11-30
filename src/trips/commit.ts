@@ -16,7 +16,7 @@ import {
 } from "../matching/index.ts";
 import { projectAddressMatchInput } from "../matching/address.ts";
 import { routingPolicyFor } from "../routing/index.ts";
-import { addressAlgorithmId, EVIDENCE_SCHEMA, LEGACY_SCHEMA, assertSummaryMatchesEvidence, parseSummary, validateEvidence } from "./address-evidence.ts";
+import { priorAddressAlgorithmId, EVIDENCE_SCHEMA, LEGACY_SCHEMA, assertSummaryMatchesEvidence, parseSummary, validateEvidence } from "./address-evidence.ts";
 import { toAddressRoster, tripProvider } from "./address-roster.ts";
 import { type AppliedResult, type MutationResponse, runKeyedMutation } from "./mutation.ts";
 import { expectedAlgorithm } from "./preview.ts";
@@ -62,7 +62,7 @@ export function commitPreview(
       // A superseded algorithm cannot commit (old success receipts still replay).
       // The expected identifier depends on the trip's mode and provider policy.
       const algorithm = expectedAlgorithm(trip);
-      const legacy = trip.location_mode === "address" && preview.algorithm_version === addressAlgorithmId(routingPolicyFor(tripProvider(trip)), LEGACY_SCHEMA);
+      const legacy = trip.location_mode === "address" && preview.algorithm_version === priorAddressAlgorithmId(routingPolicyFor(tripProvider(trip)), LEGACY_SCHEMA);
       if (preview.algorithm_version !== algorithm && !legacy) {
         throw new TerminalBusinessError(
           409,
@@ -115,7 +115,9 @@ export function commitPreview(
           provider,
           policy,
         );
-        assertFeasible(projectAddressMatchInput(addressRoster, legs).input, optimal);
+        // The explicitly supported v2 preview keeps the projection that produced its result.
+        const input = projectAddressMatchInput(addressRoster, legs, legacy ? seconds => Math.floor(seconds + 0.5) : undefined).input;
+        assertFeasible(input, optimal);
       } else {
         const roster = await readRoster(client, tripId);
         assertFeasible(projectMatchInput(roster), optimal); // throws on any infeasibility

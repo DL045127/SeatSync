@@ -38,7 +38,7 @@ import {
   routingPolicyFor,
 } from "../routing/index.ts";
 import {
-  addressAlgorithmId, EVIDENCE_SCHEMA, LEGACY_SCHEMA,
+  addressAlgorithmId, priorAddressAlgorithmId, EVIDENCE_SCHEMA, LEGACY_SCHEMA,
   parseSummary,
   validateCandidate,
   type EstimateSummary,
@@ -279,7 +279,10 @@ async function readReuseCandidate(
   const legacy = typeof schema === "string" ? LEGACY_ALGORITHMS.get(schema)?.(policyId) : undefined;
   if (legacy !== undefined && row.algorithmVersion === legacy) return { legs: new Map(), historicalPoints };
   try {
-    if ((schema !== EVIDENCE_SCHEMA && schema !== LEGACY_SCHEMA) || row.algorithmVersion !== addressAlgorithmId(policyId, schema)) {
+    const compatible = schema === EVIDENCE_SCHEMA
+      ? [addressAlgorithmId(policyId), priorAddressAlgorithmId(policyId)]
+      : schema === LEGACY_SCHEMA ? [priorAddressAlgorithmId(policyId, LEGACY_SCHEMA)] : [];
+    if (!compatible.includes(row.algorithmVersion)) {
       throw new AddressEvidenceError("The reuse candidate has an incompatible identifier.");
     }
     const legs = validateCandidate(row.evidence, roster, policyId, {

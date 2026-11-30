@@ -1972,11 +1972,11 @@ if (process.env.GROUPRIDE_MEASURE_REUSE === "1") {
   }, 120_000);
 }
 
-test("ISSUE-134: fresh and stored preview responses credit the routing provider and every active address source", async () => {
+test("ISSUE-134/136: fresh and stored previews credit the provider and distinct address sources once", async () => {
   await pool.query("UPDATE trips SET venue_location=venue_location || $2::jsonb WHERE id=$1",
     [tripId, { attribution: "Fictional venue survey" }]);
   await pool.query("UPDATE drivers SET location=location || $2::jsonb WHERE trip_id=$1",
-    [tripId, { attribution: "Fictional driver survey" }]);
+    [tripId, { attribution: "© OpenStreetMap contributors" }]);
   await pool.query("UPDATE ride_requests SET location=location || $2::jsonb WHERE trip_id=$1",
     [tripId, { attribution: "Fictional pickup survey" }]);
 
@@ -1985,7 +1985,7 @@ test("ISSUE-134: fresh and stored preview responses credit the routing provider 
   expect([owner.status, visitor.status]).toEqual([200, 200]);
   const first = await owner.json();
   const stored = await visitor.json();
-  const credits = "Powered by Geoapify · © OpenStreetMap contributors · Fictional venue survey · Fictional driver survey · Fictional pickup survey";
+  const credits = "Powered by Geoapify · © OpenStreetMap contributors · Fictional venue survey · Fictional pickup survey";
   expect(first).toMatchObject({ attribution: credits, estimate: expect.any(Object) });
   expect(stored).toEqual(publicPlan(first));
   expect(stub.calls).toHaveLength(2);

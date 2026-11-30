@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { appPool } from "../../http.ts";
+import { appPool, rejectUntrustedHost } from "../../http.ts";
 import { TransientFailure } from "../../../../contracts/errors.ts";
 import { NormalizationError } from "../../../../contracts/normalize.ts";
 import { DatasetMismatch } from "../../../../db/dataset.ts";
@@ -25,6 +25,8 @@ export async function GET(
   request: Request,
   { params }: { params: Promise<{ tripId: string }> },
 ): Promise<Response> {
+  const rejected = rejectUntrustedHost(request);
+  if (rejected) return rejected;
   const { tripId } = await params;
   try {
     const snapshot = await getTripSnapshot(appPool(), tripId, workspaceSecret(request));

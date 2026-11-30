@@ -28,9 +28,16 @@ export const EVIDENCE_SCHEMA = "address-evidence-3";
 export const FIRST_EVIDENCE_SCHEMA = "address-evidence-1";
 export const LEGACY_SCHEMA = "address-evidence-2";
 
-/** Preview identifier for address trips: solver, evidence schema and routing policy. */
-export function addressAlgorithmId(policyId: string, schema: typeof EVIDENCE_SCHEMA | typeof LEGACY_SCHEMA | typeof FIRST_EVIDENCE_SCHEMA = EVIDENCE_SCHEMA): string {
+export function priorAddressAlgorithmId(
+  policyId: string,
+  schema: typeof EVIDENCE_SCHEMA | typeof LEGACY_SCHEMA | typeof FIRST_EVIDENCE_SCHEMA = EVIDENCE_SCHEMA,
+): string {
   return `${ALGORITHM_VERSION}+${schema}+${policyId}`;
+}
+
+/** The detour projection revision is separate from the format and routing observations. */
+export function addressAlgorithmId(policyId: string): string {
+  return `${priorAddressAlgorithmId(policyId)}+detour-rounding-2`;
 }
 
 const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
@@ -167,11 +174,13 @@ export function parseSummary(value: unknown, context: SummaryContext = {}): Esti
   if (context.routingPolicy !== undefined && summary.routingPolicy !== context.routingPolicy) bad("names another routing policy");
   if (context.provider !== undefined && summary.provider !== context.provider) bad("names another provider");
   const versioned = "version" in summary;
-  const expected = addressAlgorithmId(summary.routingPolicy, versioned ? EVIDENCE_SCHEMA : LEGACY_SCHEMA);
-  const first = !versioned && context.allowFirstSchema
-    ? addressAlgorithmId(summary.routingPolicy, FIRST_EVIDENCE_SCHEMA)
-    : undefined;
-  if (context.algorithmVersion !== undefined && context.algorithmVersion !== expected && context.algorithmVersion !== first) {
+  const expected = versioned
+    ? [addressAlgorithmId(summary.routingPolicy), priorAddressAlgorithmId(summary.routingPolicy)]
+    : [priorAddressAlgorithmId(summary.routingPolicy, LEGACY_SCHEMA)];
+  if (!versioned && context.allowFirstSchema) {
+    expected.push(priorAddressAlgorithmId(summary.routingPolicy, FIRST_EVIDENCE_SCHEMA));
+  }
+  if (context.algorithmVersion !== undefined && !expected.includes(context.algorithmVersion)) {
     bad("does not match the algorithm identifier of its preview");
   }
   return summary;

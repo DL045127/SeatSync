@@ -302,11 +302,18 @@ test("SC-02: estimate visibility follows the session on each preview and saved d
   await ownedPreview(await trip(owner.secret!), owner.secret!);
   const id = await trip(owner.secret!);
   const { GET } = await import("../../src/app/api/trips/[tripId]/route.ts");
+  const requestDashboard = (host: string, secret?: string) => GET(new Request("http://127.0.0.1/api/trips/" + id, {
+    headers: { host, ...(secret ? { cookie: workspaceCookie + "=" + secret } : {}) },
+  }), { params: Promise.resolve({ tripId: id }) });
+  const refused = await requestDashboard("untrusted.example", owner.secret!);
+  expect(refused.status).toBe(403);
+  expect(refused.headers.get("cache-control")).toBe("no-store");
+  expect(await refused.json()).toEqual({
+    error: { code: "CROSS_SITE_REQUEST", message: "Requests to this host are not accepted.", requestId: expect.any(String) },
+  });
+
   const dashboard = async (secret?: string) => {
-    const request = new Request("http://127.0.0.1/api/trips/" + id, {
-      headers: secret ? { cookie: workspaceCookie + "=" + secret } : {},
-    });
-    const response = await GET(request, { params: Promise.resolve({ tripId: id }) });
+    const response = await requestDashboard("127.0.0.1", secret);
     expect(response.status).toBe(200);
     return response.json();
   };

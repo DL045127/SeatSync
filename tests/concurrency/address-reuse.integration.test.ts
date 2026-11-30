@@ -552,3 +552,47 @@ describe("L-10: equal and nearby coordinates, no-route on each leg, empties, rou
     expect(addressCounters.negativeDetourClamped).toBe(1);
   });
 });
+
+test("ISSUE-104: rematch a prior preview at the half-second boundary using its stored driving times", async () => {
+  const [venue, start, belowHalf, exactHalf] = spots("issue104", 4);
+  routing = installRouting((from, to) => {
+    if (from.providerRef === start.ref && to.providerRef === venue.ref) return 0.25000000000000006;
+    if (from.providerRef === exactHalf.ref) return 0.2500000000000001;
+    return to.providerRef === venue.ref ? 0.25 : 0.5;
+  });
+  const tripId = await createSyntheticTrip(pool, venue);
+  const driverId = await addSyntheticDriver(pool, tripId, "Dana", start, 2, 0);
+  const eligibleId = await addSyntheticPassenger(pool, tripId, "Below half", belowHalf);
+  const ineligibleId = await addSyntheticPassenger(pool, tripId, "Exact half", exactHalf);
+  const first = (await publishPreview(pool, tripId)).body;
+  const corrected = {
+    matchedCount: 1, totalCost: 0,
+    assignments: [{ driverId, passengerId: eligibleId, cost: 0 }],
+    unassignedPassengerIds: [ineligibleId],
+  };
+  expect(first.optimal).toMatchObject(corrected);
+  expect(routing.stats.cells).toBe(5);
+
+  // The previous projection rounded both detours to one second at this limit.
+  const prior = { assignments: [], unassignedPassengerIds: [eligibleId, ineligibleId], matchedCount: 0, totalCost: 0 };
+  await admin.query(
+    "UPDATE match_previews SET algorithm_version=$2, optimal_result=$3, greedy_result=$3 WHERE id=$1",
+    [first.previewId, first.algorithmVersion.replace(/\+detour-rounding-2$/, ""), JSON.stringify(prior)],
+  );
+  expect(await commitPreview(pool, tripId, key(), { previewId: first.previewId })).toMatchObject({
+    httpStatus: 409, body: { error: { code: "ALGORITHM_CHANGED" } },
+  });
+  routing.reset();
+  const rematch = (await publishPreview(pool, tripId)).body;
+  expect(rematch.baseVersion).toBe(first.baseVersion);
+  expect(rematch.previewId).not.toBe(first.previewId);
+  expect(rematch.optimal).toMatchObject(corrected);
+  expect(rematch.estimate!.legs).toMatchObject({ reused: 5, fetched: 0 });
+  expect(routing.stats.cells).toBe(0);
+
+  expect(await commitPreview(pool, tripId, key(), { previewId: rematch.previewId })).toMatchObject({ httpStatus: 200 });
+  expect(await getTripSnapshot(pool, tripId)).toMatchObject({
+    totals: { matched: 1, totalCost: 0 },
+    assignments: [{ driverId, requestId: eligibleId, pickupCost: 0 }],
+  });
+});

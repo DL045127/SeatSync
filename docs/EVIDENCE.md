@@ -1129,6 +1129,36 @@ The working diff over `9ecbed8` passed independent technical review. The benchma
 
 Both saved-place Chromium workflows passed on the production build. The organizer reused a venue and pickup, and a guest reused a pickup on a second invite, with zero autocomplete requests for those choices. Lint and typecheck passed. The independent checks used zero live Geoapify requests. Student inspection remains pending.
 
+### Detour rounding, dashboard host validation and attribution fixes
+
+The student asked Codex to fix ISSUE-104, ISSUE-062 and ISSUE-136 from committed REUSE-4 (`059203a`) before further feature work. The scope includes fractional detour eligibility, stored preview compatibility, trusted-host validation on dashboard reads, and duplicate provider credits. Independent student review is pending.
+
+- **ISSUE-104.** Round the computed difference directly. In the PostgreSQL regression the computed values are 0.49999999999999994 and 0.5 seconds. A zero-minute driver matches only the first pickup, at zero cost. The test simulates the prior evidence-3 preview with both pickups unassigned. Save rejects that old preview with `ALGORITHM_CHANGED`. Preview recalculates at the same trip version using all five stored legs and no routing fetches, then saves and reloads the corrected assignment. The stored dashboard and pre-workspace upgrade suites also check previously saved plans and the supported evidence-2 Save path.
+- **ISSUE-062.** The trip snapshot checks the destination Host before invoking the trip service. The HTTP regression uses a fictional address trip with a real owner session and verifies that an untrusted Host receives a no-store 403 containing only the error envelope. Trusted loopback reads still return the correct owner and visitor views. The shared-deployment membership, access and retention requirements remain in the [address privacy contract](ARCHITECTURE-v2.md#7-privacy-and-operations).
+- **ISSUE-136.** The common credit builder gives the linked built-in entry precedence over an identical upstream label. The loopback preview check verifies one OpenStreetMap credit in both fresh and stored responses and preserves the other address sources. The Chromium check verified a single linked OpenStreetMap credit in the rendered preview and in the saved estimate after reload.
+
+**Verification.** Lint, typecheck, 485 unit tests and 71 matching tests passed. The targeted PostgreSQL run passed 228 of 229 cases, including all three fixes and the pre-workspace upgrade. The existing ISSUE-128 same-version publication test returned 429 for its second caller on that run then passed on an isolated rerun. The full targeted rerun passed 229/229. ISSUE-151 records that intermittent result. Documentation links and `git diff --check` passed. The production build and all 64 Chromium workflows passed. Verification used zero live Geoapify requests. [Rounding test](../tests/concurrency/address-reuse.integration.test.ts) · [Dashboard test](../tests/concurrency/travel-times.integration.test.ts) · [Attribution tests](../tests/concurrency/geoapify.integration.test.ts)
+
+### Independent review of detour rounding, dashboard reads and attribution
+
+Verified the three fixes on the working diff over `059203a`. All 195 PostgreSQL checks in the address reuse, stored-data, reset/upgrade, Geoapify and travel-time suites passed. The boundary regression admitted only the pickup below half a second, rejected the old evidence-3 preview, and saved the corrected preview using five reused legs and zero routing fetches. The trip-read regression rejected the untrusted destination before roster access. The fresh and stored previews retained distinct credits and the L-18 production Chromium workflow displayed the linked OpenStreetMap credit once after reload. ISSUE-151 did not recur in this run and remains open.
+
+A temporary Chromium case kept the dashboard open and changed its stored preview identifier to the previous projection. Save returned `ALGORITHM_CHANGED`. The dashboard displayed “The trip changed. Review the refreshed state and resubmit.” The trip version had stayed the same. The first diagnostic expected Save to remain enabled and instead observed the correct disabled control. A corrected run confirmed that explicitly requesting Preview produced a new saveable plan and Save returned 200. ISSUE-152 tracks the misleading recovery message.
+
+The production build, lint, typecheck, 485 unit tests and 71 matching tests passed independently. Both focused browser checks used fixture data and verification made zero live Geoapify requests. ISSUE-104, ISSUE-062 and ISSUE-136 pass their original technical checks. Student review remains pending.
+
+### ISSUE-152 dashboard recovery for superseded previews
+
+The student asked Codex to correct the dashboard recovery message on the uncommitted fixes over `059203a`. The scope is the receipt-backed Save rejection and the path to a fresh preview. Independent student review is pending.
+
+A matching terminal Save receipt with `409 ALGORITHM_CHANGED` now clears the pending operation and directs the organizer to click Preview. Starting Preview clears the instruction. A stale trip version still shows the existing review-and-resubmit message.
+
+The Chromium regression changes the identifier of an actual fixture preview in the designated test database while the dashboard remains open. The production Save endpoint returned `ALGORITHM_CHANGED` with the original operation key. The dashboard kept the same trip version, disabled Save, and enabled Preview. A new preview at that version produced a different ID and saved with a fresh operation key. All four targeted Chromium workflows passed, including the stale-version prompt and same-key receipt checks. The production build, lint, typecheck, 485 unit tests, documentation links and `git diff --check` passed. Verification made zero live Geoapify requests. [Browser regression](../tests/e2e/address.spec.ts)
+
+### Independent review of ISSUE-152
+
+The uncommitted dashboard fix over `059203a` passed independent technical review. Chromium verified that a receipt-backed `ALGORITHM_CHANGED` response showed the fresh-preview instruction and disabled Save. Clicking Preview cleared the instruction and produced a different preview ID at the same trip version. Save then succeeded with a new request key. The separate stale-version workflow retained its existing recovery message. Six focused Chromium workflows, the production build, 485 unit tests and lint passed independently using fixtures and zero live Geoapify requests. ISSUE-151 remains open separately. Student inspection is pending.
+
 ## Checkpoint D pilot preparation
 
 The student asked Codex to proceed from committed C (`2b50353`). This episode covers D1 attribution on suggestions, previews and saved estimates, and preparing the Geoapify search path against fictional provider responses. Live L-19 measurements depend on the owner’s L-18 project and credit confirmation. Student inspection is pending.

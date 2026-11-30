@@ -139,12 +139,17 @@ export function retentionPairs(roster: AddressRoster): DirectedPair[] {
  * ESTIMATE is counted before rounding: -0.25 s rounds to 0 but is still a
  * negative estimate the profile-quality counter must see (ISSUE-069).
  */
-export function detourSeconds(driverToPickup: number, pickupToVenue: number, driverToVenue: number): {
+export function detourSeconds(
+  driverToPickup: number,
+  pickupToVenue: number,
+  driverToVenue: number,
+  round = Math.round,
+): {
   seconds: number;
   clamped: boolean;
 } {
   const difference = driverToPickup + pickupToVenue - driverToVenue;
-  return { seconds: Math.max(0, Math.floor(difference + 0.5)), clamped: difference < 0 };
+  return { seconds: Math.max(0, round(difference)), clamped: difference < 0 };
 }
 
 export class AddressEvidenceError extends Error {
@@ -165,6 +170,7 @@ export interface ProjectionStats {
 export function projectAddressMatchInput(
   roster: AddressRoster,
   legs: ReadonlyMap<string, Leg>,
+  round = Math.round,
 ): { input: MatchInput; stats: ProjectionStats } {
   const { drivers, passengers } = demandAndSupply(roster);
   const stats: ProjectionStats = { clampedNegative: 0 };
@@ -200,6 +206,7 @@ export function projectAddressMatchInput(
         driverToPickup.seconds,
         pickupToVenue.seconds,
         driverToVenue.seconds,
+        round,
       );
       if (clamped) stats.clampedNegative += 1;
       if (seconds > d.maxDetourMinutes * 60) continue; // inclusive limit

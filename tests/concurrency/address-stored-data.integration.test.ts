@@ -234,18 +234,22 @@ describe("ISSUE-067: stored routing metadata is checked, and a corrupt summary i
     const { __resetAppPoolForTests } = await import("../../src/db/pool.ts");
     await __resetAppPoolForTests();
     const route = await import("../../src/app/api/trips/[tripId]/route.ts");
-    const response = await route.GET(new Request(`http://127.0.0.1:3100/api/trips/${tripId}`), { params: Promise.resolve({ tripId }) });
+    const response = await route.GET(new Request(`http://127.0.0.1:3100/api/trips/${tripId}`, { headers: { host: "127.0.0.1:3100" } }), { params: Promise.resolve({ tripId }) });
     expect(response.status).toBe(500);
   });
 
-  test("a consistent summary is unaffected, and a committed OLD-policy plan still displays under its own policy", async () => {
+  test("a committed plan under the prior projection and routing policy still displays", async () => {
     routing = installRouting(undefined, "policy/old");
     const { tripId } = await onePair("i67c");
     const preview = await publishPreview(pool, tripId);
     await commitPreview(pool, tripId, key(), { previewId: preview.body.previewId });
+    const priorAlgorithm = preview.body.algorithmVersion.replace(/\+detour-rounding-2$/, "");
+    await admin.query("UPDATE match_previews SET algorithm_version=$2 WHERE id=$1", [preview.body.previewId, priorAlgorithm]);
+    await admin.query("UPDATE trips SET algorithm_version=$2 WHERE id=$1", [tripId, priorAlgorithm]);
     routing.restore();
     routing = installRouting(undefined, "policy/new");
     const dashboard = await getTripSnapshot(pool, tripId);
+    expect(dashboard!.algorithmVersion).toBe(priorAlgorithm);
     expect(dashboard!.estimate!.routingPolicy).toBe("policy/old"); // judged against the plan's OWN policy, not the current one
   });
 });
@@ -318,7 +322,7 @@ describe("a corrupt stored location snapshot is a server-side failure on every r
     expect(searched.status).toBe(500);
     await __resetAppPoolForTests();
     const trip = await import("../../src/app/api/trips/[tripId]/route.ts");
-    const dashboard = await trip.GET(new Request(`http://127.0.0.1:3100/api/trips/${tripId}`), { params: Promise.resolve({ tripId }) });
+    const dashboard = await trip.GET(new Request(`http://127.0.0.1:3100/api/trips/${tripId}`, { headers: { host: "127.0.0.1:3100" } }), { params: Promise.resolve({ tripId }) });
     expect(dashboard.status).toBe(500);
   });
 });

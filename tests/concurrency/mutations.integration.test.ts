@@ -820,7 +820,7 @@ describe("C-17/C-09 through the HTTP route handlers", () => {
       const tripId = ((await created.json()) as { id: string }).id;
 
       // A normal GET succeeds first.
-      const okGet = await getRoute.GET(new Request("http://127.0.0.1/x"), {
+      const okGet = await getRoute.GET(new Request("http://127.0.0.1/x", { headers: { host: "127.0.0.1" } }), {
         params: Promise.resolve({ tripId }),
       });
       expect(okGet.status).toBe(200);
@@ -835,7 +835,7 @@ describe("C-17/C-09 through the HTTP route handlers", () => {
       });
       let lostGet: Response;
       try {
-        lostGet = await getRoute.GET(new Request("http://127.0.0.1/x"), {
+        lostGet = await getRoute.GET(new Request("http://127.0.0.1/x", { headers: { host: "127.0.0.1" } }), {
           params: Promise.resolve({ tripId }),
         });
       } finally {
@@ -845,7 +845,7 @@ describe("C-17/C-09 through the HTTP route handlers", () => {
       expect(((await lostGet.json()) as { error: { code: string } }).error.code).toBe("DATABASE_UNAVAILABLE");
 
       // A subsequent GET on a fresh connection succeeds again.
-      const recovered = await getRoute.GET(new Request("http://127.0.0.1/x"), {
+      const recovered = await getRoute.GET(new Request("http://127.0.0.1/x", { headers: { host: "127.0.0.1" } }), {
         params: Promise.resolve({ tripId }),
       });
       expect(recovered.status).toBe(200);
