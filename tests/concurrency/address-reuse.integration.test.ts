@@ -12,6 +12,7 @@ import { ownerPreview as publishPreview, ownerSnapshot as getTripSnapshot } from
 import { addressCounters, resetAddressCounters } from "../../src/trips/address-metrics.ts";
 import { editDriver, withdrawRequest } from "../../src/trips/service.ts";
 import { addRequest } from "../../src/trips/service.ts";
+import type { AddressEvidence } from "../../src/trips/address-evidence.ts";
 import {
   APP,
   SETUP,
@@ -72,21 +73,32 @@ async function withdraw(tripId: string, passengerId: string): Promise<void> {
   expect(res.httpStatus).toBe(200);
 }
 
-interface StoredEvidence {
-  venue: { id: string; providerRef: string };
-  drivers: Array<{ id: string; seats: number; location: { id: string; providerRef: string } }>;
-  passengers: Array<{ id: string; location: { id: string; providerRef: string } }>;
-  legs: Array<{ from: string; to: string; seconds: number | null; source: string; observedAt: string | null }>;
-}
+type StoredEvidence = AddressEvidence;
 async function evidenceOf(previewId: string): Promise<StoredEvidence> {
   return (await admin.query<{ evidence: StoredEvidence }>("SELECT evidence FROM match_previews WHERE id = $1", [previewId])).rows[0].evidence;
 }
-/** Legs keyed by `fromRef>toRef`, translating location IDs through the evidence's own participants. */
+const coordinate = ({ lon, lat }: Spot | StoredEvidence["venue"]) => JSON.stringify([lon, lat]);
+
+/** Legs keyed by `fromRef>toRef`, translating coordinate endpoints through the recorded roster. */
 function legsByRef(e: StoredEvidence): Map<string, StoredEvidence["legs"][number]> {
-  const ref = new Map<string, string>([[e.venue.id, e.venue.providerRef]]);
-  for (const d of e.drivers) ref.set(d.location.id, d.location.providerRef);
-  for (const p of e.passengers) ref.set(p.location.id, p.location.providerRef);
+  const points = [e.venue, ...[...e.drivers, ...e.passengers].map(row => row.location)];
+  const ref = new Map(points.map(point => [coordinate(point), point.providerRef]));
   return new Map(e.legs.map((l) => [`${ref.get(l.from)}>${ref.get(l.to)}`, l]));
+}
+
+/** Construct the legacy per-ID rows independently from the physical observations. */
+function legacyIdEvidence(e: StoredEvidence): StoredEvidence {
+  const starts = e.drivers.map(row => row.location);
+  const pickups = e.passengers.map(row => row.location);
+  const pairs = [
+    ...starts.flatMap(from => [...pickups, e.venue].map(to => [from, to] as const)),
+    ...pickups.map(from => [from, e.venue] as const),
+  ];
+  const legs = pairs.flatMap(([from, to]) => {
+    const observed = e.legs.find(leg => leg.from === coordinate(from) && leg.to === coordinate(to));
+    return observed ? [{ ...observed, from: from.id, to: to.id }] : [];
+  });
+  return { ...e, schema: "address-evidence-3", legs };
 }
 const previewCount = async (tripId: string) =>
   Number((await admin.query<{ n: string }>("SELECT count(*)::text AS n FROM match_previews WHERE trip_id = $1", [tripId])).rows[0].n);
@@ -576,8 +588,9 @@ test("ISSUE-104: rematch a prior preview at the half-second boundary using its s
   // The previous projection rounded both detours to one second at this limit.
   const prior = { assignments: [], unassignedPassengerIds: [eligibleId, ineligibleId], matchedCount: 0, totalCost: 0 };
   await admin.query(
-    "UPDATE match_previews SET algorithm_version=$2, optimal_result=$3, greedy_result=$3 WHERE id=$1",
-    [first.previewId, first.algorithmVersion.replace(/\+detour-rounding-2$/, ""), JSON.stringify(prior)],
+    "UPDATE match_previews SET algorithm_version=$2, optimal_result=$3, greedy_result=$3, evidence=$4 WHERE id=$1",
+    [first.previewId, first.algorithmVersion.replace("address-evidence-4", "address-evidence-3").replace(/\+detour-rounding-2$/, ""),
+      JSON.stringify(prior), legacyIdEvidence(await evidenceOf(first.previewId))],
   );
   expect(await commitPreview(pool, tripId, key(), { previewId: first.previewId })).toMatchObject({
     httpStatus: 409, body: { error: { code: "ALGORITHM_CHANGED" } },
@@ -595,4 +608,112 @@ test("ISSUE-104: rematch a prior preview at the half-second boundary using its s
     totals: { matched: 1, totalCost: 0 },
     assignments: [{ driverId, requestId: eligibleId, pickupCost: 0 }],
   });
+});
+
+describe("RT-04 and ISSUE-108: coordinate evidence across a legacy upgrade", () => {
+  const early = "2026-11-20T10:00:00.000Z";
+  const late = "2026-11-20T10:01:00.000Z";
+
+  async function legacyTrip(earliest: number | null, laterTime = late) {
+    const [venue, start, pickup] = spots("rt04", 3);
+    const samePoint = { ...pickup, ref: "rt04-side-entrance" };
+    routing = installRouting((from, to) => to.providerRef !== venue.ref ? 780 : from.providerRef === start.ref ? 1200 : 600);
+    const tripId = await createSyntheticTrip(pool, venue);
+    const driverId = await addSyntheticDriver(pool, tripId, "Dana", start, 2, 4);
+    const alpha = await addSyntheticPassenger(pool, tripId, "Alex", pickup);
+    const bravo = await addSyntheticPassenger(pool, tripId, "Casey", samePoint);
+    const seed = (await publishPreview(pool, tripId)).body;
+    const evidence = legacyIdEvidence(await evidenceOf(seed.previewId));
+    const alphaLocation = evidence.passengers.find(p => p.id === alpha)!.location;
+    const bravoLocation = evidence.passengers.find(p => p.id === bravo)!.location;
+    const sourceLocation = evidence.drivers[0].location;
+    expect(alphaLocation.id).not.toBe(bravoLocation.id);
+    expect(alphaLocation.providerRef).not.toBe(bravoLocation.providerRef);
+    const legacyLegs = evidence.legs.map(leg => leg.from !== sourceLocation.id ? leg :
+      leg.to === alphaLocation.id ? { ...leg, seconds: earliest, observedAt: early } :
+        leg.to === bravoLocation.id ? { ...leg, seconds: 960, observedAt: laterTime } : leg);
+    const oldAlgorithm = seed.algorithmVersion.replace("address-evidence-4", "address-evidence-3");
+    await admin.query("UPDATE match_previews SET algorithm_version=$2, evidence=$3 WHERE id=$1",
+      [seed.previewId, oldAlgorithm, { ...evidence, legs: legacyLegs }]);
+    routing.reset();
+    return { tripId, driverId, alpha, bravo, seed, start, pickup };
+  }
+
+  test.each([240, null])("the earliest observation (detour %s) stays authoritative through withdrawal and reload", async detour => {
+    const { tripId, driverId, alpha, bravo, seed, start, pickup } = await legacyTrip(detour === null ? null : 840);
+    expect(await commitPreview(pool, tripId, key(), { previewId: seed.previewId })).toMatchObject({
+      httpStatus: 409, body: { error: { code: "ALGORITHM_CHANGED" } },
+    });
+    routing!.setOutage(true);
+    const upgraded = (await publishPreview(pool, tripId)).body;
+    expect(upgraded.previewId).not.toBe(seed.previewId);
+    expect(upgraded.baseVersion).toBe(seed.baseVersion);
+    const expected = detour === null ? [] : [alpha, bravo].sort().map(passengerId => ({ driverId, passengerId, cost: detour }));
+    for (const plan of [upgraded.optimal, upgraded.greedy]) {
+      expect(plan.assignments).toEqual(expected);
+    }
+    expect(upgraded.estimate!.legs).toEqual({ required: 5, reused: 5, fetched: 0, local: 0 });
+    await withdraw(tripId, alpha);
+    const warm = (await publishPreview(pool, tripId)).body;
+    expect(warm.optimal.assignments).toEqual(expected.filter(a => a.passengerId === bravo));
+    const stored = await evidenceOf(warm.previewId);
+    expect(stored.schema).toBe("address-evidence-4");
+    expect(stored.legs).toHaveLength(3);
+    expect(stored.legs.find(leg => leg.from === coordinate(start) && leg.to === coordinate(pickup))).toMatchObject({
+      observedAt: early, seconds: detour === null ? null : 840, origin: "trip",
+    });
+    expect(routing!.stats.attempts).toBe(0);
+    const saveKey = key();
+    const save = () => commitPreview(pool, tripId, saveKey, { previewId: warm.previewId });
+    expect((await save()).httpStatus).toBe(200);
+    expect(await save()).toMatchObject({ replayed: true });
+    expect(await getTripSnapshot(pool, tripId)).toMatchObject({
+      totals: { matched: detour === null ? 0 : 1, totalCost: detour ?? 0 },
+    });
+  });
+
+  test("a legacy observation can win even when its rider withdrew before the first v4 preview", async () => {
+    const { tripId, driverId, alpha, bravo, start, pickup } = await legacyTrip(840);
+    await withdraw(tripId, alpha);
+    routing!.setOutage(true);
+    const warm = (await publishPreview(pool, tripId)).body;
+    expect(warm.optimal.assignments).toEqual([{ driverId, passengerId: bravo, cost: 240 }]);
+    expect((await evidenceOf(warm.previewId)).legs.find(leg => leg.from === coordinate(start) && leg.to === coordinate(pickup)))
+      .toMatchObject({ seconds: 840, observedAt: early });
+    expect(routing!.stats.attempts).toBe(0);
+  });
+
+  test("a same-time finite versus no-route conflict discards the whole legacy candidate", async () => {
+    const { tripId, alpha, bravo } = await legacyTrip(null, early);
+    await withdraw(tripId, alpha);
+    const rebuilt = (await publishPreview(pool, tripId)).body;
+    expect(addressCounters.reuseCandidateDiscarded).toBe(1);
+    expect(rebuilt.estimate!.legs).toEqual({ required: 3, fetched: 3, reused: 0, local: 0 });
+    expect(routing!.stats).toMatchObject({ calls: 1, cells: 3 });
+    expect(rebuilt.optimal.assignments).toEqual([expect.objectContaining({ passengerId: bravo, cost: 180 })]);
+  });
+});
+
+test("a second rider at the known pickup costs no cells, while the same label at different coordinates is separate", async () => {
+  const [venue, start, pickup, addressedElsewhere] = spots("two-labels", 4);
+  const sameLabel = { ...addressedElsewhere, ref: pickup.ref };
+  routing = installRouting((_from, to) => to.lon === venue.lon ? 600 : to.lon === pickup.lon ? 240 : 360);
+  const tripId = await createSyntheticTrip(pool, venue);
+  const driverId = await addSyntheticDriver(pool, tripId, "Dana", start, 3, 5);
+  const first = await addSyntheticPassenger(pool, tripId, "First", pickup);
+  const cold = (await publishPreview(pool, tripId)).body;
+  expect(cold.optimal.assignments).toEqual([{ driverId, passengerId: first, cost: 240 }]);
+
+  routing.reset();
+  const second = await addSyntheticPassenger(pool, tripId, "Second", { ...pickup, ref: "same-physical-stop" });
+  const warm = (await publishPreview(pool, tripId)).body;
+  expect(routing.stats.attempts).toBe(0);
+  expect(warm.optimal.assignments).toEqual([first, second].sort().map(passengerId => ({ driverId, passengerId, cost: 240 })));
+  expect((await evidenceOf(warm.previewId)).legs).toHaveLength(3);
+
+  const third = await addSyntheticPassenger(pool, tripId, "Third", sameLabel);
+  const separate = (await publishPreview(pool, tripId)).body;
+  expect(routing.stats).toMatchObject({ calls: 1, cells: 2 });
+  expect(separate.optimal.unassignedPassengerIds).toEqual([third]);
+  expect((await evidenceOf(separate.previewId)).legs).toHaveLength(5);
 });

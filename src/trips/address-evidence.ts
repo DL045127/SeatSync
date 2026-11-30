@@ -4,19 +4,21 @@
 // offered for reuse, and at commit, where a corrupt row must fail safely and
 // leave the prior plan intact.
 //
-// Schemas 2 and 3 store the RETAINED legs: every directed leg the
+// Schemas 2 through 4 store the RETAINED legs: every directed leg the
 // solve required, plus the earlier observations still worth keeping for active
 // participants (notably a zero-seat driver who may regain capacity). Only the
 // required legs ever enter the projection.
 
 import { z } from "zod";
 import { StoredDataError } from "../contracts/errors.ts";
-import { matrixBaseCredits, type RequestShape } from "../routing/matrix.ts";
+import { coordinateKey, matrixBaseCredits, type RequestShape } from "../routing/matrix.ts";
+import { coordinatePairKey, earliestCoordinateLegs } from "./coordinate-evidence.ts";
 import { ALGORITHM_VERSION } from "../matching/index.ts";
 import {
   AddressEvidenceError,
   type AddressPoint,
   type AddressRoster,
+  type DirectedPair,
   type Leg,
   identicalCoordinates,
   legKey,
@@ -24,19 +26,24 @@ import {
   retentionPairs,
 } from "../matching/address.ts";
 
-export const EVIDENCE_SCHEMA = "address-evidence-3";
+export const EVIDENCE_SCHEMA = "address-evidence-4";
+export const ID_EVIDENCE_SCHEMA = "address-evidence-3";
 export const FIRST_EVIDENCE_SCHEMA = "address-evidence-1";
 export const LEGACY_SCHEMA = "address-evidence-2";
 
 export function priorAddressAlgorithmId(
   policyId: string,
-  schema: typeof EVIDENCE_SCHEMA | typeof LEGACY_SCHEMA | typeof FIRST_EVIDENCE_SCHEMA = EVIDENCE_SCHEMA,
+  schema: typeof ID_EVIDENCE_SCHEMA | typeof LEGACY_SCHEMA | typeof FIRST_EVIDENCE_SCHEMA = ID_EVIDENCE_SCHEMA,
 ): string {
   return `${ALGORITHM_VERSION}+${schema}+${policyId}`;
 }
 
 /** The detour projection revision is separate from the format and routing observations. */
 export function addressAlgorithmId(policyId: string): string {
+  return `${ALGORITHM_VERSION}+${EVIDENCE_SCHEMA}+${policyId}+detour-rounding-2`;
+}
+
+export function roundedIdAlgorithmId(policyId: string): string {
   return `${priorAddressAlgorithmId(policyId)}+detour-rounding-2`;
 }
 
@@ -61,7 +68,7 @@ const point = z
 
 const evidenceSchema = z
   .object({
-    schema: z.enum([EVIDENCE_SCHEMA, LEGACY_SCHEMA]),
+    schema: z.enum([EVIDENCE_SCHEMA, ID_EVIDENCE_SCHEMA, LEGACY_SCHEMA]),
     policy: z.string().min(1).max(200),
     venue: point,
     // EVERY active participant, including a driver offering zero seats.
@@ -83,8 +90,9 @@ const evidenceSchema = z
         z
           .object({
             origin: z.enum(["trip", "local", "store", "fetched"]).optional(),
-            from: uuid,
-            to: uuid,
+            // Decoding checks each endpoint against the legal pairs of this schema's roster.
+            from: z.string().max(80),
+            to: z.string().max(80),
             seconds: z.number().finite().gte(0).lte(1_000_000).nullable(),
             source: z.enum(["provider", "identical_endpoint"]),
             observedAt: isoMillis.nullable(),
@@ -175,7 +183,7 @@ export function parseSummary(value: unknown, context: SummaryContext = {}): Esti
   if (context.provider !== undefined && summary.provider !== context.provider) bad("names another provider");
   const versioned = "version" in summary;
   const expected = versioned
-    ? [addressAlgorithmId(summary.routingPolicy), priorAddressAlgorithmId(summary.routingPolicy)]
+    ? [addressAlgorithmId(summary.routingPolicy), roundedIdAlgorithmId(summary.routingPolicy), priorAddressAlgorithmId(summary.routingPolicy)]
     : [priorAddressAlgorithmId(summary.routingPolicy, LEGACY_SCHEMA)];
   if (!versioned && context.allowFirstSchema) {
     expected.push(priorAddressAlgorithmId(summary.routingPolicy, FIRST_EVIDENCE_SCHEMA));
@@ -203,14 +211,25 @@ export function buildEvidence(
   policy: string,
   legs: ReadonlyMap<string, Leg>,
 ): AddressEvidence {
-  const allowed = new Set(retentionPairs(roster).map((p) => legKey(p.from.id, p.to.id)));
-  for (const key of legs.keys()) {
-    if (!allowed.has(key)) throw new AddressEvidenceError("A leg outside the retention set cannot be stored.");
-  }
+  const allowed = new Map(retentionPairs(roster).map((p) => [legKey(p.from.id, p.to.id), p]));
   for (const pair of requiredPairs(roster)) {
     if (!legs.has(legKey(pair.from.id, pair.to.id))) {
       throw new AddressEvidenceError("A required directed leg has no observation.");
     }
+  }
+  const byCoordinate = new Map<string, Leg>();
+  for (const [key, leg] of legs) {
+    const pair = allowed.get(key);
+    if (!pair) throw new AddressEvidenceError("A leg outside the retention set cannot be stored.");
+    checkLeg(leg, pair.from, pair.to);
+    const stored = { ...leg, from: coordinateKey(pair.from), to: coordinateKey(pair.to) };
+    const coordinate = legKey(stored.from, stored.to);
+    const existing = byCoordinate.get(coordinate);
+    if (existing && (existing.seconds !== stored.seconds || existing.observedAt !== stored.observedAt
+      || existing.origin !== stored.origin)) {
+      throw new AddressEvidenceError("A new preview must store one authoritative observation per coordinate pair.");
+    }
+    byCoordinate.set(coordinate, stored);
   }
   const evidence: AddressEvidence = {
     schema: EVIDENCE_SCHEMA,
@@ -225,7 +244,7 @@ export function buildEvidence(
         maxDetourMinutes: d.maxDetourMinutes,
       })),
     passengers: roster.passengers.filter((p) => p.active).map((p) => ({ id: p.id, location: pointOf(p.location) })),
-    legs: [...legs.entries()]
+    legs: [...byCoordinate.entries()]
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       .map(([, leg]) => ({
         origin: leg.origin ?? (leg.source === "identical_endpoint" ? "local" : "trip"),
@@ -315,7 +334,7 @@ export function assertSummaryMatchesEvidence(
 
 /** Check one stored leg for internal well-formedness against its endpoints' coordinates. */
 function checkLeg(
-  stored: AddressEvidence["legs"][number],
+  stored: Leg,
   from: AddressPoint,
   to: AddressPoint,
 ): void {
@@ -328,6 +347,34 @@ function checkLeg(
     : stored.observedAt === null) {
     throw new AddressEvidenceError("Stored evidence has a malformed observation.");
   }
+}
+
+/** Validate the stored keys, then expand coordinate observations to logical roster legs. */
+function decodeLegs(evidence: AddressEvidence, roster: AddressRoster) {
+  const retained = retentionPairs(roster);
+  const keyFor = evidence.schema === EVIDENCE_SCHEMA
+    ? coordinatePairKey : ({ from, to }: DirectedPair) => legKey(from.id, to.id);
+  const allowed = new Map(retained.map(pair => [keyFor(pair), pair]));
+  const storedLegs = new Map<string, Leg>();
+  for (const stored of evidence.legs) {
+    const key = legKey(stored.from, stored.to);
+    const pair = allowed.get(key);
+    if (!pair) throw new AddressEvidenceError("Stored evidence has a leg this roster does not retain.");
+    if (storedLegs.has(key)) throw new AddressEvidenceError("Stored evidence repeats a directed leg.");
+    checkLeg(stored, pair.from, pair.to);
+    storedLegs.set(key, stored);
+  }
+  const legs = new Map<string, Leg>();
+  for (const pair of retained) {
+    const stored = storedLegs.get(keyFor(pair));
+    if (stored) legs.set(legKey(pair.from.id, pair.to.id), { ...stored, from: pair.from.id, to: pair.to.id });
+  }
+  for (const { from, to } of requiredPairs(roster)) {
+    if (!legs.has(legKey(from.id, to.id))) {
+      throw new AddressEvidenceError("Stored evidence is missing a required leg.");
+    }
+  }
+  return { legs, retained };
 }
 
 function parseEvidence(raw: unknown, expectedPolicy: string): AddressEvidence {
@@ -376,22 +423,7 @@ export function validateEvidence(
     throw new AddressEvidenceError("Stored evidence does not match the current passengers.");
   }
 
-  const allowed = new Map(retentionPairs(roster).map((pair) => [legKey(pair.from.id, pair.to.id), pair]));
-  const legs = new Map<string, Leg>();
-  for (const stored of evidence.legs) {
-    const key = legKey(stored.from, stored.to);
-    const pair = allowed.get(key);
-    if (!pair) throw new AddressEvidenceError("Stored evidence has a leg this roster does not retain.");
-    if (legs.has(key)) throw new AddressEvidenceError("Stored evidence repeats a directed leg.");
-    checkLeg(stored, pair.from, pair.to);
-    legs.set(key, stored);
-  }
-  for (const pair of requiredPairs(roster)) {
-    if (!legs.has(legKey(pair.from.id, pair.to.id))) {
-      throw new AddressEvidenceError("Stored evidence is missing a required leg.");
-    }
-  }
-  return legs;
+  return decodeLegs(evidence, roster).legs;
 }
 
 /**
@@ -402,7 +434,7 @@ export function validateEvidence(
  * must agree with the current trip or its verified address history about every location identity it names:
  * a location ID fixes its coordinates for the life of the trip, so any
  * disagreement, or a location this trip never had, means a wrong trip or
- * corruption. Returns the candidate's legs by key, or throws
+ * corruption. Returns the original logical legs and authoritative observations, or throws
  * AddressEvidenceError, in which case the caller discards the whole candidate.
  */
 export function validateCandidate(
@@ -415,7 +447,7 @@ export function validateCandidate(
     /** All replacements after baseVersion, in ascending version order. */
     replacements: readonly { participant_kind: "driver" | "passenger"; participant_id: string; location: AddressPoint }[];
   },
-): Map<string, Leg> {
+) {
   const evidence = parseEvidence(raw, expectedPolicy);
   const drivers = new Map(roster.drivers.map(d => [d.id, d.location]));
   const passengers = new Map(roster.passengers.map(p => [p.id, p.location]));
@@ -454,37 +486,15 @@ export function validateCandidate(
   for (const id of pickup.keys()) {
     if (id === evidence.venue.id) throw new AddressEvidenceError("Stored evidence gives one location two roles.");
   }
-  const legs = new Map<string, Leg>();
-  for (const stored of evidence.legs) {
-    const from = start.get(stored.from) ?? pickup.get(stored.from);
-    const to = pickup.get(stored.to) ?? (stored.to === evidence.venue.id ? evidence.venue : undefined);
-    const legalRole =
-      (start.has(stored.from) && (pickup.has(stored.to) || stored.to === evidence.venue.id))
-      || (pickup.has(stored.from) && stored.to === evidence.venue.id);
-    if (!from || !to || !legalRole || stored.from === stored.to) {
-      throw new AddressEvidenceError("Stored evidence has a leg that does not join its own endpoints.");
-    }
-    const key = legKey(stored.from, stored.to);
-    if (legs.has(key)) throw new AddressEvidenceError("Stored evidence repeats a directed leg.");
-    checkLeg(stored, from, to);
-    legs.set(key, stored);
-  }
-
-  // The candidate must be COMPLETE for the roster it records: every leg that roster REQUIRED
-  // (drivers with seats against its passengers, and each to the venue) must be present. A row
-  // missing one was never a valid preview, so none of its observations may be copied, even if
-  // the later roster would no longer need the missing leg (ISSUE-065).
-  const supply = evidence.drivers.filter((d) => d.seats > 0);
-  if (supply.length > 0 && evidence.passengers.length > 0) {
-    const needed: Array<[string, string]> = [];
-    for (const d of supply) {
-      needed.push([d.location.id, evidence.venue.id]);
-      for (const p of evidence.passengers) needed.push([d.location.id, p.location.id]);
-    }
-    for (const p of evidence.passengers) needed.push([p.location.id, evidence.venue.id]);
-    for (const [from, to] of needed) {
-      if (!legs.has(legKey(from, to))) throw new AddressEvidenceError("Stored evidence is missing a leg its own roster required.");
-    }
-  }
-  return legs;
+  // Require completeness at the candidate version before selecting coordinate winners.
+  const { legs, retained } = decodeLegs(evidence, {
+    venue: evidence.venue,
+    drivers: evidence.drivers.map(d => ({ ...d, seatCapacity: d.seats, active: true })),
+    passengers: evidence.passengers.map(p => ({ ...p, active: true })),
+  });
+  const observations = earliestCoordinateLegs(retained.flatMap(pair => {
+    const leg = legs.get(legKey(pair.from.id, pair.to.id));
+    return leg ? [{ pair, leg }] : [];
+  }));
+  return { legs, observations };
 }

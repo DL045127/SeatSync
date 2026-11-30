@@ -14,6 +14,7 @@ import {
   resolveIdentical,
 } from "../../src/matching/address.ts";
 import { buildEvidence, validateCandidate, validateEvidence } from "../../src/trips/address-evidence.ts";
+import { coordinateKey } from "../../src/routing/matrix.ts";
 
 const POLICY = "policy/1";
 const OBSERVED = "2026-11-24T12:00:00.000Z";
@@ -73,17 +74,17 @@ describe("validateEvidence (commit time: the evidence must match the CURRENT ros
   });
 
   test("a retained (dormant) leg may be absent: only REQUIRED legs are mandatory", () => {
-    const e = mutate(r, (x) => { x.legs = x.legs.filter((l) => !(l.from === S2.id && l.to === Q1.id)); });
+    const e = mutate(r, (x) => { x.legs = x.legs.filter((l) => !(l.from === coordinateKey(S2) && l.to === coordinateKey(Q1))); });
     expect(validateEvidence(e, r, POLICY).size).toBe(retentionPairs(r).length - 1);
   });
 
   test.each<[string, (e: Evidence) => void]>([
-    ["a missing REQUIRED leg", (e) => { e.legs = e.legs.filter((l) => !(l.from === S1.id && l.to === Q1.id)); }],
-    ["a reversed key (pickup -> driver)", (e) => { const l = e.legs.find((x) => x.from === S1.id && x.to === Q1.id)!; [l.from, l.to] = [l.to, l.from]; }],
+    ["a missing REQUIRED leg", (e) => { e.legs = e.legs.filter((l) => !(l.from === coordinateKey(S1) && l.to === coordinateKey(Q1))); }],
+    ["a reversed key (pickup -> driver)", (e) => { const l = e.legs.find((x) => x.from === coordinateKey(S1) && x.to === coordinateKey(Q1))!; [l.from, l.to] = [l.to, l.from]; }],
     ["a duplicate leg", (e) => { e.legs.push({ ...e.legs[0] }); }],
     ["an unexpected endpoint (a location this roster never had)", (e) => { e.legs.push({ from: uuid(900), to: V.id, seconds: 5, source: "provider", observedAt: OBSERVED }); }],
-    ["a leg between two pickups (not a legal role)", (e) => { e.legs.push({ from: Q1.id, to: Q2.id, seconds: 5, source: "provider", observedAt: OBSERVED }); }],
-    ["a leg from the venue", (e) => { e.legs.push({ from: V.id, to: Q1.id, seconds: 5, source: "provider", observedAt: OBSERVED }); }],
+    ["a leg between two pickups (not a legal role)", (e) => { e.legs.push({ from: coordinateKey(Q1), to: coordinateKey(Q2), seconds: 5, source: "provider", origin: "trip", observedAt: OBSERVED }); }],
+    ["a leg from the venue", (e) => { e.legs.push({ from: coordinateKey(V), to: coordinateKey(Q1), seconds: 5, source: "provider", origin: "trip", observedAt: OBSERVED }); }],
     ["a negative duration", (e) => { e.legs[0].seconds = -1; }],
     ["a string duration", (e) => { (e.legs[0] as { seconds: unknown }).seconds = "12"; }],
     ["an absurd duration", (e) => { e.legs[0].seconds = 5_000_000; }],
@@ -123,7 +124,7 @@ describe("validateCandidate (reuse: an EARLIER preview offered to a later roster
         { id: uuid(23), active: true, location: at(7) },
       ],
     });
-    const legs = validateCandidate(earlier, later, POLICY);
+    const { legs } = validateCandidate(earlier, later, POLICY);
     expect(legs.size).toBe(retentionPairs(r).length); // every stored leg of the earlier preview
     expect(legs.has(legKey(S1.id, Q1.id))).toBe(true);
   });

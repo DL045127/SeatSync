@@ -66,6 +66,10 @@ export function legKey(from: string, to: string): string {
   return `${from}\u0000${to}`;
 }
 
+export function coordinateKey({ lon, lat }: Pick<AddressPoint, "lon" | "lat">): string {
+  return JSON.stringify([lon, lat]);
+}
+
 /** Exact numeric equality of the validated coordinate pairs, across distinct IDs. */
 export function identicalCoordinates(a: AddressPoint, b: AddressPoint): boolean {
   return a.lon === b.lon && a.lat === b.lat;
@@ -172,6 +176,20 @@ export function projectAddressMatchInput(
   legs: ReadonlyMap<string, Leg>,
   round = Math.round,
 ): { input: MatchInput; stats: ProjectionStats } {
+  return project(roster, legs, round);
+}
+
+/** Price each physical driver-start/pickup pair once, then check each driver's limit and retain individual rider IDs. */
+export function projectCoordinateAddressMatchInput(roster: AddressRoster, legs: ReadonlyMap<string, Leg>) {
+  return project(roster, legs, Math.round, new Map());
+}
+
+function project(
+  roster: AddressRoster,
+  legs: ReadonlyMap<string, Leg>,
+  round: (seconds: number) => number,
+  quotes?: Map<string, ReturnType<typeof detourSeconds> | null>,
+): { input: MatchInput; stats: ProjectionStats } {
   const { drivers, passengers } = demandAndSupply(roster);
   const stats: ProjectionStats = { clampedNegative: 0 };
   const edges: MatchEdge[] = [];
@@ -194,20 +212,28 @@ export function projectAddressMatchInput(
     return leg;
   };
 
+  const price = (start: AddressPoint, pickup: AddressPoint) => {
+    const dp = lookup(start, pickup).seconds;
+    const pv = lookup(pickup, roster.venue).seconds;
+    const dv = lookup(start, roster.venue).seconds;
+    return dp === null || pv === null || dv === null ? null : detourSeconds(dp, pv, dv, round);
+  };
+
   for (const d of drivers) {
-    const driverToVenue = lookup(d.location, roster.venue);
     for (const p of passengers) {
-      const driverToPickup = lookup(d.location, p.location);
-      const pickupToVenue = lookup(p.location, roster.venue);
-      if (driverToPickup.seconds === null || pickupToVenue.seconds === null || driverToVenue.seconds === null) {
-        continue; // a confirmed no-route excludes only its dependent pairs
+      let quote;
+      if (quotes) {
+        const key = legKey(coordinateKey(d.location), coordinateKey(p.location));
+        quote = quotes.get(key);
+        if (quote === undefined) {
+          quote = price(d.location, p.location);
+          quotes.set(key, quote);
+        }
+      } else {
+        quote = price(d.location, p.location);
       }
-      const { seconds, clamped } = detourSeconds(
-        driverToPickup.seconds,
-        pickupToVenue.seconds,
-        driverToVenue.seconds,
-        round,
-      );
+      if (quote === null) continue;
+      const { seconds, clamped } = quote;
       if (clamped) stats.clampedNegative += 1;
       if (seconds > d.maxDetourMinutes * 60) continue; // inclusive limit
       edges.push({ driverId: d.id, passengerId: p.id, cost: seconds });

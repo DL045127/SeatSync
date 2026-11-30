@@ -13,7 +13,7 @@ import * as travelTimes from "../../src/trips/travel-times.ts";
 import * as telemetry from "../../src/trips/preview-telemetry.ts";
 import { legKey, requiredPairs, type AddressPoint, type AddressRoster, type Leg } from "../../src/matching/address.ts";
 import * as matrixPlanner from "../../src/routing/matrix.ts";
-import { planMatrix } from "../../src/routing/matrix.ts";
+import { coordinateKey, planMatrix } from "../../src/routing/matrix.ts";
 import { computeAddressPreview } from "../../src/trips/address-preview.ts";
 import { addressCounters, resetAddressCounters } from "../../src/trips/address-metrics.ts";
 import { editDriver, editRequest, getTripSnapshot } from "../../src/trips/service.ts";
@@ -92,8 +92,8 @@ test.each([
     }
   }
   const baseline = travelTimes.missingTravelPairs(required, new Map([...trip].filter(([key]) => baselineKnown.has(key))));
-  travelTimes.reuseTripCoordinates(roster, required, trip, history);
-  const candidate = new Map([...workspace, ...trip]);
+  const observations = travelTimes.settledCoordinateObservations(roster, trip, history, new Map());
+  const candidate = new Map([...workspace, ...travelTimes.expandTripObservations(required, observations, trip)]);
   const misses = travelTimes.missingTravelPairs(required, candidate);
   const selection = planMatrix(required, baseline, misses, roster.venue);
   expect(["P0", "P1", "P2"].map(id => selection.alternatives.find(p => p.plan === id)?.predictedBaseCredits))
@@ -128,7 +128,11 @@ test.each([
     cells: actualShapes.reduce((sum, [sources, targets]) => sum + sources * targets, 0),
   });
   expect(baseCredits).toBeLessThanOrEqual(credits[0]);
-  const stored = new Map(result.evidence.legs.map(leg => [legKey(leg.from, leg.to), leg]));
+  const coordinateLegs = new Map(result.evidence.legs.map(leg => [legKey(leg.from, leg.to), leg]));
+  const stored = new Map(required.flatMap(({ from, to }) => {
+    const leg = coordinateLegs.get(legKey(coordinateKey(from), coordinateKey(to)));
+    return leg ? [[legKey(from.id, to.id), { ...leg, from: from.id, to: to.id }] as const] : [];
+  }));
   for (const { from, to } of misses) expect(stored.get(legKey(from.id, to.id))?.seconds).toBe(120);
   let refetched = 0;
   for (const [key, leg] of candidate) {
@@ -490,7 +494,7 @@ test("ISSUE-078: a covered preview retains a settled no-route while the venue ba
   expect((await old).status).toBe(409);
   const { evidence } = (await pool.query("SELECT evidence FROM match_previews WHERE trip_id=$1", [tripId])).rows[0];
   expect(evidence.legs).toEqual([{
-    from: evidence.drivers[0].location.id, to: evidence.passengers[0].location.id,
+    from: coordinateKey(evidence.drivers[0].location), to: coordinateKey(evidence.passengers[0].location),
     seconds: null, source: "provider", origin: "fetched", observedAt: expect.any(String),
   }]);
   expect(stub.calls).toHaveLength(2);
@@ -507,7 +511,13 @@ test.each(["valid", "corrupt"])("ISSUE-078: covered handoff respects %s stored e
 
   // Stage distinguishable observations for the same endpoints in an older permit.
   const old = (await permits.acquireRouting(tripId, prior.baseVersion, routingPolicyFor("geoapify"), new PreviewDeadline()))!;
-  for (const leg of evidence.legs as Leg[]) old.settled.set(legKey(leg.from, leg.to), { ...leg, seconds: 99 });
+  const points = [evidence.venue, evidence.drivers[0].location, evidence.passengers[0].location] as AddressPoint[];
+  const ids = new Map(points.map(point => [coordinateKey(point), point.id]));
+  for (const leg of evidence.legs as Leg[]) {
+    const from = ids.get(leg.from)!;
+    const to = ids.get(leg.to)!;
+    old.settled.set(legKey(from, to), { ...leg, from, to, seconds: 99 });
+  }
   try {
     // Canceling removes both driver legs from the retention set. The valid
     // stored pickup→venue wins over the staged one. A corrupt candidate means cold.
@@ -516,7 +526,9 @@ test.each(["valid", "corrupt"])("ISSUE-078: covered handoff respects %s stored e
     expect(result.status).toBe(200);
     const { previewId } = await result.json();
     const { legs } = (await pool.query("SELECT evidence->'legs' AS legs FROM match_previews WHERE id=$1", [previewId])).rows[0];
-    expect(legs).toEqual(kind === "corrupt" ? [] : evidence.legs.filter((leg: Leg) => leg.from === evidence.passengers[0].location.id).map((leg: Leg) => ({ ...leg, origin: "trip" })));
+    expect(legs).toEqual(kind === "corrupt" ? [] : evidence.legs
+      .filter((leg: Leg) => leg.from === coordinateKey(evidence.passengers[0].location))
+      .map((leg: Leg) => ({ ...leg, origin: "trip" })));
     expect(stub.calls).toHaveLength(2);
   } finally { old.release(); }
 });
@@ -905,9 +917,11 @@ test("ISSUE-123: a pickup at the venue shares a directed observation on cold and
   expect(stub.calls[0].body).toMatchObject({ sources: [waypoint(driver)], targets: [waypoint(venue)] });
   const { rows } = await pool.query("SELECT evidence->'legs' AS legs FROM match_previews WHERE id=$1", [cold.body.previewId]);
   const legs = (rows[0].legs as Leg[]).filter(leg => leg.source === "provider");
-  expect(legs).toHaveLength(2);
-  expect(legs.map(leg => leg.seconds)).toEqual([1519.5, 1519.5]);
-  expect(new Set(legs.map(leg => leg.observedAt)).size).toBe(1);
+  expect(legs).toMatchObject([{
+    from: coordinateKey(driver),
+    to: coordinateKey(venue),
+    seconds: 1519.5, observedAt: expect.any(String),
+  }]);
 });
 
 test("SC-04 / ISSUE-131: a pickup at the venue keeps the 181-credit baseline", async () => {
@@ -990,13 +1004,11 @@ test("SC-04 / ISSUE-131: a pickup at the venue keeps the 181-credit baseline", a
       matrix: { plan: "P0", requests: shapes, cells: 245, predictedBaseCredits: credits },
     }));
     const { evidence } = (await pool.query("SELECT evidence FROM match_previews WHERE id=$1", [result.body.previewId])).rows[0];
-    const start = evidence.drivers.find((entry: { id: string }) => entry.id === newestDriver).location.id;
-    const pickupId = evidence.passengers.find((entry: { id: string }) => entry.id === atVenue).location.id;
-    const colocated = (evidence.legs as Leg[]).filter(leg => leg.from === start
-      && (leg.to === pickupId || leg.to === evidence.venue.id));
-    expect(colocated).toHaveLength(2);
-    expect(colocated.map(leg => leg.seconds)).toEqual([60, 60]);
-    expect(new Set(colocated.map(leg => leg.observedAt)).size).toBe(1);
+    const start = coordinateKey(evidence.drivers.find((entry: { id: string }) => entry.id === newestDriver).location);
+    const pickupCoordinate = coordinateKey(evidence.passengers.find((entry: { id: string }) => entry.id === atVenue).location);
+    expect(pickupCoordinate).toBe(coordinateKey(evidence.venue));
+    const colocated = (evidence.legs as Leg[]).filter(leg => leg.from === start && leg.to === pickupCoordinate);
+    expect(colocated).toMatchObject([{ seconds: 60, observedAt: expect.any(String) }]);
     expect((await commitPreview(pool, id, randomUUID(), { previewId: result.body.previewId })).httpStatus).toBe(200);
     expect(await getTripSnapshot(pool, id)).toMatchObject({ totals: {
       matched: result.body.optimal.matchedCount, totalCost: result.body.optimal.totalCost,

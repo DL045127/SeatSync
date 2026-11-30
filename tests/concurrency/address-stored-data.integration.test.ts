@@ -118,9 +118,8 @@ describe("ISSUE-065: a candidate missing a leg its OWN roster required is discar
     const removed = await admin.query(
       `UPDATE match_previews SET evidence = jsonb_set(evidence, '{legs}', (
          SELECT jsonb_agg(l) FROM jsonb_array_elements(evidence->'legs') l
-          WHERE NOT (l->>'from' = (SELECT d->'location'->>'id' FROM jsonb_array_elements(evidence->'drivers') d WHERE d->>'seats' = '0')
-                 AND l->>'to' <> (evidence->'venue'->>'id'))))
-       WHERE id = $1`, [second.body.previewId]);
+          WHERE NOT (l->>'from' = $2 AND l->>'to' <> $3)))
+       WHERE id = $1`, [second.body.previewId, JSON.stringify([S2.lon, S2.lat]), JSON.stringify([V.lon, V.lat])]);
     expect(removed.rowCount).toBe(1);
     await addSyntheticPassenger(pool, tripId, "Q", Q);
     routing.reset();
@@ -243,7 +242,7 @@ describe("ISSUE-067: stored routing metadata is checked, and a corrupt summary i
     const { tripId } = await onePair("i67c");
     const preview = await publishPreview(pool, tripId);
     await commitPreview(pool, tripId, key(), { previewId: preview.body.previewId });
-    const priorAlgorithm = preview.body.algorithmVersion.replace(/\+detour-rounding-2$/, "");
+    const priorAlgorithm = preview.body.algorithmVersion.replace("address-evidence-4", "address-evidence-3").replace(/\+detour-rounding-2$/, "");
     await admin.query("UPDATE match_previews SET algorithm_version=$2 WHERE id=$1", [preview.body.previewId, priorAlgorithm]);
     await admin.query("UPDATE trips SET algorithm_version=$2 WHERE id=$1", [tripId, priorAlgorithm]);
     routing.restore();

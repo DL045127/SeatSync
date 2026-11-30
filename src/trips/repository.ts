@@ -469,7 +469,7 @@ export async function findPreviewById(
 /**
  * The NEWEST earlier preview of this trip under this routing policy, which is the
  * one candidate offered for reuse: the highest base version at or below
- * `maxVersion` (ties by preview ID). Its schema is deliberately NOT part of the
+ * `maxVersion` (ties prefer the current algorithm, then preview ID). Its schema is deliberately NOT part of the
  * query. If the newest row cannot be read, the caller discards the whole
  * candidate rather than silently reaching for an older row, so a missing or
  * wiped schema must still be returned here to be noticed. This loads the private
@@ -480,15 +480,16 @@ export async function findReuseCandidate(
   tripId: string,
   routingPolicy: string,
   maxVersion: number,
+  currentAlgorithm: string,
 ): Promise<{ id: string; baseVersion: number; algorithmVersion: string; evidence: unknown } | undefined> {
   const result = await client.query<{ id: string; base_version: number; algorithm_version: string; evidence: unknown }>(
     `SELECT id, base_version, algorithm_version, evidence
        FROM match_previews
       WHERE trip_id = $1 AND routing_policy = $2 AND cost_unit = 'detour_seconds'
         AND base_version <= $3
-      ORDER BY base_version DESC, id DESC
+      ORDER BY base_version DESC, (algorithm_version = $4) DESC, id DESC
       LIMIT 1`,
-    [tripId, routingPolicy, maxVersion],
+    [tripId, routingPolicy, maxVersion, currentAlgorithm],
   );
   const row = result.rows[0];
   return row && { id: row.id, baseVersion: row.base_version, algorithmVersion: row.algorithm_version, evidence: row.evidence };

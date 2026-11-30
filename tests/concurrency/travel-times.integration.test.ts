@@ -274,13 +274,14 @@ test("ISSUE-129: a genuine later pickup cannot validate the earlier preview's le
   })).httpStatus).toBe(201);
   const { rows } = await pool.query<{ evidence: AddressEvidence }>("SELECT evidence FROM match_previews WHERE id=$1", [original.body.previewId]);
   const { evidence } = rows[0];
-  const previous = evidence.passengers[0].location.id;
+  const coordinate = ({ lon, lat }: { lon: number; lat: number }) => JSON.stringify([lon, lat]);
+  const previous = coordinate(evidence.passengers[0].location);
   const bravo = history[1].location;
-  const replaceId = (endpoint: string) => endpoint === previous ? bravo.id : endpoint;
+  const replacePoint = (endpoint: string) => endpoint === previous ? coordinate(bravo) : endpoint;
   await admin.query("UPDATE match_previews SET evidence=$2 WHERE id=$1", [original.body.previewId, {
     ...evidence,
     passengers: [{ id: rider, location: bravo }],
-    legs: evidence.legs.map(leg => ({ ...leg, from: replaceId(leg.from), to: replaceId(leg.to) })),
+    legs: evidence.legs.map(leg => ({ ...leg, from: replacePoint(leg.from), to: replacePoint(leg.to) })),
   }]);
 
   process.env.GROUPRIDE_ADDRESS_PROVIDER = "off";

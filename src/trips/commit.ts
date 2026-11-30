@@ -14,7 +14,7 @@ import {
   assertFeasible,
   projectMatchInput,
 } from "../matching/index.ts";
-import { projectAddressMatchInput } from "../matching/address.ts";
+import { projectAddressMatchInput, projectCoordinateAddressMatchInput } from "../matching/address.ts";
 import { routingPolicyFor } from "../routing/index.ts";
 import { priorAddressAlgorithmId, EVIDENCE_SCHEMA, LEGACY_SCHEMA, assertSummaryMatchesEvidence, parseSummary, validateEvidence } from "./address-evidence.ts";
 import { toAddressRoster, tripProvider } from "./address-roster.ts";
@@ -116,7 +116,9 @@ export function commitPreview(
           policy,
         );
         // The explicitly supported v2 preview keeps the projection that produced its result.
-        const input = projectAddressMatchInput(addressRoster, legs, legacy ? seconds => Math.floor(seconds + 0.5) : undefined).input;
+        const { input } = legacy
+          ? projectAddressMatchInput(addressRoster, legs, seconds => Math.floor(seconds + 0.5))
+          : projectCoordinateAddressMatchInput(addressRoster, legs);
         assertFeasible(input, optimal);
       } else {
         const roster = await readRoster(client, tripId);

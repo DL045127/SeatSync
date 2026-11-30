@@ -38,7 +38,7 @@ import {
   routingPolicyFor,
 } from "../routing/index.ts";
 import {
-  addressAlgorithmId, priorAddressAlgorithmId, EVIDENCE_SCHEMA, LEGACY_SCHEMA,
+  addressAlgorithmId, priorAddressAlgorithmId, roundedIdAlgorithmId, EVIDENCE_SCHEMA, ID_EVIDENCE_SCHEMA, LEGACY_SCHEMA,
   parseSummary,
   validateCandidate,
   type EstimateSummary,
@@ -52,7 +52,7 @@ import * as repo from "./repository.ts";
 import { hasWorkspaceSession } from "../workspaces/service.ts";
 import {
   isCoordinateCopy, missingTravelPairs, persistTravelBatch, readDatasetGeneration, readTravelTimes,
-  reuseTripCoordinates, travelTimeMaxAgeDays, travelTimeWriteBudgetMs, type TravelTimeWriteScope,
+  expandTripObservations, settledCoordinateObservations, travelTimeMaxAgeDays, travelTimeWriteBudgetMs, type TravelTimeWriteScope,
 } from "./travel-times.ts";
 
 /**
@@ -266,36 +266,37 @@ async function readReuseCandidate(
   roster: AddressRoster,
   policyId: string,
   locationHistorySince: ReadonlyMap<string, number>,
-): Promise<{ legs: Map<string, Leg> | null; historicalPoints: AddressPoint[] }> {
-  const row = await repo.findReuseCandidate(client, tripId, policyId, version);
+): Promise<{ legs: Map<string, Leg> | null; coordinates: Map<string, Leg>; historicalPoints: AddressPoint[] }> {
+  const row = await repo.findReuseCandidate(client, tripId, policyId, version, addressAlgorithmId(policyId));
   const history = await repo.listReplacedLocations(client, tripId, row?.baseVersion ?? 0);
   const historicalPoints = history.map(record => record.location);
-  if (!row) return { legs: new Map(), historicalPoints };
+  if (!row) return { legs: new Map(), coordinates: new Map(), historicalPoints };
   // A GENUINE legacy row is simply not a candidate: not a failure, and not a reason to reach for
   // an older row. "Genuine" means the known legacy schema AND that release's own algorithm
   // revision together; a self-declared tag alone proves nothing, so a typo, an unknown future
   // revision, or an old label on a current row is corruption and is counted.
   const schema = (row.evidence as { schema?: unknown } | null)?.schema;
   const legacy = typeof schema === "string" ? LEGACY_ALGORITHMS.get(schema)?.(policyId) : undefined;
-  if (legacy !== undefined && row.algorithmVersion === legacy) return { legs: new Map(), historicalPoints };
+  if (legacy !== undefined && row.algorithmVersion === legacy) return { legs: new Map(), coordinates: new Map(), historicalPoints };
   try {
     const compatible = schema === EVIDENCE_SCHEMA
-      ? [addressAlgorithmId(policyId), priorAddressAlgorithmId(policyId)]
-      : schema === LEGACY_SCHEMA ? [priorAddressAlgorithmId(policyId, LEGACY_SCHEMA)] : [];
+      ? [addressAlgorithmId(policyId)]
+      : schema === ID_EVIDENCE_SCHEMA ? [roundedIdAlgorithmId(policyId), priorAddressAlgorithmId(policyId)]
+        : schema === LEGACY_SCHEMA ? [priorAddressAlgorithmId(policyId, LEGACY_SCHEMA)] : [];
     if (!compatible.includes(row.algorithmVersion)) {
       throw new AddressEvidenceError("The reuse candidate has an incompatible identifier.");
     }
-    const legs = validateCandidate(row.evidence, roster, policyId, {
+    const { legs, observations } = validateCandidate(row.evidence, roster, policyId, {
       baseVersion: row.baseVersion, since: locationHistorySince, replacements: history,
     });
-    for (const leg of legs.values()) leg.origin = leg.source === "provider" ? "trip" : "local";
-    return { legs, historicalPoints };
+    for (const leg of observations.values()) leg.origin = leg.source === "provider" ? "trip" : "local";
+    return { legs, coordinates: observations, historicalPoints };
   } catch (error) {
     if (!(error instanceof AddressEvidenceError)) throw error;
     addressCounters.reuseCandidateDiscarded += 1;
     // Counts and the preview ID only: never an address, coordinate or name.
     console.error(`Discarded a corrupt routing-evidence candidate (preview ${row.id}); rebuilding every leg.`);
-    return { legs: null, historicalPoints: [] }; // corrupt evidence requires a cold rebuild
+    return { legs: null, coordinates: new Map(), historicalPoints: [] }; // corrupt evidence requires a cold rebuild
   }
 }
 
@@ -343,6 +344,7 @@ async function publishPreviewInner(
     let roster: Roster | undefined;
     let addressRoster: AddressRoster | undefined;
     let candidate: Map<string, Leg> | null | undefined;
+    let coordinates = new Map<string, Leg>();
     let baselineKnown: Set<string> | undefined;
     const workspaceLegs = new Map<string, Leg>();
     let travelScope: TravelTimeWriteScope | undefined;
@@ -366,12 +368,12 @@ async function publishPreviewInner(
           ...drivers.map(row => [`driver:${row.id}`, row.location_history_since] as const),
           ...requests.map(row => [`passenger:${row.id}`, row.location_history_since] as const),
         ]);
-        ({ legs: candidate, historicalPoints } = await readReuseCandidate(
+        ({ legs: candidate, coordinates, historicalPoints } = await readReuseCandidate(
           client, tripId, trip.version, addressRoster, policyId, locationHistorySince,
         ));
         const required = requiredPairs(addressRoster);
         if (livePolicy) baselineKnown = new Set(candidate?.keys());
-        if (candidate) reuseTripCoordinates(addressRoster, retentionPairs(addressRoster), candidate, historicalPoints);
+        if (candidate) candidate = expandTripObservations(retentionPairs(addressRoster), coordinates, candidate);
 
         const missing = missingTravelPairs(required, candidate ?? new Map());
         const maxAgeDays = travelTimeMaxAgeDays();
@@ -385,7 +387,7 @@ async function publishPreviewInner(
         roster = await readRoster(client, tripId);
       }
     }
-    return { version: trip.version, algorithm, existing, hit, roster, addressRoster, provider, livePolicy, candidate, baselineKnown, workspaceLegs, travelScope, historicalPoints };
+    return { version: trip.version, algorithm, existing, hit, roster, addressRoster, provider, livePolicy, candidate, coordinates, baselineKnown, workspaceLegs, travelScope, historicalPoints };
   }, deadline).catch(error => {
     releaseLookup?.();
     throw error;
@@ -446,8 +448,8 @@ async function publishPreviewInner(
         for (const [key, leg] of settled) {
           if (retained.has(key) && !isCoordinateCopy(leg)) snapshot.baselineKnown?.add(key);
         }
-        const merged = new Map([...settled, ...candidate]);
-        reuseTripCoordinates(addressRoster, retainedPairs, merged, snapshot.historicalPoints);
+        const observations = settledCoordinateObservations(addressRoster, settled, snapshot.historicalPoints, snapshot.coordinates);
+        const merged = expandTripObservations(retainedPairs, observations, settled);
         settled.clear();
         for (const [key, leg] of merged) {
           if (candidate.has(key) || !retained.has(key)) continue;

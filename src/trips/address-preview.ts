@@ -15,7 +15,7 @@ import {
   type Leg,
   identicalCoordinates,
   legKey,
-  projectAddressMatchInput,
+  projectCoordinateAddressMatchInput,
   requiredPairs,
   resolveIdentical,
   retentionPairs,
@@ -123,13 +123,13 @@ export async function computeAddressPreview(
     });
   }
 
-  const { input, stats } = projectAddressMatchInput(roster, legs);
+  const evidence = buildEvidence(roster, source.policyId, legs);
+  const { input, stats } = projectCoordinateAddressMatchInput(roster, legs);
   addressCounters.negativeDetourClamped += stats.clampedNegative;
   source.signal?.throwIfAborted();
   const start = performance.now();
   const computed = computeMatch(input);
   const matcherMs = performance.now() - start;
-  const evidence = buildEvidence(roster, source.policyId, legs);
   const requiredLegs = required.map((pair) => legs.get(legKey(pair.from.id, pair.to.id))!);
   const summary = buildDetailedSummary(source.provider, source.policyId, requiredLegs, matrix?.prediction.requests ?? []);
   return {

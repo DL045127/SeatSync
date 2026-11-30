@@ -535,8 +535,8 @@ test("ISSUE-152: Save of a superseded preview asks for a fresh preview at the sa
     await expect(save).toBeEnabled();
     expect(previous.algorithmVersion).toMatch(/\+detour-rounding-2$/);
     expect((await admin.query(
-      "UPDATE match_previews SET algorithm_version=$3 WHERE id=$1 AND trip_id=$2",
-      [previous.previewId, tripId, previous.algorithmVersion.replace(/\+detour-rounding-2$/, "")],
+      "UPDATE match_previews SET algorithm_version=$3, evidence=jsonb_set(evidence, '{schema}', to_jsonb($4::text)) WHERE id=$1 AND trip_id=$2",
+      [previous.previewId, tripId, previous.algorithmVersion.replace("address-evidence-4", "address-evidence-3"), "address-evidence-3"],
     )).rowCount).toBe(1);
 
     const rejected = page.waitForResponse(r => r.url().endsWith("/match/commit"));

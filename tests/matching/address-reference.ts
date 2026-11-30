@@ -294,16 +294,18 @@ export function referenceRequired(state: State): Map<string, [Loc, Loc]> {
   return out;
 }
 
-/** Directed ID pairs still worth keeping: every ACTIVE driver (any seats) against every active pickup. */
+const physicalKey = (a: Loc, b: Loc) => JSON.stringify([coordKey(a), coordKey(b)]);
+
+/** Directed physical pairs still worth keeping, including those of zero-seat drivers. */
 export function referenceRetention(state: State): Set<string> {
   const out = new Set<string>();
   const drivers = state.drivers.filter((d) => d.active);
   const passengers = state.passengers.filter((p) => p.active);
   for (const d of drivers) {
-    if (d.loc.id !== state.venue.id) out.add(idKey(d.loc, state.venue));
-    for (const p of passengers) if (d.loc.id !== p.loc.id) out.add(idKey(d.loc, p.loc));
+    if (d.loc.id !== state.venue.id) out.add(physicalKey(d.loc, state.venue));
+    for (const p of passengers) if (d.loc.id !== p.loc.id) out.add(physicalKey(d.loc, p.loc));
   }
-  for (const p of passengers) if (p.loc.id !== state.venue.id) out.add(idKey(p.loc, state.venue));
+  for (const p of passengers) if (p.loc.id !== state.venue.id) out.add(physicalKey(p.loc, state.venue));
   return out;
 }
 
@@ -320,11 +322,11 @@ export function stepLineage(
   const retention = referenceRetention(state);
   const carried = new Set([...lineage].filter((k) => retention.has(k)));
   let expectedFetched = 0;
-  for (const [key, [a, b]] of required) {
-    if (carried.has(key)) continue;
+  for (const [a, b] of required.values()) {
+    if (carried.has(physicalKey(a, b))) continue;
     if (!same(a, b)) expectedFetched += 1;
   }
-  return { lineage: new Set([...carried, ...required.keys()]), expectedFetched };
+  return { lineage: new Set([...carried, ...[...required.values()].map(([a, b]) => physicalKey(a, b))]), expectedFetched };
 }
 
 export const asCoordinates = coordKey;

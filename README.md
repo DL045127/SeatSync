@@ -215,6 +215,10 @@ Run `npm run test:concurrency -- guest-passes` and `npm run test:e2e -- --grep '
 
 With Node 24 and the pinned dev dependencies installed, run `npm run test:matching` for the exhaustive-oracle, shared-origin, timeout and benchmark exit checks. Run `npm run eval:shared-pickup` for 100 attempts per workload family. The benchmark uses fictional inputs, reports proof rates and latency for cold and warm workers, exercises contention, and models retry credits with the matrix planner. It uses local WebAssembly and needs no database or Geoapify key. The benchmark prints all family results and retry costs, then exits with status 1 if any required proof-rate or latency target fails. `npm run eval:shared-pickup -- 1` runs a one-sample smoke check with the same exit behavior. [Checkpoint evidence](docs/EVIDENCE.md#shared-pickup-checkpoint-1-benchmark-corrections)
 
+### Verify shared-pickup coordinate evidence
+
+With the designated local test database free, run `npm run test:concurrency` for the coordinate evidence upgrade, withdrawal, routing and Save regressions. RT-04 seeds different driving times for two riders at one pickup and checks that the earlier observation survives withdrawal. With all legs covered, a rematch or adding another rider at that pickup requires zero routing calls. These tests use fictional fixtures and the counting loopback adapter. [Checkpoint evidence](docs/EVIDENCE.md#shared-pickup-checkpoint-2-coordinate-evidence)
+
 
 ## Course deliverables
 

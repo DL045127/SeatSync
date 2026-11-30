@@ -1,6 +1,7 @@
 // Collect directed cells and group sources into billable rectangles. The
 // baseline keeps the original destination-ID families for credit comparison.
-import { identicalCoordinates, type AddressPoint, type DirectedPair } from "../matching/address.ts";
+import { coordinateKey, identicalCoordinates, type AddressPoint, type DirectedPair } from "../matching/address.ts";
+export { coordinateKey };
 
 type Coordinate = [number, number];
 interface SourceRow {
@@ -16,10 +17,6 @@ export interface MatrixBatch {
 }
 
 const maxCells = 1000;
-
-export function coordinateKey(point: AddressPoint): string {
-  return JSON.stringify([point.lon, point.lat]);
-}
 
 type MatrixMode = "baseline" | "residual" | { coverVenue: AddressPoint };
 

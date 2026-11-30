@@ -17,7 +17,8 @@ import { describe, expect, test } from "vitest";
 import { computeAddressPreview, type AddressPreviewComputation } from "../../src/trips/address-preview.ts";
 import { addressCounters, resetAddressCounters } from "../../src/trips/address-metrics.ts";
 import { validateCandidate, validateEvidence } from "../../src/trips/address-evidence.ts";
-import { projectAddressMatchInput, type AddressRoster } from "../../src/matching/address.ts";
+import { projectAddressMatchInput, retentionPairs, type AddressRoster } from "../../src/matching/address.ts";
+import { expandTripObservations } from "../../src/trips/travel-times.ts";
 import type { RoutingAdapter } from "../../src/routing/index.ts";
 import { oracleObjective } from "./oracle.ts";
 import {
@@ -86,7 +87,8 @@ async function runScenario(scenario: Scenario): Promise<void> {
       const model = stepLineage(lineage, state);
       lineage = model.lineage;
 
-      const candidate = previous ? validateCandidate(roundTrip(previous.evidence), roster, POLICY) : undefined;
+      const earlier = previous ? validateCandidate(roundTrip(previous.evidence), roster, POLICY) : undefined;
+      const candidate = earlier && expandTripObservations(retentionPairs(roster), earlier.observations, earlier.legs);
       const reusedRun = countingAdapter(scenario);
       resetAddressCounters();
       const reused = await computeAddressPreview(roster, source(reusedRun.adapter), candidate);

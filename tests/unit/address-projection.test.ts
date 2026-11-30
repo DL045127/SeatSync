@@ -12,6 +12,7 @@ import {
   detourSeconds,
   legKey,
   projectAddressMatchInput,
+  projectCoordinateAddressMatchInput,
   requiredPairs,
   resolveIdentical,
 } from "../../src/matching/address.ts";
@@ -65,6 +66,24 @@ const times1 = new Map<string, number>([
   [`${S2.id}>${Q1.id}`, minutes(15)], [`${S2.id}>${Q2.id}`, minutes(20)],
 ]);
 const seconds1 = (from: AddressPoint, to: AddressPoint) => times1.get(`${from.id}>${to.id}`) ?? null;
+
+test("a physical detour is shared while co-located drivers keep their individual limits", () => {
+  const roster = roster1(4);
+  const shared: AddressRoster = {
+    ...roster,
+    drivers: [
+      { ...roster.drivers[0], maxDetourMinutes: 3 },
+      { ...roster.drivers[1], location: { ...S2, lon: S1.lon, lat: S1.lat } },
+    ],
+    passengers: [roster.passengers[0], { ...roster.passengers[1], location: { ...Q2, lon: Q1.lon, lat: Q1.lat } }],
+  };
+  const legs = legsFor(shared, (from, to) => to === V ? from.lon === S1.lon ? 1200 : 600 : 840);
+  const { input } = projectCoordinateAddressMatchInput(shared, legs);
+  expect(input.edges).toEqual([
+    { driverId: D2, passengerId: P1, cost: 240 },
+    { driverId: D2, passengerId: P2, cost: 240 },
+  ]);
+});
 
 describe("hand fixture 1: detours 5/2 and 1/8 minutes", () => {
   test("edges are the hand-derived detours and the optimum is 180 seconds", () => {
