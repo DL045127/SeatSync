@@ -542,6 +542,33 @@ Tests compare coverage with the oracle's maximum. They compare cost, and any rep
 
 Accepting the design changes the address claim to "maximum passengers first, then minimum estimated route detour, with proofs stated per plan." The claim, limits, fixtures and evidence must be updated together, per AGENTS.md.
 
+### 12.11 Standalone proposal for exact shared pickups
+
+**Decision requested.** For address trips, charge each driver once for each distinct pickup coordinate served. Give every passenger a seat and an individual assignment. Allow people at one stop to split between cars when that improves coverage or cost. The driver's existing limit applies to the individual detour for each stop. The displayed total is the sum of these stop detours across cars. Whole-route duration, stop order and nearby-stop grouping belong to the broader proposal above. This draft uses the existing directed legs and requires no pickup-to-pickup matrix requests.
+
+**Example that changes the assignment.** Alex and Casey share a pickup. Dana has two seats and a four-minute detour. Lee has one seat and a three-minute detour. Both drivers are eligible. Today's matcher splits the passengers because seven minutes beats two four-minute charges. Under the proposed rule Dana takes both for four minutes. If Dana has only one seat, both passengers still ride, and the two cars incur seven minutes together.
+
+**Eligibility and evidence.** Use the existing exact coordinate key for the selected pickup, scoped to the trip and routing policy. Different address labels may resolve to the same point. Treat distinct coordinates as separate stops. Use section 12.3 and ISSUE-108 to merge per-ID legacy observations before calculating any edges. Earliest observed time wins for a directed pair, including confirmed no-route. Apply the existing corrupt-candidate path on conflicting observations tied at that time. Retain the observation while another rider at that stop needs it. Compute each eligible driver–stop detour using the current corrected rounding, no-route and limit checks in the [address projection](../src/matching/address.ts). A missing required observation follows the existing preview fetch or failure path.
+
+**Exact matching.** On that canonical input, use the current flow solver to find the maximum number of passengers who can ride, K. This remains a valid coverage proof because riders at a stop can split and the proposed costs do not constrain eligibility. When every pickup has one passenger the current min-cost flow also solves the cost objective. For shared pickups, prototype a fixed-charge integer model in a worker, using the section 12.5 solver candidate. For each eligible driver d and stop s:
+
+- Let x[d,s] be the integer number of passengers assigned and y[d,s] be one if that driver serves the stop, zero otherwise. Enforce y ≤ x ≤ min(driver seats, passengers at stop) × y for each pair, including zero-cost pairs.
+- Bound each driver's total x by their seats, each stop's total x by its passenger count, and require exactly K passengers across all pairs. Minimize the sum of detourSeconds[d,s] × y[d,s].
+- Use stable driver, stop and passenger ordering, a pinned deterministic solver configuration, and expand seat counts into individual assignments. Recompute seats, eligibility, coverage and the distinct-stop total before publication. Retain the existing greedy comparison and score its assignments by the same rule.
+- Publish an optimal plan only with an exact cost proof at K. Use the current preview deadline, cancel worker computation on expiry and return a retryable failure if proof is unavailable. Benchmark before enabling this path. A high timeout rate calls for revisiting the design before rollout.
+
+**Preview, Save and reload.** Introduce an address algorithm identifier and versioned result/evidence format for the new score. Persist one cost per served driver–stop, with individual passenger assignments linked to that stop. Replace the per-passenger cost sum for this version in the [dashboard read](../src/trips/service.ts) and branch the [commit validator](../src/trips/commit.ts) by version. Save validates against the frozen preview evidence and copies the groups and assignments atomically. Driver cards should show, for example, “Pickup Alpha · 2 passengers · 4 min estimated detour.” Label the overall figure “Sum of pickup-stop detours.” Keep coordinates and private routing evidence within existing visibility boundaries.
+
+Previously saved plans display under their original scoring rule. Successful Save receipts replay their original result. Propose requiring a fresh Preview for pending previews from the current per-passenger projection, using the existing same-version recovery flow. Preserve the separately supported pre-workspace evidence-2 Save contract with its legacy validator. Zone trips continue using zone costs.
+
+**Delivery and acceptance.**
+
+1. Verify the coordinate merge and withdrawal fixture RT-04, including no-route conflicts. Count provider calls on warm rematch and on a second rider added at a known stop. Expect zero new cells when all needed legs are present.
+2. Prototype the pure solver offline. Check the four-versus-seven-minute example, forced split RT-05, surplus passengers, distinct coordinates with identical labels, exact-limit and zero-cost edges. Use a small exhaustive passenger-assignment oracle to compare maximum coverage and minimum distinct-stop cost independently. Benchmark duplicate-heavy and all-distinct 20-driver/50-passenger rosters, including competing previews. Record proof completion, latency and deadline failures.
+3. After the prototype meets the product's preview budget, integrate versioned publication, Save, receipt replay and display. Exercise PostgreSQL and Chromium through preview, save, reload, withdrawal and rematch. Check older saved totals, pending-preview recovery, seat counts and per-driver charges. Record the measured operational limits and student review before enabling the feature.
+
+Owner approval would authorize the standalone scoring rule, split policy and per-stop limit. The route-wide limit and live inter-stop credit allowance in ISSUE-105 and ISSUE-107 are separate decisions for whole-route pricing.
+
 ## 13. Proposed: reuse of known places and driving times
 
 **Status: revision 4 with the ownerless-trip correction, ready for offline implementation.** The student requested this on 2026-11-26. GroupRide trips are expected to repeat the same venues and participant addresses, and Geoapify credits are the main operating constraint. This section works with today's matcher and does not change matching or saved plans.
