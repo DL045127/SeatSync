@@ -109,17 +109,28 @@ export function solveSharedPickup(highs: Highs, input: SharedPickupInput, deadli
   const terms = (selected: typeof columns): [number, number][] => selected.map(pair => [pair.seats, 1]);
   const fillsAllSeats = coverage === drivers.reduce((sum, driver) => sum + driver.seatCapacity, 0);
   const servesAllRiders = coverage === graph.passengers.length;
+  function requireActivations(demand: number, eligible: typeof columns) {
+    if (!eligible.length) return;
+    const largest = Math.max(...eligible.map(pair => pair.capacity));
+    const minimum = Math.ceil(demand / largest);
+    if (minimum > 1) row(minimum, highs.infinity, eligible.map(pair => [pair.used, 1]));
+    // An activation can contribute at most its capacity. Rounding each
+    // capacity up in units of k seats gives an integer cover inequality.
+    for (let k = 2; k < demand; k++) {
+      if (demand % k === 0 || largest <= k) continue;
+      row(Math.ceil(demand / k), highs.infinity, eligible.map(pair => [pair.used, Math.ceil(pair.capacity / k)]));
+    }
+  }
   drivers.forEach((driver, i) => {
     const eligible = columns.filter(pair => pair.driver === i);
     row(fillsAllSeats ? driver.seatCapacity : 0, driver.seatCapacity, terms(eligible));
-    if (fillsAllSeats && eligible.length) {
-      // A full car needs enough distinct stops to supply every seat.
-      const largestPickup = Math.max(...eligible.map(pair => pair.capacity));
-      row(Math.ceil(driver.seatCapacity / largestPickup), highs.infinity, eligible.map(pair => [pair.used, 1]));
-    }
+    if (fillsAllSeats) requireActivations(driver.seatCapacity, eligible);
   });
-  stops.forEach((stop, i) => row(servesAllRiders ? stop.passengerIds.length : 0, stop.passengerIds.length,
-    terms(columns.filter(pair => pair.stop === i))));
+  stops.forEach((stop, i) => {
+    const eligible = columns.filter(pair => pair.stop === i);
+    row(servesAllRiders ? stop.passengerIds.length : 0, stop.passengerIds.length, terms(eligible));
+    if (servesAllRiders) requireActivations(stop.passengerIds.length, eligible);
+  });
   row(coverage, coverage, terms(columns));
   const numRows = rowLower.length;
   const numCols = colCost.length;

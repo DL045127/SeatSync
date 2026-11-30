@@ -191,6 +191,11 @@ test("a production preview and saved reload show one charge for two riders at th
   await chooseByKeyboard(page, "Driver start address", "driver start delta", "GROUPRIDE FIXTURE — Driver Start Delta");
   await page.getByRole("button", { name: "Add driver" }).click();
   await expect(page.getByRole("button", { name: "Edit driver Dana" })).toBeVisible();
+  await page.getByLabel("driver name").fill("Eli");
+  await page.getByLabel("driver seats").fill("1");
+  await chooseByKeyboard(page, "Driver start address", "driver start echo", "GROUPRIDE FIXTURE — Driver Start Echo");
+  await page.getByRole("button", { name: "Add driver" }).click();
+  await expect(page.getByRole("button", { name: "Edit driver Eli" })).toBeVisible();
   for (const name of ["Alex", "Casey"]) {
     await page.getByLabel("passenger name").fill(name);
     await chooseByKeyboard(page, "Passenger pickup address", "pickup alpha", "GROUPRIDE FIXTURE — Pickup Alpha");
@@ -214,6 +219,49 @@ test("a production preview and saved reload show one charge for two riders at th
   const savedStop = saved.getByTestId("pickup-stop");
   await expect(savedStop).toHaveCount(1);
   await expect(savedStop).toContainText("Alex");
+  await expect(savedStop).toContainText("Casey");
+
+  // Delta's detour is 230 s and Echo's is 18 s. Two cars cost 248 s
+  // when Delta loses a seat, and a single remaining rider can take Echo.
+  const previewAgain = async () => {
+    const response = page.waitForResponse(res => res.url().endsWith("/match/preview") && res.ok());
+    await page.getByRole("button", { name: "Preview", exact: true }).click();
+    const result = await (await response).json();
+    expect(result.estimate).toMatchObject({ origins: { fetched: 0, store: 0 }, requests: [], predictedBaseCredits: 0 });
+  };
+  await page.getByRole("button", { name: "Edit driver Dana" }).click();
+  const editDriver = page.getByRole("form", { name: "Edit driver details" });
+  await editDriver.getByLabel("Seats available").fill("1");
+  await editDriver.getByRole("button", { name: "Save changes" }).click();
+  await expect(status).toContainText("Needs a new plan");
+  await expect(saved).toHaveCount(0);
+  await previewAgain();
+  await expect(ready).toContainText("Optimal: 2 matched, sum of pickup-stop detours 4 min 8 s");
+  await expect(ready.getByTestId("pickup-stop")).toHaveCount(2);
+  await page.getByRole("button", { name: "Save plan" }).click();
+  await expect(status).toContainText("Plan saved");
+  await page.reload();
+  await expect(status).toContainText("Sum of pickup-stop detours: 4 min 8 s");
+  for (const [name, detour] of [["Dana", "3 min 50 s"], ["Eli", "0 min 18 s"]]) {
+    const card = saved.getByRole("article", { name });
+    await expect(card).toContainText("1 of 1 seats filled");
+    await expect(card.getByTestId("pickup-stop")).toHaveText(new RegExp(detour));
+  }
+
+  const alex = page.getByRole("listitem").filter({ has: page.getByRole("button", { name: "Edit passenger Alex" }) });
+  await alex.getByRole("button", { name: "Withdraw", exact: true }).click();
+  await expect(status).toContainText("Needs a new plan");
+  await expect(saved).toHaveCount(0);
+  await previewAgain();
+  await expect(ready).toContainText("Optimal: 1 matched, sum of pickup-stop detours 0 min 18 s");
+  await expect(ready.getByTestId("pickup-stop")).toHaveCount(1);
+  await expect(ready.getByTestId("pickup-stop")).toContainText("Casey");
+  await page.getByRole("button", { name: "Save plan" }).click();
+  await expect(status).toContainText("Plan saved");
+  await page.reload();
+  await expect(status).toContainText("Sum of pickup-stop detours: 0 min 18 s");
+  await expect(saved.getByRole("article", { name: "Eli" })).toContainText("1 of 1 seats filled");
+  await expect(savedStop).toHaveCount(1);
   await expect(savedStop).toContainText("Casey");
   expect(external).toEqual([]);
 });

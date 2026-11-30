@@ -1,7 +1,5 @@
 import { ownerSecret } from "./helpers/workspace.ts";
-import { once } from "node:events";
-import { createServer, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
+import { startMatrixStub, type MatrixRequest as RequestBody } from "./helpers/matrix-loopback.ts";
 import type { Pool } from "pg";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { randomUUID } from "node:crypto";
@@ -28,12 +26,6 @@ import {
   APP, SETUP, addSyntheticDriver, addSyntheticPassenger, createSyntheticTrip,
   mint, resetTestDatabase, spots, useFixtureEnvironment, type FixtureEnv,
 } from "./helpers/address.ts";
-
-type Waypoint = { location: [number, number] };
-interface RequestBody {
-  sources: Waypoint[];
-  targets: Waypoint[];
-}
 
 const [venue, driver, pickup] = spots("matrix", 3);
 const waypoint = ({ lon, lat }: typeof venue) => ({ location: [lon, lat] });
@@ -159,34 +151,9 @@ function matrix(body: RequestBody) {
   };
 }
 
-async function startStub() {
-  const calls: { method?: string; url?: string; type?: string; body: RequestBody }[] = [];
-  let respond = (res: ServerResponse, body: RequestBody) => { res.end(JSON.stringify(matrix(body))); };
-  const server = createServer(async (req, res) => {
-    const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
-    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    calls.push({ method: req.method, url: req.url, type: req.headers["content-type"], body });
-    respond(res, body);
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  return {
-    endpoint: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/routematrix`,
-    calls,
-    respondWith(fn: typeof respond) { respond = fn; },
-    async close() {
-      const closed = once(server, "close");
-      server.close();
-      server.closeAllConnections();
-      await closed;
-    },
-  };
-}
-
 let env: FixtureEnv;
 let pool: Pool;
-let stub: Awaited<ReturnType<typeof startStub>>;
+let stub: Awaited<ReturnType<typeof startMatrixStub>>;
 let tripId: string;
 let firstDriver: string;
 function install(apiKey = "stub-key", timeoutMs = 5_000) {
@@ -214,7 +181,7 @@ beforeEach(async () => {
   await pool.query("UPDATE drivers SET location = location || $2::jsonb WHERE trip_id = $1", [tripId, { provider: "geoapify" }]);
   await pool.query("UPDATE ride_requests SET location = location || $2::jsonb WHERE trip_id = $1", [tripId, { provider: "geoapify" }]);
   process.env.GROUPRIDE_ADDRESS_PROVIDER = "geoapify";
-  stub = await startStub();
+  stub = await startMatrixStub((res, body) => res.end(JSON.stringify(matrix(body))));
   install();
 });
 afterEach(async () => {

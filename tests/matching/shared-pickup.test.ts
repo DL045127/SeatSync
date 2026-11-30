@@ -79,6 +79,16 @@ test("100 seeded small cases agree with an exhaustive individual-assignment orac
   }
 });
 
+test("full cars and full stops of mixed capacities agree with the exhaustive oracle", async () => {
+  for (const seats of [[2, 3], [1, 2, 2]]) {
+    const input = fixture(seats, [2, 3], (driver, stop) => [[1, 3], [2, 7], [6, 1]][driver][stop]);
+    const { plan } = await solve(input);
+    expect(plan).toMatchObject(oracle(input));
+    expect(plan.matchedCount).toBe(5);
+    validateCharges(input, plan);
+  }
+});
+
 test("distinct stops use flow, and canonical ordering stabilizes tied shared solutions", async () => {
   const distinct = await solve(fixture([1, 2], [1, 1, 1], d => d * 60));
   expect(distinct).toMatchObject({ method: "flow", plan: { matchedCount: 3, totalCost: 120 } });

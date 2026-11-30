@@ -223,6 +223,19 @@ With the designated local test database free, run `npm run test:concurrency` for
 
 Run `npm run test:concurrency -- shared-pickup` with the designated local test database free. These cases cover the exact shared ride, a forced split, corrupted charges, a worker timeout, receipt replay and older saved totals. The production Chromium case is in `npm run test:e2e -- --grep "one charge for two riders"`. It uses the installed HiGHS worker and fictional addresses to verify Preview, Save and reload. [Checkpoint evidence](docs/EVIDENCE.md#shared-pickup-checkpoint-3-preview-save-and-reload)
 
+### Measure shared-pickup preview timing and retry credits
+
+With the designated test database free, run `GROUPRIDE_MEASURE_SHARED_PICKUP=1 npm run test:concurrency -- shared-pickup-loopback`. The retry probe compares a cold control with timed-out attempts followed by a retry with retained or unavailable observations. The timing run makes 100 fresh Preview calls per workload family through the actual route handler and a counting loopback matrix adapter. The run checks seed fingerprints and loads independently proved objectives before timing any requests. The output records expected and observed coverage and cost, along with request shapes, predicted base credits, proof rates and latency. Allow a few minutes for the timed run. Without the environment setting, the suite runs the retry probe, the distinct seed 0 regression and the two objective controls. Set `GROUPRIDE_MEASURE_SHARED_PICKUP=no-route` to run the 100-seed tight-capacity negative control, which must exit nonzero with zero verified previews. [Checkpoint evidence](docs/EVIDENCE.md#shared-pickup-checkpoint-4-integrated-verification)
+
+The reference table is checked in. To regenerate it when the fictional workloads change, install `ortools==9.14.6206` into an isolated Python environment. Use Node 24 to emit the workloads, then use OR-Tools to prove their objectives:
+
+```sh
+node scripts/shared-pickup/reference-inputs.ts > /tmp/groupride-shared-pickup-inputs.jsonl
+python scripts/shared-pickup/reference-objectives.py < /tmp/groupride-shared-pickup-inputs.jsonl > /tmp/groupride-shared-pickup-reference.jsonl
+```
+
+After the generator succeeds, use its output to update `eval/shared-pickup-reference-objectives.jsonl`. The regular benchmark has no Python dependency. Set `GROUPRIDE_MEASURE_SHARED_PICKUP=distinct` to run just the 100 distinct-stop seeds through the same gate. [Independent reference evidence](docs/EVIDENCE.md#shared-pickup-checkpoint-4-independent-seed-objectives)
+
 
 ## Course deliverables
 

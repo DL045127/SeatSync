@@ -1,4 +1,9 @@
+import { createHash } from "node:crypto";
 import type { SharedPickupInput } from "../../src/matching/shared-pickup/solve.ts";
+
+export function workloadDigest(input: SharedPickupInput): string {
+  return createHash("sha256").update(JSON.stringify(input)).digest("hex");
+}
 
 const id = (value: number) => `00000000-0000-4000-8000-${String(value).padStart(12, "0")}`;
 
