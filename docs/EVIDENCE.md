@@ -1385,6 +1385,24 @@ The student asked Codex to add the documented coordinate-reuse assignment to sli
 
 The student asked Codex to address the final deck audit. Slide 2 now identifies the document-only project start separately from the pre-pricing matcher used for the observed comparison. Slide 3 links directly to the benchmark, clean run, and defect control. Codex rendered the six-page export, inspected the two revised slides, confirmed the other four matched the previous export, and checked all 21 repository links at the cited revision. GitHub’s default branch and local `main` both point to `6549eae`. The live rehearsal and student review of the PDF remain pending.
 
+### Submission readiness audit
+
+The student asked for a readiness assessment against the project specification and both deliverable checklists. GitHub was publicly readable, and `git ls-remote --symref origin HEAD` returned `main` at `b65acd6320842786db4e236923a7b4024658f476`. The candidate includes the six-slide PDF and all cited code and evidence revisions. The local tree also contained a generated `next-env.d.ts` diff and an untracked writeup template, both excluded from the candidate checks. [Course specification](../PROJECT_SPEC.md) · [Demo & Code](../deliverables/DEMO-AND-CODE.md) · [Writeup](../deliverables/WRITEUP.md)
+
+A fresh `git archive` of `b65acd6` on Node 24.22.3 passed `npm ci --offline` with a copy of the local npm cache. With `.env` copied from `.env.example`, `npm run test:setup` passed 2 checks, `npm run test:matching` passed 80, `npm run test:unit` passed 486, and lint and typecheck passed. `npm run test:database` passed on the existing idle disposable PostgreSQL test database. `npm run test:e2e -- --grep 'one charge for two riders|late guest|WF-[123]'` built the production app and passed five Chromium tests covering the shared charge and seat-change rematch, late invite registration, zone save and reload, plan invalidation and stale-save protection. `npm run test:readiness` observed 200 in production, 503 `DATASET_MISMATCH` after drift, and 200 in development after reset. The audit reused the existing Compose service and installed Chromium. Fresh database provisioning, the full integration and browser suites, the 700-preview benchmark and the live Geoapify rehearsal were outside this focused rerun. The browser run reported a `pg` deprecation warning for a query queued on a busy client and passed on pinned `pg` 8.23.0.
+
+The unchanged `node --import tsx scripts/shared-pickup/check-contribution.ts` reproduced the slide result. With two riders at the same stop, `5897bed` seated both across two cars for 248 seconds and exited 1. The candidate seated both with Dana for a single 230-second charge and exited 0. The earlier [checkpoint 4 signoff](#independent-signoff-on-checkpoint-4) retains the independently established objectives and the defect control that caught 97 of 100 distinct-stop errors.
+
+The exported PDF has all six required topics. All 22 GitHub links, including the repository URL, pointed to the public repository or valid commits, paths and anchors reachable from the candidate. The Long Center and 2400 Nueces links resolved. The Callaway House citation points to a former job listing that redirected to the operator’s careers landing page. ISSUE-163 tracks replacing the citation with the operator’s property page, which confirms 505 West 22nd Street. [Official property page](https://www.americancampus.com/student-apartments/tx/austin/the-callaway-house-austin)
+
+The proposal PDF at `f306937:deliverables/proposal.pdf` has all four proposal topics. Its Canvas submission status is unverified.
+
+R3 remains open. The solo demo booking is recorded. Student review of important agent-generated changes, final attribution and the PDF, the exact two-rider Austin rehearsal and Canvas confirmation of deadlines and submissions are pending. [Course handoff](../WORKPLAN.md#current-handoff--update-at-every-stopping-point)
+
+#### Callaway House citation correction
+
+The student requested a correction to the slide 1 link. In the PDF diff over `b65acd6`, the Callaway House link now opens the operator’s property page, which lists 505 West 22nd Street. A PDFKit comparison of the committed and revised exports verified six identical page renders and identical extracted text. Exactly one of 25 link destinations changed. ISSUE-163 is closed. Student review of the final export remains pending. [Revised PDF](../deliverables/final-project-writeup.pdf) · [Official property page](https://www.americancampus.com/student-apartments/tx/austin/the-callaway-house-austin)
+
 ## Checkpoint D pilot preparation
 
 The student asked Codex to proceed from committed C (`2b50353`). This episode covers D1 attribution on suggestions, previews and saved estimates, and preparing the Geoapify search path against fictional provider responses. Live L-19 measurements depend on the owner’s L-18 project and credit confirmation. Student inspection is pending.
