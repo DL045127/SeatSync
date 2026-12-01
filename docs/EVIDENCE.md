@@ -1403,6 +1403,12 @@ R3 remains open. The solo demo booking is recorded. Student review of important 
 
 The student requested a correction to the slide 1 link. In the PDF diff over `b65acd6`, the Callaway House link now opens the operator’s property page, which lists 505 West 22nd Street. A PDFKit comparison of the committed and revised exports verified six identical page renders and identical extracted text. Exactly one of 25 link destinations changed. ISSUE-163 is closed. Student review of the final export remains pending. [Revised PDF](../deliverables/final-project-writeup.pdf) · [Official property page](https://www.americancampus.com/student-apartments/tx/austin/the-callaway-house-austin)
 
+#### Published submission audit follow-up
+
+GitHub’s default branch was readable without a credential helper at `2b0f674`. A clean export of that revision passed the offline lockfile install, 2 setup tests, 80 matching tests, 486 unit tests, the before-and-after check’s final-version run, lint, Compose configuration validation, and the production build with its TypeScript check. The exported PDF contained six pages, the corrected Callaway House link, and 21 resolvable repository links at its cited revision. The application, database, test, and dependency files match the matcher revision `51019b7`. The earlier [submission audit](#submission-readiness-audit) records the browser and PostgreSQL runs.
+
+The student asked Codex to address the audit findings. The [offline fixture walkthrough](../README.md#address-trips-with-the-offline-fixture-checkpoint-a-verified) now describes one detour per driver and distinct pickup coordinate and uses two riders to show one 230-second charge. Verification checked the wording against the UI label, recalculated the fixture detour, checked the linked browser assertions for one charge and two riders through Save and reload, reran the contribution check, and passed `git diff --check`. The documentation correction is local. Independent student review, live rehearsal, and Canvas confirmation remain pending.
+
 ## Checkpoint D pilot preparation
 
 The student asked Codex to proceed from committed C (`2b50353`). This episode covers D1 attribution on suggestions, previews and saved estimates, and preparing the Geoapify search path against fictional provider responses. Live L-19 measurements depend on the owner’s L-18 project and credit confirmation. Student inspection is pending.
