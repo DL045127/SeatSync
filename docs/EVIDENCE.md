@@ -1361,6 +1361,30 @@ Independent review of the working diff over `23e4378` verified all 700 fixture f
 
 In a disposable checkout, omitting negative-cost residual edges from the production flow search caused the distinct-family gate to exit 1 with 97 objective mismatches. Seed 0 seated 50 riders at 3,552 seconds against its unchanged 3,007-second reference. The 100-seed no-route control also exited 1 with 100 mismatches. All five clean focused PostgreSQL checks, 80 matching tests, 486 unit tests, lint and typecheck passed. The review used zero live Geoapify requests. Production browser coverage is recorded in the earlier checkpoint 4 review. ISSUE-160 and ISSUE-162 are closed, and checkpoint 4 has independent technical signoff.
 
+### Shared-pickup writeup revision
+
+The owner asked Codex to update the [six-slide deck](../deliverables/final-project-writeup.pdf) to the latest project state and share the intended edits before changing it. The revision cites `51019b7`, uses the shared-stop browser workflow, and adds the independent benchmark and updated contribution credits. It retains the short-lock decision and the database-reset debugging story. Student review is pending.
+
+Codex rendered and inspected all six exported slides and checked the commit, file paths, and applicable line and heading anchors for 19 distinct GitHub links against local Git. Direct calculation from the fixture gives 230 seconds for Dana and 18 for Eli, or 248 seconds when both cars are needed. The deck cites the recorded browser and PostgreSQL results. At this stage, the cited source revision was on the experiment branch.
+
+The owner then chose to present with real addresses. The updated deck and [rehearsal steps](../README.md#rehearse-the-live-austin-presentation) use the Austin pilot’s published buildings and extend the scenario to two riders at the same pickup. The seat reduction leaves one rider unassigned. The fixed detour amounts appear only in the fixture comparison. Codex rendered the six-page export, inspected the revised slides, and verified its 18 GitHub links locally and its three building addresses against official sources. This revision used no live Geoapify requests. The two-rider live rehearsal and student review remain pending.
+
+The owner chose driving-time reuse for the second design slide. The slide compares fetching a fresh routing matrix for each preview with reusing directed legs from the same trip. It cites the recorded fixture-browser rematch that made zero new routing requests after a seat reduction. Codex rendered the six-page export, inspected slide 4, verified that the other five pages matched the prior render, and checked all 17 distinct repository links against local Git. The live rehearsal and student review remain pending.
+
+### Before-and-after contribution check
+
+The owner asked for the same shared-pickup check on the last revision before shared-stop pricing and the final matcher, with the observed outcomes on the contributions slide. The check uses the production address-preview computation with the shipped fictional catalog. Student review is pending.
+
+Codex copied the unchanged [check script](../scripts/shared-pickup/check-contribution.ts) into separate exports of `5897bed` and `51019b7`, linked the installed locked dependencies, and ran `node --import tsx scripts/shared-pickup/check-contribution.ts` from each checkout on Node 24.22.3. The fixed roster has two riders at one pickup, two seats with Dana, and one with Eli. The expected result is two rides with Dana and a single 230-second charge. The previous matcher assigned one rider to each driver at 248 seconds and exited 1. The final matcher assigned both to Dana with one 230-second charge and exited 0. Neither run uses a database, a provider key, or a random seed. [Recorded output](../eval/shared-pickup-before-after.jsonl)
+
+Evidence revision `6549eae` holds the script and recorded results. Typecheck, focused lint, the check on the working checkout, and `git diff --check` passed. Codex rendered the six-page PDF, inspected the contributions slide, and verified all 18 repository links against local Git before publishing the evidence commit.
+
+The student supplied the motivation for GroupRide after seeing a friend spend too long preparing a ride sheet for a student organization’s off-campus event. Codex added that account to the opening slide and inspected the six-page export. The other five slides matched the previous render, and the export retained all existing links. Student review of the final PDF remains pending.
+
+The student asked Codex to add the documented coordinate-reuse assignment to slide 4. The revised slide links the withdrawal requirements and separately cites the seat-reduction browser check that made zero new routing requests. Codex inspected slide 4 in the six-page export, confirmed that the other five slides matched the previous render, and verified all 19 repository links against local Git.
+
+The student asked Codex to address the final deck audit. Slide 2 now identifies the document-only project start separately from the pre-pricing matcher used for the observed comparison. Slide 3 links directly to the benchmark, clean run, and defect control. Codex rendered the six-page export, inspected the two revised slides, confirmed the other four matched the previous export, and checked all 21 repository links at the cited revision. GitHub’s default branch and local `main` both point to `6549eae`. The live rehearsal and student review of the PDF remain pending.
+
 ## Checkpoint D pilot preparation
 
 The student asked Codex to proceed from committed C (`2b50353`). This episode covers D1 attribution on suggestions, previews and saved estimates, and preparing the Geoapify search path against fictional provider responses. Live L-19 measurements depend on the owner’s L-18 project and credit confirmation. Student inspection is pending.

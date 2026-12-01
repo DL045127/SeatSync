@@ -1,6 +1,6 @@
 # Final Project — Writeup
 
-**GroupRide is a solo project by Derick Lee (UT EID `dl37642`).** The [completed six-slide PDF](final-project-writeup.pdf) includes this credit and describes the student and agent contributions. Review the exported slides before submitting.
+**GroupRide is a solo project by Derick Lee (UT EID `dl37642`).** The [six-slide PDF](final-project-writeup.pdf) presents a [live Austin shared-pickup demo](../README.md#rehearse-the-live-austin-presentation) and cites published revision `6549eae` for the [before-and-after matching check](../docs/EVIDENCE.md#before-and-after-contribution-check). Review the exported slides before submitting this version.
 
 Submit a short slide deck as a **PDF** to the Canvas **Writeup** assignment. Use the same slides to support the [live demo](DEMO-AND-CODE.md). For a pair, one partner submits and both names appear on the slides. The deck is the writeup. There is no separate written or Markdown report to submit.
 

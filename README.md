@@ -141,6 +141,12 @@ Search for a venue such as `Studio 54 Theater` or `7-Eleven` by name. If the pic
 
 For the live pilot the server uses `GROUPRIDE_ADDRESS_PROVIDER=geoapify`, `GEOAPIFY_API_KEY`, and an independent `GROUPRIDE_SELECTION_SECRET` containing at least 32 random bytes encoded as unpadded base64url. Keep secrets in the ignored server environment. Confirm the free project, available credits and approved budget before enabling live queries. [Pilot status and results](docs/EVIDENCE.md#checkpoint-d-pilot-preparation)
 
+#### Rehearse the live Austin presentation
+
+Start the local app in Geoapify mode after applying migrations. Create an address trip to the Long Center, **701 W Riverside Dr, Austin, TX 78704**. Register Dana with two seats from **2400 Nueces St, Austin, TX 78705**. From the invite, register Alex and Casey at the same **505 W 22nd St, Austin, TX 78705** building result. Use the published building addresses and example participant names. [Austin scenario and sources](docs/ARCHITECTURE-v2.md#austin-live-demo-west-campus-apartments-to-one-event)
+
+Check that the live pickup estimate falls within Dana’s detour limit. The pickup detour is the driving time via the pickup minus the direct drive time, floored at zero. With two seats, expect two assignments and one pickup-stop charge. Save and reload. Reduce Dana to one seat and confirm the saved plan clears. Preview and save again to show one assignment, one unassigned rider, and one charge for the same stop. Use the estimate returned by Geoapify in the rehearsal. The earlier pilot used one rider. [Prior live pilot](docs/EVIDENCE.md#austin-and-seattle-live-pilot)
+
 The small Austin and Seattle pilots have saved plans on this checkout’s local demo database. Start the production server with `GROUPRIDE_ADDRESS_PROVIDER=off npm start` to revisit them offline. Open `/trips/1a4dfde7-f2eb-48aa-aca3-d2e1429f825f` for Austin or `/trips/b0ff7968-6258-44aa-92d1-75a2d031c3b1` for Seattle. A demo reset removes these runs. [Live pilot evidence](docs/EVIDENCE.md#austin-and-seattle-live-pilot)
 
 ## Demonstration (W3 workflow)
@@ -243,4 +249,4 @@ GroupRide is a solo final project by Derick Lee. The [contribution record](docs/
 
 The final assignments require a runnable GitHub repository accessible to staff, a final slide deck PDF, and a live demonstration. Submit the repository URL to [Demo & Code](deliverables/DEMO-AND-CODE.md) and the final slide PDF to [Writeup](deliverables/WRITEUP.md) by the shared Canvas due date. Reserve one slot per team on the demo sign-up sheet. The final deck serves as the writeup.
 
-The [six-slide writeup PDF](deliverables/final-project-writeup.pdf) follows the Canvas template and describes the current invitation demo. Review it before uploading to Canvas. The [W6 checklist](WORKPLAN.md#w6--clean-reproduction-and-submission) tracks the remaining course actions.
+The [six-slide writeup PDF](deliverables/final-project-writeup.pdf) describes the live Austin shared-pickup demo and cites `6549eae` on the published default branch. That revision records the same matcher check before and after shared-stop pricing. Review the PDF before submission. The [W6 checklist](WORKPLAN.md#w6--clean-reproduction-and-submission) tracks the remaining course actions.
