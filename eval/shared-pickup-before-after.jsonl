@@ -1,0 +1,2 @@
+{"revision":"5897bed265d3ae32348ca02354a89c8cc01f2437","exitCode":1,"algorithmVersion":"mincostflow-v1+address-evidence-4+fixture/drive/fixture-catalog-1/rounding-1+detour-rounding-2","matched":2,"driversUsed":["Dana","Eli"],"totalSeconds":248,"chargeCount":null,"passed":false}
+{"revision":"51019b7f94f11872c28dcf70510c824465792962","exitCode":0,"algorithmVersion":"mincostflow-v1+address-evidence-4+fixture/drive/fixture-catalog-1/rounding-1+detour-rounding-2+shared-stop-1","matched":2,"driversUsed":["Dana"],"totalSeconds":230,"chargeCount":1,"passed":true}
