@@ -45,7 +45,7 @@ export interface LegSource {
   adapter: () => RoutingAdapter;
   signal?: AbortSignal;
   settled?: Map<string, Leg>;
-  /** Required legs that already had an ID match before coordinate and workspace reuse. */
+  /** Required legs that already had an ID match before coordinate reuse. */
   baselineKnown?: ReadonlySet<string>;
   recordBatch?: (observations: ReadonlyArray<{ pair: DirectedPair; leg: Leg }>) => void;
   match?: { tripId: string; deadline: PreviewDeadline; signal: AbortSignal };

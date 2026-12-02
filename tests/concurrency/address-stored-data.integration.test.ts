@@ -1,3 +1,4 @@
+import { getTripSnapshot, addDriver, addRequest, editDriver, createTrip } from "../../src/trips/service.ts";
 // Checkpoint B corrections (ISSUE-065 to ISSUE-068): how the service treats STORED previews that
 // are inconsistent. Each case tampers with a row in PostgreSQL, as a corrupt or hand-edited
 // database would, and asserts what a caller sees. Stored data that cannot be trusted is a
@@ -8,10 +9,8 @@ import { vi, afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { Pool } from "pg";
 import { createPool } from "../../src/db/pool.ts";
 import { commitPreview } from "../../src/trips/commit.ts";
-import { ownerPreview as publishPreview, ownerSnapshot as getTripSnapshot } from "./helpers/workspace.ts";
+import { publishPreview } from "../../src/trips/preview.ts";
 import { addressCounters, resetAddressCounters } from "../../src/trips/address-metrics.ts";
-import { addDriver, addRequest, editDriver } from "../../src/trips/service.ts";
-import { createTripWithWorkspace as createTrip } from "./helpers/workspace.ts";
 import {
   APP,
   SETUP,
@@ -34,7 +33,6 @@ let routing: RoutingDouble | undefined;
 
 beforeEach(async () => {
   env = useFixtureEnvironment();
-  vi.stubEnv("GROUPRIDE_TRAVEL_TIMES_MAX_AGE_DAYS", "0");
   await resetTestDatabase();
   pool = createPool(APP, 4);
   admin = createPool(SETUP, 1);

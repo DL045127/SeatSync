@@ -31,6 +31,30 @@ test("a newly created trip replaces the loading screen after its initial read", 
   expect(reads).toBe(1);
 });
 
+test("a private organizer link works in a fresh browser without a workspace", async ({ page, browser }) => {
+  const workspaceRequests: string[] = [];
+  page.on("request", request => {
+    if (new URL(request.url()).pathname.startsWith("/api/workspace")) workspaceRequests.push(request.url());
+  });
+  await createTrip(page, "Link-only organizer");
+  const organizerUrl = page.url();
+  expect(workspaceRequests).toEqual([]);
+  expect(await page.context().cookies()).toEqual([]);
+  const fresh = await browser.newPage();
+  try {
+    await fresh.goto(organizerUrl);
+    await addDriver(fresh, "Dana", "north", 1);
+    await addPassenger(fresh, "Alex", "east");
+    await fresh.getByRole("button", { name: "Preview", exact: true }).click();
+    await fresh.getByRole("button", { name: "Save plan" }).click();
+    await expect(fresh.getByTestId("saved-assignments")).toContainText("Alex");
+    expect(await fresh.context().cookies()).toEqual([]);
+    expect((await fresh.request.post("/api/workspace", { data: { action: "bootstrap" } })).status()).toBe(404);
+  } finally {
+    await fresh.close();
+  }
+});
+
 test("organizers can reopen saved assignments in Preview and see whether they were edited", async ({ page }) => {
   await createTrip(page, "Manual assignments");
   await addDriver(page, "Dana", "north", 1);
@@ -808,7 +832,6 @@ test("U-03: unavailable session storage blocks mutations before sending; reads/p
   try {
     // Create the trip via the API directly (creation also needs storage-free
     // flow); then open its page in the storage-blocked context.
-    expect((await page.request.post("/api/workspace", { data: { action: "bootstrap" } })).ok()).toBe(true);
     const created = await page.request.post("/api/trips", {
       headers: { "idempotency-key": crypto.randomUUID() },
       data: { name: "No Storage Trip", destinationLabel: "Union", departAt: "2026-03-01T09:30:00+00:00" },

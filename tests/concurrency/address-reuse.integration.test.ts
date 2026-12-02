@@ -1,3 +1,4 @@
+import { getTripSnapshot, editDriver, withdrawRequest, addRequest } from "../../src/trips/service.ts";
 // Checkpoint B against real PostgreSQL: L-05 (hand fixtures through projection, preview, commit
 // and reload), L-07 (reused vs forced cold), L-08 (2 -> 0 -> 2 seats through an outage), L-09
 // (dormant rows, restoration, pruning and the 0 / 51 / 21 incremental cell counts) and the
@@ -8,10 +9,8 @@ import { vi, afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { Pool } from "pg";
 import { createPool } from "../../src/db/pool.ts";
 import { commitPreview } from "../../src/trips/commit.ts";
-import { ownerPreview as publishPreview, ownerSnapshot as getTripSnapshot } from "./helpers/workspace.ts";
+import { publishPreview } from "../../src/trips/preview.ts";
 import { addressCounters, resetAddressCounters } from "../../src/trips/address-metrics.ts";
-import { editDriver, withdrawRequest } from "../../src/trips/service.ts";
-import { addRequest } from "../../src/trips/service.ts";
 import type { AddressEvidence } from "../../src/trips/address-evidence.ts";
 import {
   APP,
@@ -38,7 +37,6 @@ let routing: RoutingDouble | undefined;
 
 beforeEach(async () => {
   env = useFixtureEnvironment();
-  vi.stubEnv("GROUPRIDE_TRAVEL_TIMES_MAX_AGE_DAYS", "0");
   await resetTestDatabase();
   pool = createPool(APP, 4);
   admin = createPool(SETUP, 1);

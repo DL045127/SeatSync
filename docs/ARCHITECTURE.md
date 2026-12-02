@@ -68,6 +68,8 @@ Every transaction uses one checked-out client; release it before running the mat
 
 ## 4. Database and trip state
 
+Organizers create and manage trips through private trip URLs. Creation requires an idempotency key and the normal request validation. The guest invitation and private guest registration links retain their separate scopes. The app no longer starts an organizer workspace session. Older workspace rows and trip associations remain in the database for compatibility with existing data and migrations. See the [current address and reuse contract](ARCHITECTURE-v2.md#current-organizer-access-and-reuse).
+
 ### Schema contract
 
 This is the contract for future migrations. Fields are required unless marked nullable. Trip/driver/request/preview identifiers are UUIDs; zone IDs are seeded strings.

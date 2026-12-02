@@ -1,5 +1,4 @@
-import { ownerPreview } from "./helpers/workspace.ts";
-import { bootstrapWorkspace, workspaceCookie } from "../../src/workspaces/service.ts";
+import { addDriver, addRequest, editRequest, getTripSnapshot, createTrip } from "../../src/trips/service.ts";
 // L-01 (dataset generation, reset outcomes, key lifecycle) and L-02 (upgrade of
 // a W6 database) against real PostgreSQL. Each reset runs with NO app session
 // connected, so every pool is closed first.
@@ -9,14 +8,12 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { Pool, PoolClient } from "pg";
 import { normalizeCreateTrip, requestFingerprint } from "../../src/contracts/index.ts";
-import { __resetAppPoolForTests, createPool } from "../../src/db/pool.ts";
+import { createPool } from "../../src/db/pool.ts";
 import { runSetup } from "../../src/db/setup.ts";
 import { testDatabase } from "../../src/db/local-target.ts";
 import { __setTransactionCommitFaultHook } from "../../src/db/transaction.ts";
 import { commitPreview } from "../../src/trips/commit.ts";
 import { publishPlanEdit, publishPreview, publishSavedPlanPreview } from "../../src/trips/preview.ts";
-import { addDriver, addRequest, createTrip as createTripWithoutWorkspace, editRequest, getTripSnapshot } from "../../src/trips/service.ts";
-import { createTripWithWorkspace as createTrip } from "./helpers/workspace.ts";
 import {
   APP,
   SETUP,
@@ -477,7 +474,7 @@ test("migration 006 preserves pre-workspace address plans, open previews and rec
     .toEqual([{ workspace_id: null }, { workspace_id: null }]);
   const reopened = await reopen();
   expect(await getTripSnapshot(reopened, savedTrip)).toEqual(savedBefore);
-  const replay = await createTripWithoutWorkspace(reopened, creationKey, createBody, undefined);
+  const replay = await createTrip(reopened, creationKey, createBody);
   expect(replay).toMatchObject({ replayed: true, body: remaining.body });
   expect((await commitPreview(reopened, openTrip, key(), { previewId: pending.body.previewId })).httpStatus).toBe(200);
 });
@@ -517,126 +514,9 @@ test("ISSUE-129: upgrading old endpoint history requires a new verified preview"
   process.env.GROUPRIDE_ADDRESS_PROVIDER = "off";
   await expect(publishPreview(reopened, tripId)).rejects.toMatchObject({ code: "ROUTING_UNAVAILABLE" });
   process.env.GROUPRIDE_ADDRESS_PROVIDER = "fixture";
-  const fresh = await ownerPreview(reopened, tripId);
+  const fresh = await publishPreview(reopened, tripId);
   expect(fresh.body.optimal.totalCost).toBe(64);
   expect(fresh.body.estimate?.legs).toMatchObject({ fetched: 3, reused: 0 });
-});
-
-test("trip ownership is written with its receipt and reset invalidates the session", async () => {
-  const p = pool!;
-  const first = await bootstrapWorkspace(p);
-  const second = await bootstrapWorkspace(p);
-  const k = key();
-  const createBody = { name: "Workspace owner", destinationLabel: "Union", departAt: "2027-05-01T12:00Z" };
-  await expect(createTripWithoutWorkspace(p, k, createBody, undefined)).rejects.toMatchObject({ code: "WORKSPACE_REQUIRED" });
-  await expect(createTripWithoutWorkspace(p, k, createBody, second.secret, first.id)).rejects
-    .toMatchObject({ code: "WORKSPACE_CHANGED" });
-  expect((await p.query("SELECT 1 FROM mutation_receipts WHERE request_key = $1", [k])).rowCount).toBe(0);
-  expect((await p.query("SELECT 1 FROM trips WHERE name = $1", [createBody.name])).rowCount).toBe(0);
-  const created = await createTripWithoutWorkspace(p, k, createBody, first.secret, first.id);
-  const replay = await createTripWithoutWorkspace(p, k, createBody, second.secret, first.id);
-  expect(replay).toMatchObject({ replayed: true, body: created.body });
-  const id = (created.body as { id: string }).id;
-  const draftKey = key();
-  await expect(createTripWithoutWorkspace(p, draftKey, createBody, second.secret, first.id)).rejects
-    .toMatchObject({ code: "WORKSPACE_CHANGED" });
-  const confirmed = await createTripWithoutWorkspace(p, draftKey, createBody, second.secret, second.id);
-  expect(confirmed.httpStatus).toBe(201);
-  const confirmedId = (confirmed.body as { id: string }).id;
-  const admin = await quiesce();
-  expect((await admin.query("SELECT workspace_id FROM trips WHERE id = $1", [id])).rows)
-    .toEqual([{ workspace_id: first.id }]);
-  expect((await admin.query("SELECT workspace_id FROM trips WHERE id = $1", [confirmedId])).rows)
-    .toEqual([{ workspace_id: second.id }]);
-  const generation = await generationOf(admin);
-  await runSetup(SETUP, testDatabase, "reset");
-  expect(await generationOf(admin)).not.toBe(generation);
-  expect((await admin.query("SELECT * FROM workspace_sessions")).rowCount).toBe(0);
-  expect((await admin.query("SELECT * FROM workspaces")).rowCount).toBe(0);
-  expect((await admin.query("SELECT * FROM trips WHERE id = $1", [id])).rowCount).toBe(0);
-  const reopened = await reopen();
-  await expect(createTripWithoutWorkspace(reopened, k, createBody, first.secret)).rejects
-    .toMatchObject({ code: "WORKSPACE_REQUIRED" });
-});
-
-test("HTTPS workspace bootstrap accepts explicit port 443 and returns retryable contention", async () => {
-  const { POST } = await import("../../src/app/api/workspace/route.ts");
-  const previousOrigins = process.env.GROUPRIDE_TRUSTED_ORIGINS;
-  process.env.GROUPRIDE_TRUSTED_ORIGINS = "https://rides.example";
-  const bootstrap = (host: string, cookie?: string) => POST(new Request("http://127.0.0.1/api/workspace", {
-    method: "POST",
-    headers: {
-      host, origin: "https://rides.example", "content-type": "application/json",
-      ...(cookie ? { cookie } : {}),
-    },
-    body: JSON.stringify({ action: "bootstrap" }),
-  }));
-  try {
-    expect((await bootstrap("rides.example:80")).status).toBe(403);
-    const response = await bootstrap("rides.example:443");
-    expect(response.status).toBe(200);
-    const setCookie = response.headers.get("set-cookie");
-    expect(setCookie).toContain("; Secure");
-    const cookie = setCookie!.split(";")[0];
-    expect(cookie.startsWith(workspaceCookie + "=")).toBe(true);
-    const { workspaceId } = await response.json();
-    const locker = await pool!.connect();
-    try {
-      await locker.query("BEGIN");
-      await locker.query("SELECT id FROM workspaces WHERE id = $1 FOR UPDATE", [workspaceId]);
-      const blocked = await bootstrap("rides.example:443", cookie);
-      expect(blocked.status).toBe(503);
-      expect(await blocked.json()).toMatchObject({ error: { code: "DATABASE_BUSY" } });
-    } finally {
-      await locker.query("ROLLBACK");
-      locker.release();
-    }
-    const retried = await bootstrap("rides.example", cookie);
-    expect(retried.status).toBe(200);
-    expect(await retried.json()).toEqual({ workspaceId });
-  } finally {
-    if (previousOrigins === undefined) delete process.env.GROUPRIDE_TRUSTED_ORIGINS;
-    else process.env.GROUPRIDE_TRUSTED_ORIGINS = previousOrigins;
-    await __resetAppPoolForTests();
-  }
-});
-
-test("rotation validates the PostgreSQL version range and preserves the same-version winner", async () => {
-  const { POST } = await import("../../src/app/api/workspace/route.ts");
-  const workspace = await bootstrapWorkspace(pool!);
-  const post = (data: unknown, cookie?: string) => POST(new Request("http://127.0.0.1/api/workspace", {
-    method: "POST",
-    headers: {
-      host: "127.0.0.1", "content-type": "application/json",
-      ...(cookie ? { cookie } : {}),
-    },
-    body: JSON.stringify(data),
-  }));
-  const rotate = (expectedRecoveryVersion: number) => post({
-    action: "rotate", expectedWorkspaceId: workspace.id, expectedRecoveryVersion,
-  }, `${workspaceCookie}=${workspace.secret}`);
-  try {
-    for (const version of [-1, 2_147_483_648]) {
-      const invalid = await rotate(version);
-      expect(invalid.status).toBe(400);
-      expect(await invalid.json()).toMatchObject({ error: { code: "INVALID_INPUT" } });
-    }
-    const max = await rotate(2_147_483_647);
-    expect(max.status).toBe(409);
-    expect(await max.json()).toMatchObject({ error: { code: "RECOVERY_VERSION_CHANGED", currentVersion: 0 } });
-
-    const responses = await Promise.all([rotate(0), rotate(0)]);
-    expect(responses.map(response => response.status).sort()).toEqual([200, 409]);
-    const success = await responses.find(response => response.ok)!.json();
-    expect(success).toMatchObject({ workspaceId: workspace.id, recoveryVersion: 1 });
-    const stale = await responses.find(response => !response.ok)!.json();
-    expect(stale).toMatchObject({ error: { code: "RECOVERY_VERSION_CHANGED", currentVersion: 1 } });
-    const recovered = await post({ action: "recover", code: success.recoveryCode });
-    expect(recovered.status).toBe(200);
-    expect(await recovered.json()).toEqual({ workspaceId: workspace.id });
-  } finally {
-    await __resetAppPoolForTests();
-  }
 });
 
 test("SC-02/03: a pre-workspace trip preserves a pending v2 preview across upgrade and Save", async () => {
@@ -670,14 +550,12 @@ test("SC-02/03: a pre-workspace trip preserves a pending v2 preview across upgra
   const p = await reopen();
   const id = fixture.trips.id;
   const old = fixture.match_previews;
-  const stranger = await bootstrapWorkspace(p);
   process.env.GROUPRIDE_ADDRESS_PROVIDER = "off";
-  const current = await publishPreview(p, id, undefined, stranger.secret);
+  const current = await publishPreview(p, id);
   expect(current.body.previewId).not.toBe(old.id);
-  expect(current.body.estimate).toBeUndefined();
   expect(current.body.attribution).toBeTruthy();
   expect(current.body.optimal).toMatchObject(old.optimal_result);
-  const hit = await publishPreview(p, id, undefined, stranger.secret);
+  const hit = await publishPreview(p, id);
   expect(hit.body).toEqual(current.body);
   const stats = await p.query("SELECT summary FROM match_previews WHERE id=$1", [hit.body.previewId]);
   expect(stats.rows[0].summary).toMatchObject({ origins: { trip: 3 }, requests: [] });
@@ -686,14 +564,14 @@ test("SC-02/03: a pre-workspace trip preserves a pending v2 preview across upgra
   const result = await save();
   expect(result.httpStatus).toBe(200);
   expect(await save()).toMatchObject({ replayed: true, body: result.body });
-  const saved = (await getTripSnapshot(p, id, stranger.secret))!;
+  const saved = (await getTripSnapshot(p, id))!;
   expect(saved).toMatchObject({
-    algorithmVersion: old.algorithm_version, committedPreviewId: old.id, estimate: null, canViewEstimate: false,
+    algorithmVersion: old.algorithm_version, committedPreviewId: old.id, estimate: expect.any(Object),
     venue: { attribution: expect.any(String) }, totals: { matched: 1, totalCost: 230 },
   });
   const move = { baseVersion: saved.version, previewId: old.id, passengerId: saved.requests[0].id, driverId: null };
   await expect(publishPlanEdit(p, id, move)).rejects.toMatchObject({ httpStatus: 409, code: "STALE_VERSION" });
-  const { body: fresh } = await publishSavedPlanPreview(p, id, { baseVersion: saved.version }, undefined, stranger.secret);
+  const { body: fresh } = await publishSavedPlanPreview(p, id, { baseVersion: saved.version });
   expect(fresh).toMatchObject({ reopened: true, optimal: { assignments: old.optimal_result.assignments, totalCost: 230 } });
   expect(fresh.manual).toBeUndefined();
   const { body: edited } = await publishPlanEdit(p, id, { ...move, previewId: fresh.previewId });

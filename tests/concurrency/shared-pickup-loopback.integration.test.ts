@@ -14,13 +14,11 @@ import { __setRoutingAdapterForTests } from "../../src/routing/index.ts";
 import type { PreviewResponse } from "../../src/trips/preview.ts";
 import * as telemetry from "../../src/trips/preview-telemetry.ts";
 import * as permits from "../../src/trips/routing-permit.ts";
-import { workspaceCookie } from "../../src/workspaces/service.ts";
 import {
   APP, SETUP, addSyntheticDriver, addSyntheticPassenger, createSyntheticTrip, resetTestDatabase,
   spots, useFixtureEnvironment, type FixtureEnv, type Spot,
 } from "./helpers/address.ts";
 import { startMatrixStub, type MatrixRequest } from "./helpers/matrix-loopback.ts";
-import { ownerSecret } from "./helpers/workspace.ts";
 
 const [venue] = spots("checkpoint-4-venue", 1, 100);
 const origins = spots("checkpoint-4-start", 20, 130);
@@ -34,9 +32,6 @@ let stub: Awaited<ReturnType<typeof startMatrixStub>>;
 
 beforeEach(async () => {
   env = useFixtureEnvironment();
-  // Keep the live trip-only policy even though the loopback test adapter can
-  // opt into the fixture workspace store for the separate reuse suites.
-  vi.stubEnv("GROUPRIDE_TRAVEL_TIMES_MAX_AGE_DAYS", "0");
   await resetTestDatabase();
   pool = createPool(APP, 4);
   setupPool = createPool(SETUP, 1);
@@ -108,7 +103,7 @@ async function installWorkload(roster: Awaited<ReturnType<typeof createRoster>>,
 async function preview(tripId: string) {
   const url = `http://127.0.0.1:3100/api/trips/${tripId}/match/preview`;
   const request = new Request(url, { method: "POST",
-    headers: { host: "127.0.0.1:3100", cookie: `${workspaceCookie}=${ownerSecret(tripId)}` } });
+    headers: { host: "127.0.0.1:3100" } });
   const start = performance.now();
   const response = await POST(request, { params: Promise.resolve({ tripId }) });
   const body = await response.json() as PreviewResponse["body"] & { error?: { code: string } };
@@ -149,7 +144,7 @@ test("SP4: count actual cold timeout and retry dispatches with and without trip-
   expect(control.body.optimal).toMatchObject({ matchedCount: 50, totalCost: 7177 }); // five cheapest splits, checkpoint 1
   const controlDispatch = dispatches(stub.calls);
   expect(controlDispatch).toEqual(coldShape);
-  expect(control.body.estimate).toMatchObject({ requests: coldShape.requests, predictedBaseCredits: 295 });
+  expect(control.body.estimate).toBeUndefined();
 
   const cases = [];
   for (const retained of [true, false]) {
@@ -215,7 +210,8 @@ test("SP4: count actual cold timeout and retry dispatches with and without trip-
       expect(retryDispatch).toEqual(retained
         ? { requests: [], uniqueCells: 0, repeatedCells: 0, predictedBaseCredits: 0 }
         : { ...coldShape, uniqueCells: 0, repeatedCells: 545 });
-      expect(recovered.body.estimate).toMatchObject({
+      const summary = await pool.query("SELECT summary FROM match_previews WHERE id=$1", [recovered.body.previewId]);
+      expect(summary.rows[0].summary).toMatchObject({
         requests: retryDispatch.requests, predictedBaseCredits: retryDispatch.predictedBaseCredits,
       });
       cases.push({ retained, failed: failedDispatch, retry: retryDispatch,
@@ -265,8 +261,7 @@ async function measureSeed(roster: Awaited<ReturnType<typeof createRoster>>,
   const events = record.mock.calls.map(([event]) => event);
   const routed = dispatches(stub.calls);
   const verified = result.status === 200 && objectivesMatch && events.length === 1 && !events[0].cacheHit
-    && events[0].matcherMs !== null && result.body.estimate !== undefined && "predictedBaseCredits" in result.body.estimate
-    && result.body.estimate.predictedBaseCredits === routed.predictedBaseCredits && routed.uniqueCells > 0;
+    && events[0].matcherMs !== null && events[0].matrix?.predictedBaseCredits === routed.predictedBaseCredits && routed.uniqueCells > 0;
   return { seed, verified, expected, observed, objectivesMatch, status: result.status,
     error: result.body.error?.code, ms: result.ms, matcherMs: events[0]?.matcherMs ?? null,
     requests: routed.requests, predictedBaseCredits: routed.predictedBaseCredits };

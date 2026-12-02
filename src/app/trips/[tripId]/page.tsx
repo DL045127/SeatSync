@@ -44,14 +44,6 @@ interface MatchResult {
   totalCost: number;
   charges?: StopCharge[];
 }
-interface Estimate {
-  origins?: { store: number; trip: number; fetched: number; local: number };
-  requests?: [number, number][];
-  predictedBaseCredits?: number;
-  provider: string;
-  observedFrom: string | null;
-  observedTo: string | null;
-}
 interface PreviewPayload {
   previewId: string;
   baseVersion: number;
@@ -63,7 +55,6 @@ interface PreviewPayload {
   exclusions?: PlanExclusions;
   participantChange?: true;
   costUnit?: CostUnit;
-  estimate?: Estimate;
   [key: string]: unknown;
 }
 
@@ -88,8 +79,6 @@ interface Snapshot {
   locationMode: "zone" | "address";
   costUnit: CostUnit;
   venue: LocationView | null;
-  estimate: Estimate | null;
-  canViewEstimate?: boolean;
   drivers: Array<{
     id: string;
     zoneId: string | null;
@@ -125,16 +114,13 @@ const departureFormat = new Intl.DateTimeFormat("en-US", {
   dateStyle: "medium", timeStyle: "short", timeZone: "UTC",
 });
 
-function EstimateDetails({ estimate, snapshot, saved = false }: { estimate?: Estimate | null; snapshot: Snapshot; saved?: boolean }) {
+function EstimateDetails({ snapshot, saved = false }: { snapshot: Snapshot; saved?: boolean }) {
   const locations = [snapshot.venue, ...snapshot.drivers.filter(d => d.active).map(d => d.location),
     ...snapshot.requests.filter(r => r.active).map(r => r.location)];
-  const provider = estimate?.provider ?? snapshot.venue?.provider ?? "";
+  const provider = snapshot.venue?.provider ?? "";
   return <p data-testid={saved ? "saved-estimate" : "preview-estimate"}>
     {saved ? "Saved estimate. " : ""}
     {provider === "fixture" ? "Fixture estimate: fictional driving times. " : "Estimated driving times. "}
-    {estimate?.observedFrom && `Observed ${estimate.observedFrom}${estimate.observedTo && estimate.observedTo !== estimate.observedFrom ? ` to ${estimate.observedTo}` : ""}. `}
-    {estimate?.origins && `${estimate.origins.store} reused stored estimates, ${estimate.origins.trip} from this trip, ${estimate.origins.fetched} fetched, ${estimate.origins.local} local. `}
-    {estimate?.requests && `${estimate.requests.length} matrix requests, ${estimate.predictedBaseCredits} predicted base credits. `}
     <Attribution provider={provider} sources={locations.flatMap(l => l ? [l.attribution] : [])} />
   </p>;
 }
@@ -746,7 +732,6 @@ function TripDashboard({ tripId }: { tripId: string }) {
           participant={editing.participant}
           currentParticipant={currentParticipant}
           tripId={tripId}
-          allowSavedPlaces={snapshot?.canViewEstimate === true}
           disabled={!!pending || storageBlocked}
           currentVersion={snapshot?.version}
           baseVersion={editing.baseVersion}
@@ -793,8 +778,8 @@ function TripDashboard({ tripId }: { tripId: string }) {
             <div className="registration-grid">
               {snapshot.locationMode === "address" ? (
                 <>
-                  <AddressDriverForm allowSavedPlaces={snapshot.canViewEstimate === true} tripId={tripId} disabled={!!pending} onSubmit={registerAddressDriver} />
-                  <AddressPassengerForm allowSavedPlaces={snapshot.canViewEstimate === true} tripId={tripId} disabled={!!pending} onSubmit={registerAddressPassenger} />
+                  <AddressDriverForm tripId={tripId} disabled={!!pending} onSubmit={registerAddressDriver} />
+                  <AddressPassengerForm tripId={tripId} disabled={!!pending} onSubmit={registerAddressPassenger} />
                 </>
               ) : (
                 <>
@@ -858,7 +843,7 @@ function TripDashboard({ tripId }: { tripId: string }) {
                   .
                 </p>
                 {previewDetail.costUnit === "detour_seconds" ? (
-                  <EstimateDetails estimate={previewDetail.estimate} snapshot={snapshot} />
+                  <EstimateDetails snapshot={snapshot} />
                 ) : null}
                 <PlanCards key={previewDetail.previewId} assignments={previewDetail.optimal.assignments}
                   stopCharges={previewDetail.optimal.charges} drivers={activeDrivers} passengers={activePassengers}
@@ -890,7 +875,7 @@ function TripDashboard({ tripId }: { tripId: string }) {
                 {snapshot.planManuallyEdited ? "Manually edited" : "Automatically generated"}
               </p>
               {reopenError?.version === snapshot.version && <p role="alert">{reopenError.message}</p>}
-              {snapshot.locationMode === "address" && <EstimateDetails estimate={snapshot.estimate} snapshot={snapshot} saved />}
+              {snapshot.locationMode === "address" && <EstimateDetails snapshot={snapshot} saved />}
               <PlanCards saved
                 assignments={snapshot.assignments.map(({ requestId, driverId, pickupCost }) =>
                   ({ passengerId: requestId, driverId, cost: pickupCost }))}
@@ -913,12 +898,11 @@ function ZoneOptions() {
 }
 
 function ParticipantEditForm({
-  participant, currentParticipant, tripId, allowSavedPlaces, disabled, currentVersion, baseVersion, onReview, onCancel, onSave,
+  participant, currentParticipant, tripId, disabled, currentVersion, baseVersion, onReview, onCancel, onSave,
 }: {
   participant: Driver | Passenger;
   currentParticipant?: Driver | Passenger;
   tripId: string;
-  allowSavedPlaces: boolean;
   disabled: boolean;
   currentVersion?: number;
   baseVersion: number;
@@ -985,7 +969,7 @@ function ParticipantEditForm({
             Change address
           </label>
           {changeAddress && (
-            <LocationPicker key={String(allowSavedPlaces)} allowSavedPlaces={allowSavedPlaces}
+            <LocationPicker
               label={driver ? "New driver start address" : "New passenger pickup address"}
               purpose={driver ? "driver_start" : "pickup"} tripId={tripId} disabled={disabled} onSelect={setSelection} />
           )}
@@ -1101,12 +1085,10 @@ function RegisterPassengerForm({
 
 function AddressDriverForm({
   tripId,
-  allowSavedPlaces,
   disabled,
   onSubmit,
 }: {
   tripId: string;
-  allowSavedPlaces: boolean;
   disabled: boolean;
   onSubmit: (name: string, token: string, seatCapacity: number, maxDetourMinutes: number) => void;
 }) {
@@ -1145,8 +1127,6 @@ function AddressDriverForm({
       <h3>Driver</h3>
       <label>Name<input aria-label="driver name" value={name} onChange={(e) => setName(e.target.value)} /></label>
       <LocationPicker
-        key={String(allowSavedPlaces)}
-        allowSavedPlaces={allowSavedPlaces}
         label="Driver start address"
         purpose="driver_start"
         tripId={tripId}
@@ -1178,12 +1158,10 @@ function AddressDriverForm({
 
 function AddressPassengerForm({
   tripId,
-  allowSavedPlaces,
   disabled,
   onSubmit,
 }: {
   tripId: string;
-  allowSavedPlaces: boolean;
   disabled: boolean;
   onSubmit: (name: string, token: string) => void;
 }) {
@@ -1215,8 +1193,6 @@ function AddressPassengerForm({
       <h3>Passenger</h3>
       <label>Name<input aria-label="passenger name" value={name} onChange={(e) => setName(e.target.value)} /></label>
       <LocationPicker
-        key={String(allowSavedPlaces)}
-        allowSavedPlaces={allowSavedPlaces}
         label="Passenger pickup address"
         purpose="pickup"
         tripId={tripId}

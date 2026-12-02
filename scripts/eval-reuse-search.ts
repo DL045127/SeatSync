@@ -65,8 +65,6 @@ async function main() {
       const dispatched: string[][] = [];
       for (let trial = 0; trial < trials; trial++) {
         await page.goto(appUrl()!);
-        // Opening the workspace can remount the venue picker and clear its input.
-        await expect(page.getByRole("button", { name: "Rotate recovery code", includeHidden: true })).toBeEnabled();
         await page.getByLabel("Trip type").selectOption("address");
         const venue = page.getByRole("combobox", { name: "Venue" });
         const start = requests.length;

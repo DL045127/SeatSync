@@ -19,7 +19,6 @@ export type LocationMode = "zone" | "address";
 export interface TripRow {
   id: string;
   invite_id: string;
-  workspace_id: string | null;
   name: string;
   destination_label: string;
   depart_at: string;
@@ -58,7 +57,7 @@ export interface RequestRow {
   location_history_since: number;
 }
 
-const TRIP_COLUMNS = `id, invite_id, workspace_id, name, destination_label, depart_at, status, version,
+const TRIP_COLUMNS = `id, invite_id, name, destination_label, depart_at, status, version,
             plan_version, committed_preview_id, algorithm_version, committed_at,
             location_mode, venue_location`;
 const DRIVER_COLUMNS = `id, trip_id, zone_id, name, seat_capacity, active,
@@ -99,13 +98,12 @@ export async function insertTrip(
     departAt: string;
     /** Set for an address trip: the immutable venue snapshot. */
     venueLocation?: unknown;
-    workspaceId: string;
   },
 ): Promise<TripRow> {
   const address = trip.venueLocation !== undefined;
   const result = await client.query<TripRow>(
-    `INSERT INTO trips (name, destination_label, depart_at, location_mode, venue_location, workspace_id)
-     VALUES ($1, $2, $3, $4, $5::jsonb, $6)
+    `INSERT INTO trips (name, destination_label, depart_at, location_mode, venue_location)
+     VALUES ($1, $2, $3, $4, $5::jsonb)
      RETURNING ${TRIP_COLUMNS}`,
     [
       trip.name,
@@ -113,7 +111,6 @@ export async function insertTrip(
       trip.departAt,
       address ? "address" : "zone",
       address ? JSON.stringify(trip.venueLocation) : null,
-      trip.workspaceId,
     ],
   );
   return result.rows[0];

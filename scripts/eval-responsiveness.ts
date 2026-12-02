@@ -39,7 +39,6 @@ import { loadEnvFile } from "node:process";
 import { createPool } from "../src/db/pool.ts";
 import { appRole, assertLocalTarget, setupRole, testDatabase } from "../src/db/local-target.ts";
 import { runSetup } from "../src/db/setup.ts";
-import { bootstrapWorkspace } from "../src/workspaces/service.ts";
 import { addDriver, addRequest, createTrip } from "../src/trips/service.ts";
 
 if (existsSync(".env")) loadEnvFile();
@@ -105,8 +104,7 @@ async function seed(): Promise<{ previewTrip: string; competeTrip: string; toggl
   try {
     const zones = ["north", "south", "east", "west"];
     const mk = async (name: string, dest: string) => {
-      const { secret } = await bootstrapWorkspace(pool);
-      const t = await createTrip(pool, key(), { name, destinationLabel: dest, departAt: "2026-03-01T09:30:00+02:00" }, secret);
+      const t = await createTrip(pool, key(), { name, destinationLabel: dest, departAt: "2026-03-01T09:30:00+02:00" });
       return (t.body as { id: string }).id;
     };
     const passengerTarget = control === "roster" ? 5 : 50;
@@ -274,6 +272,25 @@ async function previewLoad(
   return { samples, distinctIds };
 }
 
+async function collectAddressSamples(samples: Sample[], ids: ReadonlySet<string>) {
+  // The organizer HTTP response excludes internal routing diagnostics.
+  const pool = createPool(APP, 1);
+  try {
+    const { rows } = await pool.query<{
+      id: string;
+      summary: { provider?: string; legs?: { required: number; fetched: number; reused: number } };
+    }>("SELECT id, summary FROM match_previews WHERE id = ANY($1::uuid[])", [[...ids]]);
+    const estimates = new Map(rows.map(row => [row.id, row.summary]));
+    return samples.map(({ body, ms }) => {
+      const estimate = typeof body.previewId === "string" ? estimates.get(body.previewId) : undefined;
+      const optimal = body.optimal as { matchedCount?: number; totalCost?: number } | undefined;
+      return { ms, provider: estimate?.provider, legs: estimate?.legs, matched: optimal?.matchedCount, cost: optimal?.totalCost };
+    });
+  } finally {
+    await pool.end();
+  }
+}
+
 function summarize(samples: Sample[]): Record<string, unknown> {
   const ok = samples.filter((s) => s.status >= 200 && s.status < 300);
   const latencies = ok.map((s) => s.ms).sort((a, b) => a - b);
@@ -423,13 +440,11 @@ async function main(): Promise<void> {
     const everyComputeTimed = computedCount > 0 && finiteMatcherCount === computedCount;
     const telemetryPresent = matcherMs !== null && tele.eventLoopDelayMs !== null && everyComputeTimed;
     const gatesMet = busyP95 <= 500 && increaseP95 <= 250;
-    const addressSamples = addressLoad ? load.samples.map(({ body, ms }) => {
-      const estimate = body.estimate as { provider?: string; legs?: { required: number; fetched: number; reused: number } } | undefined;
-      const optimal = body.optimal as { matchedCount?: number; totalCost?: number } | undefined;
-      return { ms, provider: estimate?.provider, legs: estimate?.legs, matched: optimal?.matchedCount, cost: optimal?.totalCost };
-    }) : undefined;
+    const addressSamples = addressLoad ? await collectAddressSamples(load.samples, load.distinctIds) : undefined;
+    // The fixture has 50 riders at one stop and eight seats per car. It needs
+    // seven cars at 230 seconds each, even when the first car drops to seven seats.
     const addressVerified = !addressSamples || addressSamples.every((s, index) =>
-      s.provider === "fixture" && s.matched === 50 && s.cost === 50 * 230 && s.legs?.required === 1070
+      s.provider === "fixture" && s.matched === 50 && s.cost === 7 * 230 && s.legs?.required === 1070
       && s.legs.fetched === (index === 0 ? 1070 : 0) && s.legs.reused === (index === 0 ? 0 : 1070));
     const pass = addressVerified && competingHaveSamples && competingNoErrors && competingNoTimeouts && competingAllSucceeded
       && previewExactAttempts && previewAllDistinct && previewNoFailures && previewNoCacheHits

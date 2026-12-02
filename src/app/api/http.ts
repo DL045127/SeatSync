@@ -14,6 +14,7 @@ import {
 import { NormalizationError } from "../../contracts/normalize.ts";
 import { DatasetMismatch } from "../../db/dataset.ts";
 import { CommitRejected } from "../../db/transaction.ts";
+import type { PreviewResponse } from "../../trips/preview.ts";
 import type { MutationResponse } from "../../trips/mutation.ts";
 import { appPool } from "../../db/pool.ts";
 
@@ -318,6 +319,17 @@ export async function runMutation(
   }
 }
 
+/** Return the reviewed plan without exposing internal routing diagnostics. */
+export function runTripPreview(op: () => Promise<PreviewResponse | Response>): Promise<Response> {
+  return runPreview(async () => {
+    const result = await op();
+    if (result instanceof Response) return result;
+    const body = { ...result.body };
+    delete body.estimate;
+    return { httpStatus: result.httpStatus, body };
+  });
+}
+
 /**
  * Run a non-keyed read/preview operation (no idempotency key, no operation
  * metadata). Maps a TerminalBusinessError to its status/code and transient and
@@ -367,7 +379,7 @@ function mapError(error: unknown, requestKey: string): Response {
     });
   }
   if (error instanceof TransientFailure) {
-    return errorResponse(error.code === "WORKSPACE_REQUIRED" || error.code === "WORKSPACE_CHANGED" ? 409 : 503, {
+    return errorResponse(503, {
       error: { code: error.code, message: error.message, requestId: randomUUID() },
     }, error.retryAfterSeconds === undefined ? undefined : { "retry-after": String(error.retryAfterSeconds) });
   }

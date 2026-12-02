@@ -12,7 +12,6 @@ export interface PendingOperation {
   canonicalRoute: string;
   normalizedBody: unknown;
   tripId: string | null;
-  expectedWorkspaceId?: string;
   guestPass?: {
     secret: string;
     label: string;
@@ -26,7 +25,6 @@ export interface TripSnapshotView {
   id: string;
   version: number;
   status: "open" | "assigned" | "needs_rematch";
-  canViewEstimate?: boolean;
   // The component carries the full snapshot.
   [key: string]: unknown;
 }
@@ -35,7 +33,6 @@ export interface PreviewView {
   previewId: string;
   baseVersion: number;
   algorithmVersion: string;
-  estimate?: unknown;
   [key: string]: unknown;
 }
 
@@ -130,13 +127,6 @@ export function tripReducer(state: TripState, action: TripAction): TripState {
   return next;
 }
 
-function visiblePreview(snapshot: TripSnapshotView | null, preview: PreviewView | null): PreviewView | null {
-  if (!preview || snapshot?.canViewEstimate === true || !("estimate" in preview)) return preview;
-  const publicPreview = { ...preview };
-  delete publicPreview.estimate;
-  return publicPreview;
-}
-
 function reduceTrip(state: TripState, action: TripAction): TripState {
   switch (action.type) {
     case "preview/start":
@@ -175,10 +165,8 @@ function reduceTrip(state: TripState, action: TripAction): TripState {
         action.snapshot.version >= state.highestObservedVersion;
       const nextSnapshot = dataAcceptable ? action.snapshot : state.snapshot;
       const { snapshot, preview } = reconcile(floor, nextSnapshot, state.preview);
-      const lostAccess = state.snapshot?.canViewEstimate === true && snapshot !== null && snapshot.canViewEstimate !== true;
       return {
-        ...state, snapshot, preview: visiblePreview(snapshot, preview), highestObservedVersion: floor,
-        ...(lostAccess ? { previewGeneration: state.previewGeneration + 1, previewStatus: "idle" } : {}),
+        ...state, snapshot, preview, highestObservedVersion: floor,
       };
     }
 
@@ -199,7 +187,7 @@ function reduceTrip(state: TripState, action: TripAction): TripState {
         return { ...state, snapshot, preview, highestObservedVersion: floor,
           previewStatus: action.generation === state.previewGeneration && state.previewStatus === "pending" ? "retry" : state.previewStatus };
       }
-      return { ...state, preview: visiblePreview(state.snapshot, action.preview), stagedExclusions: undefined,
+      return { ...state, preview: action.preview, stagedExclusions: undefined,
         highestObservedVersion: floor, previewStatus: "idle" };
     }
 

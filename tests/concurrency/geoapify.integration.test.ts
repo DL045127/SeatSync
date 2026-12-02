@@ -1,4 +1,3 @@
-import { ownerSecret } from "./helpers/workspace.ts";
 import { startMatrixStub, type MatrixRequest as RequestBody } from "./helpers/matrix-loopback.ts";
 import type { Pool } from "pg";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -10,15 +9,12 @@ import * as permits from "../../src/trips/routing-permit.ts";
 import * as travelTimes from "../../src/trips/travel-times.ts";
 import * as telemetry from "../../src/trips/preview-telemetry.ts";
 import { legKey, requiredPairs, type AddressPoint, type AddressRoster, type Leg } from "../../src/matching/address.ts";
-import * as matrixPlanner from "../../src/routing/matrix.ts";
 import { coordinateKey, planMatrix } from "../../src/routing/matrix.ts";
 import { computeAddressPreview } from "../../src/trips/address-preview.ts";
-import { addressCounters, resetAddressCounters } from "../../src/trips/address-metrics.ts";
 import { editDriver, editRequest, getTripSnapshot } from "../../src/trips/service.ts";
 import { commitPreview } from "../../src/trips/commit.ts";
 import { runPreview } from "../../src/app/api/http.ts";
 import { createPool } from "../../src/db/pool.ts";
-import { bootstrapWorkspace } from "../../src/workspaces/service.ts";
 import { geoapifyRoutingAdapter, GeoapifyRateLimit } from "../../src/routing/geoapify.ts";
 import { __setRoutingAdapterForTests, routingPolicyFor } from "../../src/routing/index.ts";
 import { __setPublishBarrier, publishPreview } from "../../src/trips/preview.ts";
@@ -161,13 +157,7 @@ function install(apiKey = "stub-key", timeoutMs = 5_000) {
     apiKey, timeoutMs, endpoint: stub.endpoint, limit: new GeoapifyRateLimit(),
   }));
 }
-const preview = () => runPreview(() => publishPreview(pool, tripId, undefined, ownerSecret(tripId)));
-function publicPlan<T extends { estimate?: unknown }>(body: T) {
-  const result = { ...body };
-  delete result.estimate;
-  return result;
-}
-
+const preview = () => runPreview(() => publishPreview(pool, tripId));
 beforeEach(async () => {
   env = useFixtureEnvironment();
   await resetTestDatabase();
@@ -768,108 +758,50 @@ test("L-14: a new version aborts a stalled body and reuses the earlier validated
   expect(rows).toEqual([{ base_version: version + 1 }]);
 });
 
-async function pinToWorkspace(id: string, workspaceId: string) {
+async function pinToGeoapify(id: string) {
   const admin = createPool(SETUP, 1);
   try {
-    await admin.query("UPDATE trips SET workspace_id=$2, venue_location=venue_location || $3::jsonb WHERE id=$1",
-      [id, workspaceId, { provider: "geoapify" }]);
+    await admin.query("UPDATE trips SET venue_location=venue_location || $2::jsonb WHERE id=$1",
+      [id, { provider: "geoapify" }]);
     await admin.query("UPDATE drivers SET location=location || $2::jsonb WHERE trip_id=$1", [id, { provider: "geoapify" }]);
     await admin.query("UPDATE ride_requests SET location=location || $2::jsonb WHERE trip_id=$1", [id, { provider: "geoapify" }]);
   } finally { await admin.end(); }
 }
 
-async function sameCoordinatesTrip(workspaceId: string) {
+async function sameCoordinatesTrip() {
   process.env.GROUPRIDE_ADDRESS_PROVIDER = "fixture";
   try {
     const id = await createSyntheticTrip(pool, venue);
     await addSyntheticDriver(pool, id, "D", driver, 1);
     await addSyntheticPassenger(pool, id, "P", pickup);
-    await pinToWorkspace(id, workspaceId);
+    await pinToGeoapify(id);
     return id;
   } finally {
     process.env.GROUPRIDE_ADDRESS_PROVIDER = "geoapify";
   }
 }
 
-test("SC-01: workspace-covered loopback preview sends no matrix request and takes no permit", async () => {
-  const owner = await bootstrapWorkspace(pool);
-  await pinToWorkspace(tripId, owner.id);
-  const second = await sameCoordinatesTrip(owner.id);
-  const liveGate = await sameCoordinatesTrip(owner.id);
-  expect((await publishPreview(pool, tripId, undefined, owner.secret)).body.optimal.totalCost).toBe(231);
-  expect(stub.calls).toHaveLength(2);
-  const admission = vi.spyOn(permits, "acquireRouting");
-  const recording = vi.spyOn(telemetry, "recordPreview");
-  try {
-    const warmed = await publishPreview(pool, second, undefined, owner.secret);
-    expect(warmed.body).toMatchObject({ optimal: { matchedCount: 1, totalCost: 231 }, estimate: { legs: { reused: 3, fetched: 0 } } });
-    expect(stub.calls).toHaveLength(2);
-    expect(admission).not.toHaveBeenCalled();
-    expect(recording).toHaveBeenLastCalledWith(expect.objectContaining({
-      matrix: { plan: "P1", requests: [], cells: 0, predictedBaseCredits: 0 },
-    }));
-  } finally {
-    admission.mockRestore();
-    recording.mockRestore();
-  }
-
-  // The default live adapter cannot use the populated workspace store. Disable
-  // dispatch so the negative control remains completely offline.
-  __setRoutingAdapterForTests(undefined);
-  process.env.GROUPRIDE_ADDRESS_PROVIDER = "off";
-  expect((await runPreview(() => publishPreview(pool, liveGate, undefined, owner.secret))).status).toBe(503);
-  expect(stub.calls).toHaveLength(2);
-});
-
 test("SC-06: a confirmed no-route stays trip-local and is queried again on another trip", async () => {
-  const owner = await bootstrapWorkspace(pool);
-  await pinToWorkspace(tripId, owner.id);
-  const next = await sameCoordinatesTrip(owner.id);
+  await pinToGeoapify(tripId);
+  const next = await sameCoordinatesTrip();
   stub.respondWith((res, body) => {
     const result = matrix(body);
     if (stub.calls.length === 1) result.sources_to_targets[0][0].time = null;
     res.end(JSON.stringify(result));
   });
-  expect((await publishPreview(pool, tripId, undefined, owner.secret)).body.optimal.matchedCount).toBe(0);
-  expect((await pool.query("SELECT seconds FROM travel_times WHERE workspace_id=$1 ORDER BY seconds", [owner.id])).rows)
-    .toEqual([{ seconds: 346.75 }, { seconds: 519.5 }]);
-  const warmed = await publishPreview(pool, next, undefined, owner.secret);
-  expect(warmed.body).toMatchObject({ optimal: { matchedCount: 1 }, estimate: { legs: { reused: 2, fetched: 1 } } });
-  expect(stub.calls.map(call => call.body.targets)).toEqual([[waypoint(pickup)], [waypoint(venue)], [waypoint(pickup)]]);
+  expect((await publishPreview(pool, tripId)).body.optimal.matchedCount).toBe(0);
+  expect((await pool.query("SELECT 1 FROM travel_times")).rowCount).toBe(0);
+  const warmed = await publishPreview(pool, next);
+  expect(warmed.body).toMatchObject({ optimal: { matchedCount: 1 }, estimate: { legs: { reused: 0, fetched: 3 } } });
+  expect(stub.calls.map(call => call.body.targets)).toEqual([[waypoint(pickup)], [waypoint(venue)], [waypoint(pickup)], [waypoint(venue)]]);
 });
 
-test("SC-07: a settled batch persists and reaches its successor during supersession", async () => {
-  const owner = await bootstrapWorkspace(pool);
-  await pinToWorkspace(tripId, owner.id);
-  const stalled = barrier();
-  stub.respondWith((res, body) => {
-    if (stub.calls.length === 2) {
-      res.writeHead(200).write("{");
-      stalled.open();
-    } else res.end(JSON.stringify(matrix(body)));
-  });
-  const { version } = (await pool.query("SELECT version FROM trips WHERE id=$1", [tripId])).rows[0];
-  const old = runPreview(() => publishPreview(pool, tripId, undefined, owner.secret));
-  await stalled.reached;
-  expect((await pool.query("SELECT 1 FROM travel_times WHERE workspace_id=$1", [owner.id])).rowCount).toBe(0);
-  expect((await editDriver(pool, tripId, firstDriver, randomUUID(), { baseVersion: version, seatCapacity: 0 })).httpStatus).toBe(200);
-  const next = await publishPreview(pool, tripId, undefined, owner.secret);
-  expect((await old).status).toBe(409);
-  expect((await pool.query("SELECT seconds FROM travel_times WHERE workspace_id=$1", [owner.id])).rows)
-    .toEqual([{ seconds: 403.25 }]);
-  const rows = await pool.query("SELECT id, evidence->'legs' AS legs FROM match_previews WHERE trip_id=$1", [tripId]);
-  expect(rows.rows).toEqual([{ id: next.body.previewId, legs: [expect.objectContaining({ seconds: 403.25 })] }]);
-  expect(stub.calls).toHaveLength(2);
-});
-
-test("ISSUE-123: a pickup at the venue shares a directed observation on cold and warm previews", async () => {
-  const owner = await bootstrapWorkspace(pool);
-  await pinToWorkspace(tripId, owner.id);
-  const second = await sameCoordinatesTrip(owner.id);
+test("ISSUE-123: a pickup at the venue shares a directed observation on cold and cached previews", async () => {
+  await pinToGeoapify(tripId);
   const admin = createPool(SETUP, 1);
   try {
-    await admin.query("UPDATE ride_requests SET location=location || $2::jsonb WHERE trip_id=ANY($1::uuid[])",
-      [[tripId, second], { lon: venue.lon, lat: venue.lat }]);
+    await admin.query("UPDATE ride_requests SET location=location || $2::jsonb WHERE trip_id=$1",
+      [tripId, { lon: venue.lon, lat: venue.lat }]);
   } finally { await admin.end(); }
   // A second request for the same cell would create a 1,000-second difference.
   stub.respondWith((res, body) => {
@@ -877,8 +809,8 @@ test("ISSUE-123: a pickup at the venue shares a directed observation on cold and
     if (stub.calls.length === 1) result.sources_to_targets[0][0].time = 1519.5;
     res.end(JSON.stringify(result));
   });
-  const cold = await publishPreview(pool, tripId, undefined, owner.secret);
-  const warm = await publishPreview(pool, second, undefined, owner.secret);
+  const cold = await publishPreview(pool, tripId);
+  const warm = await publishPreview(pool, tripId);
   for (const preview of [cold, warm]) expect(preview.body.optimal).toMatchObject({ matchedCount: 1, totalCost: 0 });
   expect(stub.calls).toHaveLength(1);
   expect(stub.calls[0].body).toMatchObject({ sources: [waypoint(driver)], targets: [waypoint(venue)] });
@@ -892,12 +824,10 @@ test("ISSUE-123: a pickup at the venue shares a directed observation on cold and
 });
 
 test("SC-04 / ISSUE-131: a pickup at the venue keeps the 181-credit baseline", async () => {
-  const owner = await bootstrapWorkspace(pool);
   const starts = spots("baseline-driver", 20, 300);
   const pickups = spots("baseline-pickup", 16, 400);
   const admin = createPool(SETUP, 1);
   const telemetrySpy = vi.spyOn(telemetry, "recordPreview");
-  vi.stubEnv("GROUPRIDE_TRAVEL_TIMES_MAX_AGE_DAYS", "0");
   try {
     process.env.GROUPRIDE_ADDRESS_PROVIDER = "fixture";
     const id = await createSyntheticTrip(pool, venue);
@@ -919,7 +849,7 @@ test("SC-04 / ISSUE-131: a pickup at the venue keeps the 181-credit baseline", a
         [id, { provider: "fixture" }]);
     };
     const route = async () => {
-      await pinToWorkspace(id, owner.id);
+      await pinToGeoapify(id);
       process.env.GROUPRIDE_ADDRESS_PROVIDER = "geoapify";
       const result = await publishPreview(pool, id);
       await switchToFixture();
@@ -952,7 +882,7 @@ test("SC-04 / ISSUE-131: a pickup at the venue keeps the 181-credit baseline", a
     const newestDriver = await addSyntheticDriver(pool, id, "Driver 20", starts[19], 1);
     for (const driverId of drivers) await seats(driverId, 1);
 
-    await pinToWorkspace(id, owner.id);
+    await pinToGeoapify(id);
     process.env.GROUPRIDE_ADDRESS_PROVIDER = "geoapify";
     // Overlapping physical cells in P0 return different values. The pickup
     // and direct leg must both keep the first observation.
@@ -988,7 +918,6 @@ test("SC-04 / ISSUE-131: a pickup at the venue keeps the 181-credit baseline", a
 });
 
 test.each([false, true])("SC-04 / ISSUE-132: a coordinate handoff preserves the 182-credit baseline (intermediate: %s)", async overlap => {
-  const owner = await bootstrapWorkspace(pool);
   const starts = spots("handoff-driver", 14, 540);
   const pickups = spots("handoff-pickup", 24, 560);
   const admin = createPool(SETUP, 1);
@@ -998,7 +927,6 @@ test.each([false, true])("SC-04 / ISSUE-132: a coordinate handoff preserves the 
   let phase: "initial" | "old" | "middle" | "final" = "initial";
   let old: Promise<Response> | undefined;
   let middle: Promise<Response> | undefined;
-  vi.stubEnv("GROUPRIDE_TRAVEL_TIMES_MAX_AGE_DAYS", "0");
   try {
     process.env.GROUPRIDE_ADDRESS_PROVIDER = "fixture";
     const id = await createSyntheticTrip(pool, venue);
@@ -1023,7 +951,7 @@ test.each([false, true])("SC-04 / ISSUE-132: a coordinate handoff preserves the 
         [id, { provider: "fixture" }]);
     };
     const startLive = async () => {
-      await pinToWorkspace(id, owner.id);
+      await pinToGeoapify(id);
       process.env.GROUPRIDE_ADDRESS_PROVIDER = "geoapify";
     };
     stub.respondWith((res, body) => {
@@ -1071,7 +999,7 @@ test.each([false, true])("SC-04 / ISSUE-132: a coordinate handoff preserves the 
     await seats(drivers[0], 2);
     phase = "final";
     const finalAt = stub.calls.length;
-    const result = await publishPreview(pool, id, undefined, owner.secret);
+    const result = await publishPreview(pool, id);
     for (const superseded of [old, middle]) {
       if (superseded) {
         const response = await superseded;
@@ -1118,7 +1046,7 @@ test("ISSUE-125: an in-flight preview hands off completed estimates to a co-loca
       await admin.query("UPDATE trips SET venue_location=venue_location || '{\"provider\":\"fixture\"}'::jsonb WHERE id=$1", [tripId]);
       process.env.GROUPRIDE_ADDRESS_PROVIDER = "fixture";
       await addSyntheticPassenger(pool, tripId, "Co-located rider", pickup);
-      await pinToWorkspace(tripId, (await bootstrapWorkspace(pool)).id);
+      await pinToGeoapify(tripId);
     } finally {
       process.env.GROUPRIDE_ADDRESS_PROVIDER = "geoapify";
       await admin.end();
@@ -1143,816 +1071,39 @@ test("ISSUE-125: an in-flight preview hands off completed estimates to a co-loca
   }
 });
 
-test.each([false, true])("ISSUE-126: a proved preview publishes with 240 ms left (store locked: %s)", async locked => {
-  const owner = await bootstrapWorkspace(pool);
-  await pinToWorkspace(tripId, owner.id);
-  const final = barrier();
-  let reply: (() => void) | undefined;
-  stub.respondWith((res, body) => {
-    if (stub.calls.length === 1) res.end(JSON.stringify(matrix(body)));
-    else {
-      reply = () => res.end(JSON.stringify(matrix(body)));
-      final.open();
-    }
-  });
-  const admin = createPool(SETUP, 1);
-  const locker = await admin.connect();
-  // Use the publication reserve after matching has completed. Real SQL runs
-  // under the remaining statement time budget.
+test("ISSUE-126: a proved preview publishes with 240 ms left", async () => {
   const clock = vi.spyOn(performance, "now").mockReturnValue(1000);
   const restore = __setPublishBarrier(async () => { clock.mockReturnValue(10_760); });
-  resetAddressCounters();
-  const outcome = runPreview(() => publishPreview(pool, tripId, new PreviewDeadline(), owner.secret));
   try {
-    await final.reached;
-    if (locked) {
-      await locker.query("BEGIN");
-      await locker.query("LOCK travel_times IN SHARE MODE");
-    }
-    reply!();
-    reply = undefined;
-    const response = await outcome;
+    const response = await runPreview(() => publishPreview(pool, tripId, new PreviewDeadline()));
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ optimal: { matchedCount: 1, totalCost: 231 } });
     expect(stub.calls).toHaveLength(2);
-    expect(addressCounters.travelTimeWriteFailed).toBe(0);
-    expect((await pool.query("SELECT 1 FROM travel_times WHERE workspace_id=$1", [owner.id])).rowCount).toBe(0);
   } finally {
     restore();
     clock.mockRestore();
-    reply?.();
-    if (locked) await locker.query("ROLLBACK");
-    locker.release();
-    await admin.end();
-    await outcome;
-  }
-});
-
-test.each(["without-cookie", "partial-store", "covered-store"] as const)(
-  "ISSUE-128: a settled no-route takes precedence over finite workspace estimates (%s)",
-  async mode => {
-    const owner = await bootstrapWorkspace(pool);
-    await pinToWorkspace(tripId, owner.id);
-    const warm = await sameCoordinatesTrip(owner.id);
-    expect((await publishPreview(pool, warm, undefined, owner.secret)).body.optimal.totalCost).toBe(231);
-    if (mode === "partial-store") {
-      const admin = createPool(SETUP, 1);
-      try { await admin.query("DELETE FROM travel_times WHERE workspace_id=$1 AND seconds=519.5", [owner.id]); }
-      finally { await admin.end(); }
-    }
-    stub.respondWith((res, body) => {
-      const result = matrix(body);
-      if (stub.calls.length === 3) result.sources_to_targets[0][0].time = null;
-      res.end(JSON.stringify(result));
-    });
-    const computed = barrier();
-    const release = barrier();
-    const restore = __setPublishBarrier(async () => {
-      computed.open();
-      await release.reached;
-    });
-    const observe = vi.spyOn(permits, "observeVersion");
-    const old = preview();
-    let next: Promise<Awaited<ReturnType<typeof publishPreview>>> | undefined;
-    try {
-      await computed.reached;
-      const { version } = (await pool.query("SELECT version FROM trips WHERE id=$1", [tripId])).rows[0];
-      expect((await editDriver(pool, tripId, firstDriver, randomUUID(), { baseVersion: version, seatCapacity: 2 })).httpStatus).toBe(200);
-      next = publishPreview(pool, tripId, undefined, mode === "without-cookie" ? undefined : owner.secret);
-      // Attach rejection handling before waiting for the successor's handoff.
-      void next.catch(() => {});
-      await expect.poll(() => observe.mock.calls.some(([id, observed]) => id === tripId && observed === version + 1)).toBe(true);
-      release.open();
-      expect((await old).status).toBe(409);
-      const { body } = await next;
-      expect(body.optimal).toMatchObject({ matchedCount: 0, totalCost: 0 });
-      if (mode === "without-cookie") expect(body.estimate).toBeUndefined();
-      else expect(body.estimate).toMatchObject({ origins: { fetched: 3 }, requests: [] });
-      expect((await commitPreview(pool, tripId, randomUUID(), { previewId: body.previewId })).httpStatus).toBe(200);
-      expect(await getTripSnapshot(pool, tripId)).toMatchObject({ status: "assigned", totals: { matched: 0, totalCost: 0 } });
-      expect(stub.calls).toHaveLength(4);
-    } finally {
-      release.open();
-      restore();
-      observe.mockRestore();
-      await Promise.allSettled([old, next]);
-    }
-  },
-);
-
-test("ISSUE-126: a locked store neither delays the second dispatch nor prevents publication", async () => {
-  const owner = await bootstrapWorkspace(pool);
-  await pinToWorkspace(tripId, owner.id);
-  resetAddressCounters();
-  const second = barrier();
-  let finishSecond: (() => void) | undefined;
-  stub.respondWith((res, body) => {
-    if (stub.calls.length === 1) res.end(JSON.stringify(matrix(body)));
-    else {
-      finishSecond = () => res.end(JSON.stringify(matrix(body)));
-      second.open();
-    }
-  });
-  const admin = createPool(SETUP, 1);
-  const locker = await admin.connect();
-  let outcome: Promise<Response> | undefined;
-  try {
-    await locker.query("BEGIN");
-    await locker.query("LOCK travel_times IN SHARE MODE");
-    outcome = runPreview(() => publishPreview(pool, tripId, undefined, owner.secret));
-    await second.reached;
-    // If the first batch awaited a write, it could only reach the second
-    // dispatch after that write timed out on the still-held SHARE lock.
-    expect(addressCounters.travelTimeWriteFailed).toBe(0);
-    finishSecond!();
-    finishSecond = undefined;
-    const response = await outcome;
-    expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ optimal: { matchedCount: 1, totalCost: 231 } });
-    expect(addressCounters.travelTimeWriteFailed).toBe(1);
-    expect((await locker.query("SELECT 1 FROM match_previews WHERE trip_id=$1", [tripId])).rowCount).toBe(1);
-    expect((await locker.query("SELECT 1 FROM travel_times WHERE workspace_id=$1", [owner.id])).rowCount).toBe(0);
-    expect(stub.calls).toHaveLength(2);
-  } finally {
-    finishSecond?.();
-    await locker.query("ROLLBACK");
-    locker.release();
-    await admin.end();
-    await outcome;
-  }
-});
-
-test.each(["owner ready first", "routing released first", "routing publication fails"] as const)(
-  "ISSUE-128: same-version peers preserve a confirmed no-route (%s)",
-  async order => {
-    const owner = await bootstrapWorkspace(pool);
-    await pinToWorkspace(tripId, owner.id);
-    const warm = await sameCoordinatesTrip(owner.id);
-    expect((await publishPreview(pool, warm, undefined, owner.secret)).body.optimal.totalCost).toBe(231);
-    stub.respondWith((res, body) => {
-      const reply = matrix(body);
-      if (stub.calls.length === 3) reply.sources_to_targets[0][0].time = null;
-      res.end(JSON.stringify(reply));
-    });
-    const routingComputed = barrier();
-    const releaseRouting = barrier();
-    const releaseOwner = barrier();
-    const ownerAdmitted = barrier();
-    const ownerComputed = barrier();
-    let computations = 0;
-    const restore = __setPublishBarrier(async () => {
-      if (++computations === 1) {
-        routingComputed.open();
-        await releaseRouting.reached;
-        if (order === "routing publication fails") throw new Error("Injected failure after routing settled.");
-      } else {
-        ownerComputed.open();
-        await releaseOwner.reached;
-      }
-    });
-    const retain = permits.retainForPublication;
-    const admission = vi.spyOn(permits, "retainForPublication").mockImplementation((...args) => {
-      const covered = retain(...args);
-      if (covered.routing) ownerAdmitted.open();
-      return covered;
-    });
-    const routing = preview();
-    let covered: Promise<Response> | undefined;
-    try {
-      await routingComputed.reached;
-      if (order === "owner ready first") releaseOwner.open();
-      covered = runPreview(() => publishPreview(pool, tripId, undefined, owner.secret));
-      // The old race reaches the second computation rather than joining the
-      // first request. Resolve either event so the regression fails promptly.
-      const waiting = await Promise.race([
-        ownerAdmitted.reached.then(() => true), ownerComputed.reached.then(() => false),
-      ]);
-      expect(waiting).toBe(true);
-      expect((await pool.query("SELECT 1 FROM match_previews WHERE trip_id=$1", [tripId])).rowCount).toBe(0);
-      releaseRouting.open();
-      const first = await routing;
-      expect(first.status).toBe(order === "routing publication fails" ? 500 : 200);
-      releaseOwner.open();
-      const second = await covered;
-      expect(second.status).toBe(200);
-      const body = await second.json();
-      expect(body.optimal).toMatchObject({ matchedCount: 0, totalCost: 0 });
-      if (first.ok) expect(await first.json()).toEqual(publicPlan(body));
-      expect(computations).toBe(first.ok ? 1 : 2);
-      expect((await pool.query("SELECT id FROM match_previews WHERE trip_id=$1", [tripId])).rows)
-        .toEqual([{ id: body.previewId }]);
-      expect((await commitPreview(pool, tripId, randomUUID(), { previewId: body.previewId })).httpStatus).toBe(200);
-      expect(await getTripSnapshot(pool, tripId)).toMatchObject({ status: "assigned", totals: { matched: 0, totalCost: 0 } });
-      expect(stub.calls).toHaveLength(4);
-    } finally {
-      releaseRouting.open();
-      releaseOwner.open();
-      await Promise.allSettled([routing, covered]);
-      admission.mockRestore();
-      restore();
-    }
-  },
-);
-
-test("ISSUE-128: routing waits when a same-version workspace-covered caller is already publishing", async () => {
-  const owner = await bootstrapWorkspace(pool);
-  await pinToWorkspace(tripId, owner.id);
-  const warm = await sameCoordinatesTrip(owner.id);
-  expect((await publishPreview(pool, warm, undefined, owner.secret)).body.optimal.totalCost).toBe(231);
-  const ready = barrier();
-  const release = barrier();
-  const attemptingAdmission = barrier();
-  let computations = 0;
-  const restore = __setPublishBarrier(async () => {
-    computations++;
-    ready.open();
-    await release.reached;
-  });
-  const acquire = permits.acquireRouting;
-  const admission = vi.spyOn(permits, "acquireRouting").mockImplementation((...args) => {
-    const result = acquire(...args);
-    attemptingAdmission.open();
-    return result;
-  });
-  const covered = runPreview(() => publishPreview(pool, tripId, undefined, owner.secret));
-  let routing: Promise<Response> | undefined;
-  try {
-    await ready.reached;
-    routing = preview();
-    await attemptingAdmission.reached;
-    release.open();
-    const [first, second] = await Promise.all([covered, routing]);
-    expect([first.status, second.status]).toEqual([200, 200]);
-    const body = await first.json();
-    expect(await second.json()).toEqual(publicPlan(body));
-    expect(body.optimal).toMatchObject({ matchedCount: 1, totalCost: 231 });
-    expect(computations).toBe(1);
-    expect(stub.calls).toHaveLength(2);
-    expect((await commitPreview(pool, tripId, randomUUID(), { previewId: body.previewId })).httpStatus).toBe(200);
-    expect(await getTripSnapshot(pool, tripId)).toMatchObject({ status: "assigned", totals: { matched: 1, totalCost: 231 } });
-  } finally {
-    release.open();
-    await Promise.allSettled([covered, routing]);
-    admission.mockRestore();
-    restore();
-  }
-});
-
-test.each([false, true])("ISSUE-128: a failed holder's no-route survives a blocked workspace lookup (fail first: %s)", async failFirst => {
-  const owner = await bootstrapWorkspace(pool);
-  await pinToWorkspace(tripId, owner.id);
-  const warm = await sameCoordinatesTrip(owner.id);
-  expect((await publishPreview(pool, warm, undefined, owner.secret)).body.optimal.totalCost).toBe(231);
-  const secondCall = barrier();
-  const fail = barrier();
-  stub.respondWith((res, body) => {
-    if (stub.calls.length === 3) {
-      const response = matrix(body);
-      response.sources_to_targets[0][0].time = null;
-      res.end(JSON.stringify(response));
-    } else {
-      secondCall.open();
-      void fail.reached.then(() => res.writeHead(503).end());
-    }
-  });
-  const joined = barrier();
-  const retain = permits.retainForPublication;
-  const admission = vi.spyOn(permits, "retainForPublication").mockImplementation((...args) => {
-    const handle = retain(...args);
-    joined.open();
-    return handle;
-  });
-  const admin = createPool(SETUP, 2);
-  const locker = await admin.connect();
-  const routing = preview();
-  let covered: Promise<Response> | undefined;
-  try {
-    await secondCall.reached;
-    await locker.query("BEGIN");
-    await locker.query("LOCK travel_times IN ACCESS EXCLUSIVE MODE");
-    covered = runPreview(() => publishPreview(pool, tripId, undefined, owner.secret));
-    await expect.poll(async () => (await admin.query(
-      `SELECT 1 FROM pg_locks
-       WHERE relation = 'travel_times'::regclass AND mode = 'AccessShareLock' AND NOT granted`,
-    )).rowCount, { interval: 10, timeout: 1200 }).toBe(1);
-    if (failFirst) {
-      fail.open();
-      expect((await routing).status).toBe(503);
-    }
-    await locker.query("ROLLBACK");
-    await joined.reached;
-    fail.open();
-    expect((await routing).status).toBe(503);
-    const result = await covered;
-    expect(result.status).toBe(200);
-    const body = await result.json();
-    expect(body.optimal).toMatchObject({ matchedCount: 0, totalCost: 0 });
-    expect((await commitPreview(pool, tripId, randomUUID(), { previewId: body.previewId })).httpStatus).toBe(200);
-    expect(await getTripSnapshot(pool, tripId)).toMatchObject({ totals: { matched: 0, totalCost: 0 } });
-    expect(stub.calls).toHaveLength(4);
-  } finally {
-    fail.open();
-    await locker.query("ROLLBACK");
-    locker.release();
-    await admin.end();
-    await Promise.allSettled([routing, covered]);
-    admission.mockRestore();
-  }
-});
-
-test.each([false, true])("ISSUE-130: the first commit wakes both routing waiters (covered peer still paused: %s)", async pausePeer => {
-  const owner = await bootstrapWorkspace(pool);
-  await pinToWorkspace(tripId, owner.id);
-  const warm = await sameCoordinatesTrip(owner.id);
-  expect((await publishPreview(pool, warm, undefined, owner.secret)).body.optimal.totalCost).toBe(231);
-  const firstComputed = barrier();
-  const peerComputed = barrier();
-  const releaseFirst = barrier();
-  const releasePeer = barrier();
-  const waiting = barrier();
-  let computations = 0;
-  let admissions = 0;
-  const restore = __setPublishBarrier(async () => {
-    if (++computations === 1) {
-      firstComputed.open();
-      await releaseFirst.reached;
-    } else {
-      peerComputed.open();
-      await releasePeer.reached;
-    }
-  });
-  const acquire = permits.acquireRouting;
-  const admission = vi.spyOn(permits, "acquireRouting").mockImplementation((...args) => {
-    const result = acquire(...args);
-    if (++admissions === 2) waiting.open();
-    return result;
-  });
-  const requests = [runPreview(() => publishPreview(pool, tripId, undefined, owner.secret))];
-  try {
-    await firstComputed.reached;
-    requests.push(
-      runPreview(() => publishPreview(pool, tripId, new PreviewDeadline(2500))),
-      runPreview(() => publishPreview(pool, tripId, new PreviewDeadline(2500))),
-    );
-    await waiting.reached;
-    if (pausePeer) {
-      requests.push(runPreview(() => publishPreview(pool, tripId, undefined, owner.secret)));
-      await peerComputed.reached;
-    }
-    releaseFirst.open();
-    const published = await Promise.all(requests.slice(0, 3));
-    expect(published.map(res => res.status)).toEqual([200, 200, 200]);
-    const body = await published[0].json();
-    expect(await published[1].json()).toEqual(publicPlan(body));
-    expect(await published[2].json()).toEqual(publicPlan(body));
-    expect((await pool.query("SELECT id FROM match_previews WHERE trip_id=$1", [tripId])).rows)
-      .toEqual([{ id: body.previewId }]);
-    releasePeer.open();
-    if (pausePeer) expect(await (await requests[3]).json()).toEqual(body);
-    expect((await commitPreview(pool, tripId, randomUUID(), { previewId: body.previewId })).httpStatus).toBe(200);
-    expect(await getTripSnapshot(pool, tripId)).toMatchObject({ totals: { matched: 1, totalCost: 231 } });
-    expect(stub.calls).toHaveLength(2);
-  } finally {
-    releaseFirst.open();
-    releasePeer.open();
-    await Promise.allSettled(requests);
-    admission.mockRestore();
-    restore();
-  }
-});
-
-test("ISSUE-130: a committed newer preview wakes a waiter before the superseded holder exits", async () => {
-  const owner = await bootstrapWorkspace(pool);
-  await pinToWorkspace(tripId, owner.id);
-  const warm = await sameCoordinatesTrip(owner.id);
-  expect((await publishPreview(pool, warm, undefined, owner.secret)).body.optimal.totalCost).toBe(231);
-  stub.respondWith((res, body) => {
-    const result = matrix(body);
-    if (stub.calls.length === 3) result.sources_to_targets[0][0].time = null;
-    res.end(JSON.stringify(result));
-  });
-  const oldComputed = barrier();
-  const releaseOld = barrier();
-  const waiting = barrier();
-  const { version } = (await pool.query("SELECT version FROM trips WHERE id=$1", [tripId])).rows[0];
-  let first = true;
-  const restore = __setPublishBarrier(async () => {
-    if (!first) return;
-    first = false;
-    oldComputed.open();
-    await releaseOld.reached;
-  });
-  const acquire = permits.acquireRouting;
-  const admission = vi.spyOn(permits, "acquireRouting").mockImplementation((...args) => {
-    const result = acquire(...args);
-    if (args[1] === version + 1) waiting.open();
-    return result;
-  });
-  const old = preview();
-  let waiter: Promise<Response> | undefined;
-  try {
-    await oldComputed.reached;
-    expect((await editDriver(pool, tripId, firstDriver, randomUUID(), { baseVersion: version, seatCapacity: 2 })).httpStatus).toBe(200);
-    waiter = runPreview(() => publishPreview(pool, tripId, new PreviewDeadline(2500)));
-    await waiting.reached;
-    const covered = await publishPreview(pool, tripId, undefined, owner.secret);
-    const result = await waiter;
-    expect(result.status).toBe(200);
-    expect(await result.json()).toEqual(publicPlan(covered.body));
-    expect(covered.body.optimal).toMatchObject({ matchedCount: 0, totalCost: 0 });
-    releaseOld.open();
-    expect((await old).status).toBe(409);
-    expect((await commitPreview(pool, tripId, randomUUID(), { previewId: covered.body.previewId })).httpStatus).toBe(200);
-    expect(await getTripSnapshot(pool, tripId)).toMatchObject({ totals: { matched: 0, totalCost: 0 } });
-    expect(stub.calls).toHaveLength(4);
-  } finally {
-    releaseOld.open();
-    await Promise.allSettled([old, waiter]);
-    admission.mockRestore();
-    restore();
-  }
-});
-
-test.each([
-  ["superseded routing", false], ["superseded routing", true],
-  ["covered publisher", false], ["covered publisher", true],
-] as const)("ISSUE-128: blocked lookup retains observations from %s (exit first: %s)", async (source, exitFirst) => {
-  const owner = await bootstrapWorkspace(pool);
-  await pinToWorkspace(tripId, owner.id);
-  const warm = await sameCoordinatesTrip(owner.id);
-  expect((await publishPreview(pool, warm, undefined, owner.secret)).body.optimal.totalCost).toBe(231);
-  stub.respondWith((res, body) => {
-    const result = matrix(body);
-    if (stub.calls.length === 3) result.sources_to_targets[0][0].time = null;
-    res.end(JSON.stringify(result));
-  });
-  const oldReady = barrier();
-  const releaseOld = barrier();
-  const peerReady = barrier();
-  const releasePeer = barrier();
-  const targetReady = barrier();
-  const releaseTarget = barrier();
-  let computations = 0;
-  const restore = __setPublishBarrier(async () => {
-    const computation = ++computations;
-    if (computation === 1) {
-      oldReady.open();
-      await releaseOld.reached;
-    } else if (computation === 2 && source === "covered publisher") {
-      peerReady.open();
-      await releasePeer.reached;
-      throw new Error("Injected covered publication failure.");
-    } else {
-      targetReady.open();
-      await releaseTarget.reached;
-    }
-  });
-  const admin = createPool(SETUP, 2);
-  const locker = await admin.connect();
-  const { version } = (await pool.query("SELECT version FROM trips WHERE id=$1", [tripId])).rows[0];
-  const old = preview();
-  let peer: Promise<Response> | undefined;
-  let target: Promise<Response> | undefined;
-  let locked = false;
-  try {
-    await oldReady.reached;
-    expect((await editDriver(pool, tripId, firstDriver, randomUUID(), { baseVersion: version, seatCapacity: 2 })).httpStatus).toBe(200);
-    if (source === "covered publisher") {
-      peer = runPreview(() => publishPreview(pool, tripId, undefined, owner.secret));
-      await peerReady.reached;
-      releaseOld.open();
-      expect((await old).status).toBe(409);
-    }
-    await locker.query("BEGIN");
-    locked = true;
-    await locker.query("LOCK travel_times IN ACCESS EXCLUSIVE MODE");
-    target = runPreview(() => publishPreview(pool, tripId, undefined, owner.secret));
-    await expect.poll(async () => (await admin.query(
-      `SELECT 1 FROM pg_locks
-       WHERE relation = 'travel_times'::regclass AND mode = 'AccessShareLock' AND NOT granted`,
-    )).rowCount, { interval: 10, timeout: 1200 }).toBe(1);
-    const releaseSource = peer ? releasePeer : releaseOld;
-    if (exitFirst) {
-      releaseSource.open();
-      expect((await (peer ?? old)).status).toBe(peer ? 500 : 409);
-    }
-    await locker.query("ROLLBACK");
-    locked = false;
-    await targetReady.reached;
-    releaseSource.open();
-    expect((await (peer ?? old)).status).toBe(peer ? 500 : 409);
-    releaseTarget.open();
-    const result = await target;
-    expect(result.status).toBe(200);
-    const body = await result.json();
-    expect(body.optimal).toMatchObject({ matchedCount: 0, totalCost: 0 });
-    expect((await commitPreview(pool, tripId, randomUUID(), { previewId: body.previewId })).httpStatus).toBe(200);
-    expect(await getTripSnapshot(pool, tripId)).toMatchObject({ totals: { matched: 0, totalCost: 0 } });
-    expect(stub.calls).toHaveLength(4);
-  } finally {
-    releaseOld.open();
-    releasePeer.open();
-    releaseTarget.open();
-    if (locked) await locker.query("ROLLBACK");
-    locker.release();
-    await admin.end();
-    await Promise.allSettled([old, peer, target]);
-    restore();
-  }
-});
-
-test.each([false, true])("ISSUE-130: covered waiter reads a committed preview (verification before wait: %s)", async verifyFirst => {
-  const owner = await bootstrapWorkspace(pool);
-  await pinToWorkspace(tripId, owner.id);
-  const warm = await sameCoordinatesTrip(owner.id);
-  expect((await publishPreview(pool, warm, undefined, owner.secret)).body.optimal.totalCost).toBe(231);
-  stub.respondWith((res, body) => {
-    const result = matrix(body);
-    if (stub.calls.length === 3) result.sources_to_targets[0][0].time = null;
-    res.end(JSON.stringify(result));
-  });
-  const computed = barrier();
-  const publish = barrier();
-  const committed = barrier();
-  const acknowledge = barrier();
-  const joined = barrier();
-  const lookupReady = barrier();
-  const releaseLookup = barrier();
-  const read = travelTimes.readTravelTimes;
-  const lookup = vi.spyOn(travelTimes, "readTravelTimes").mockImplementation(async (...args) => {
-    await read(...args);
-    lookupReady.open();
-    if (verifyFirst) await releaseLookup.reached;
-  });
-  const restorePublish = __setPublishBarrier(async () => {
-    computed.open();
-    await publish.reached;
-  });
-  const retain = permits.retainForPublication;
-  const admission = vi.spyOn(permits, "retainForPublication").mockImplementation((...args) => {
-    const handle = retain(...args);
-    if (handle.routing) joined.open();
-    return handle;
-  });
-  const restoreCommit = __setTransactionCommitFaultHook(async client => {
-    if ((await client.query("SHOW transaction_read_only")).rows[0].transaction_read_only !== "off") return;
-    const real = client.query.bind(client);
-    // Withhold the acknowledgement only after PostgreSQL has committed the row.
-    client.query = (async (sql: string, values?: unknown[]) => {
-      const result = await real(sql, values);
-      if (sql === "COMMIT") {
-        committed.open();
-        await acknowledge.reached;
-      }
-      return result;
-    }) as typeof client.query;
-  });
-  const routing = preview();
-  let covered: Promise<Response> | undefined;
-  try {
-    await computed.reached;
-    covered = runPreview(() => publishPreview(pool, tripId, new PreviewDeadline(2500), owner.secret));
-    await lookupReady.reached;
-    if (!verifyFirst) await joined.reached;
-    publish.open();
-    await committed.reached;
-    const fresh = await preview();
-    expect(fresh.status).toBe(200);
-    const body = await fresh.json();
-    releaseLookup.open();
-    const waiting = await covered;
-    expect(waiting.status).toBe(200);
-    expect(publicPlan(await waiting.json())).toEqual(body);
-    expect(body.optimal).toMatchObject({ matchedCount: 0, totalCost: 0 });
-    acknowledge.open();
-    expect(await (await routing).json()).toEqual(body);
-    restoreCommit();
-    expect((await commitPreview(pool, tripId, randomUUID(), { previewId: body.previewId })).httpStatus).toBe(200);
-    expect(await getTripSnapshot(pool, tripId)).toMatchObject({ totals: { matched: 0, totalCost: 0 } });
-    expect(stub.calls).toHaveLength(4);
-  } finally {
-    publish.open();
-    acknowledge.open();
-    releaseLookup.open();
-    restoreCommit();
-    await Promise.allSettled([routing, covered]);
-    admission.mockRestore();
-    lookup.mockRestore();
-    restorePublish();
-  }
-});
-
-test.each([false, true])("ISSUE-128: a third roster inherits the no-route from an overlapping lookup (middle publishing: %s)", async middlePublishing => {
-  const owner = await bootstrapWorkspace(pool);
-  await pinToWorkspace(tripId, owner.id);
-  const warm = await sameCoordinatesTrip(owner.id);
-  expect((await publishPreview(pool, warm, undefined, owner.secret)).body.optimal.totalCost).toBe(231);
-  stub.respondWith((res, body) => {
-    const result = matrix(body);
-    if (stub.calls.length === 3) result.sources_to_targets[0][0].time = null;
-    res.end(JSON.stringify(result));
-  });
-  const routed = barrier();
-  const releaseRouting = barrier();
-  const lookupReady = barrier();
-  const releaseLookup = barrier();
-  const middleComputed = barrier();
-  const releaseMiddle = barrier();
-  let computations = 0;
-  const restore = __setPublishBarrier(async () => {
-    if (++computations === 1) {
-      routed.open();
-      await releaseRouting.reached;
-    } else if (computations === 2 && middlePublishing) {
-      middleComputed.open();
-      await releaseMiddle.reached;
-    }
-  });
-  const read = travelTimes.readTravelTimes;
-  const lookup = vi.spyOn(travelTimes, "readTravelTimes").mockImplementationOnce(async (...args) => {
-    await read(...args);
-    lookupReady.open();
-    await releaseLookup.reached;
-  });
-  const { version } = (await pool.query("SELECT version FROM trips WHERE id=$1", [tripId])).rows[0];
-  const old = preview();
-  let middle: Promise<Response> | undefined;
-  try {
-    await routed.reached;
-    expect((await editDriver(pool, tripId, firstDriver, randomUUID(), { baseVersion: version, seatCapacity: 2 })).httpStatus).toBe(200);
-    middle = runPreview(() => publishPreview(pool, tripId, undefined, owner.secret));
-    await lookupReady.reached;
-    releaseRouting.open();
-    expect((await old).status).toBe(409);
-    if (middlePublishing) {
-      releaseLookup.open();
-      await middleComputed.reached;
-    }
-    expect((await editDriver(pool, tripId, firstDriver, randomUUID(), { baseVersion: version + 1, seatCapacity: 3 })).httpStatus).toBe(200);
-    const newest = await publishPreview(pool, tripId, undefined, owner.secret);
-    expect(newest.body.baseVersion).toBe(version + 2);
-    expect(newest.body.optimal).toMatchObject({ matchedCount: 0, totalCost: 0 });
-    expect(newest.body.estimate).toMatchObject({ requests: [] });
-    expect((await commitPreview(pool, tripId, randomUUID(), { previewId: newest.body.previewId })).httpStatus).toBe(200);
-    expect(await getTripSnapshot(pool, tripId)).toMatchObject({ totals: { matched: 0, totalCost: 0 } });
-    expect(stub.calls).toHaveLength(4);
-    releaseLookup.open();
-    releaseMiddle.open();
-    expect((await middle).status).toBe(409);
-  } finally {
-    releaseRouting.open();
-    releaseLookup.open();
-    releaseMiddle.open();
-    await Promise.allSettled([old, middle]);
-    lookup.mockRestore();
-    restore();
-  }
-});
-
-test.each([false, true])("ISSUE-130: a second cached caller reuses the durable winner (trip row locked: %s)", async locked => {
-  const owner = await bootstrapWorkspace(pool);
-  await pinToWorkspace(tripId, owner.id);
-  const warm = await sameCoordinatesTrip(owner.id);
-  expect((await publishPreview(pool, warm, undefined, owner.secret)).body.optimal.totalCost).toBe(231);
-
-  const firstComputed = barrier();
-  const publishFirst = barrier();
-  let computations = 0;
-  const restore = __setPublishBarrier(async () => {
-    if (++computations !== 1) return;
-    firstComputed.open();
-    await publishFirst.reached;
-  });
-  const lookupReady = barrier();
-  const releaseLookup = barrier();
-  const read = travelTimes.readTravelTimes;
-  let reads = 0;
-  const lookup = vi.spyOn(travelTimes, "readTravelTimes").mockImplementation(async (...args) => {
-    await read(...args);
-    if (++reads !== 2) return;
-    lookupReady.open();
-    await releaseLookup.reached;
-  });
-  const admin = createPool(SETUP, 1);
-  const locker = await admin.connect();
-  const first = runPreview(() => publishPreview(pool, tripId, undefined, owner.secret));
-  let second: Promise<Response> | undefined;
-  try {
-    await firstComputed.reached;
-    second = runPreview(() => publishPreview(pool, tripId, undefined, owner.secret));
-    await lookupReady.reached;
-    publishFirst.open();
-    const winner = await first;
-    expect(winner.status).toBe(200);
-    const body = await winner.json();
-    if (locked) {
-      await locker.query("BEGIN");
-      await locker.query("SELECT id FROM trips WHERE id=$1 FOR UPDATE", [tripId]);
-    }
-    // A fresh request can see the committed winner even with the row held.
-    expect(await (await preview()).json()).toEqual(publicPlan(body));
-    releaseLookup.open();
-    const reused = await second;
-    expect(reused.status).toBe(200);
-    expect(await reused.json()).toEqual(body);
-    expect(computations).toBe(1);
-    expect(stub.calls).toHaveLength(2); // only the separate trip that seeded the store
-    if (locked) await locker.query("ROLLBACK");
-    expect((await commitPreview(pool, tripId, randomUUID(), { previewId: body.previewId })).httpStatus).toBe(200);
-    expect(await getTripSnapshot(pool, tripId)).toMatchObject({ totals: { matched: 1, totalCost: 231 } });
-  } finally {
-    publishFirst.open();
-    releaseLookup.open();
-    if (locked) await locker.query("ROLLBACK");
-    locker.release();
-    await admin.end();
-    await Promise.allSettled([first, second]);
-    lookup.mockRestore();
-    restore();
   }
 });
 
 test("SC-16: five fetched logical legs save and reload from three physical cells", async () => {
-  const owner = await bootstrapWorkspace(pool);
   process.env.GROUPRIDE_ADDRESS_PROVIDER = "fixture";
   const id = await createSyntheticTrip(pool, venue);
   await addSyntheticDriver(pool, id, "Driver", driver, 2);
   await addSyntheticPassenger(pool, id, "First", pickup);
   await addSyntheticPassenger(pool, id, "Second", pickup);
-  await pinToWorkspace(id, owner.id);
+  await pinToGeoapify(id);
   process.env.GROUPRIDE_ADDRESS_PROVIDER = "geoapify";
-  const { body } = await publishPreview(pool, id, undefined, owner.secret);
+  const { body } = await publishPreview(pool, id);
   const shapes = stub.calls.map(({ body }) => [body.sources.length, body.targets.length]);
   expect(shapes).toEqual([[1, 1], [2, 1]]);
   expect(body.estimate).toMatchObject({ origins: { fetched: 5, trip: 0, store: 0, local: 0 },
     requests: shapes, predictedBaseCredits: 3 });
   expect((await commitPreview(pool, id, randomUUID(), { previewId: body.previewId })).httpStatus).toBe(200);
-  expect(await getTripSnapshot(pool, id, owner.secret)).toMatchObject({ estimate: body.estimate, totals: { matched: 2, totalCost: 231 },
+  expect(await getTripSnapshot(pool, id)).toMatchObject({ estimate: body.estimate, totals: { matched: 2, totalCost: 231 },
     stopCharges: [{ cost: 231, passengerIds: [expect.any(String), expect.any(String)] }] });
 });
 
 // Optional SC-13 measurement on the same real service, database and counting loopback as SC-04.
-if (process.env.GROUPRIDE_MEASURE_REUSE === "1") {
-  test.each([[2, 5], [20, 50]])("SC-13: integrated routing timings for %i drivers and %i pickups", async (drivers, riders) => {
-    const owner = await bootstrapWorkspace(pool);
-    process.env.GROUPRIDE_ADDRESS_PROVIDER = "fixture";
-    const id = await createSyntheticTrip(pool, venue);
-    for (const spot of spots("timed-driver", drivers, 201)) await addSyntheticDriver(pool, id, spot.ref, spot, 2);
-    for (const spot of spots("timed-pickup", riders, 301)) await addSyntheticPassenger(pool, id, spot.ref, spot);
-    await pinToWorkspace(id, owner.id);
-    process.env.GROUPRIDE_ADDRESS_PROVIDER = "geoapify";
-    stub.respondWith((res, body) => {
-      const response = matrix(body);
-      for (const row of response.sources_to_targets) for (const cell of row) cell.time = 120;
-      res.end(JSON.stringify(response));
-    });
-    await publishPreview(pool, id, undefined, owner.secret);
-    const read = travelTimes.readTravelTimes;
-    const price = matrixPlanner.planMatrix;
-    const write = travelTimes.persistTravelBatch;
-    const timings = { read: [] as number[], price: [] as number[], upsert: [] as number[] };
-    const readSpy = vi.spyOn(travelTimes, "readTravelTimes").mockImplementation(async (...args) => {
-      const start = performance.now();
-      await read(...args);
-      timings.read.push(performance.now() - start);
-    });
-    const priceSpy = vi.spyOn(matrixPlanner, "planMatrix").mockImplementation((...args) => {
-      const start = performance.now();
-      const plan = price(...args);
-      timings.price.push(performance.now() - start);
-      return plan;
-    });
-    const writeSpy = vi.spyOn(travelTimes, "persistTravelBatch").mockImplementation(async (...args) => {
-      const start = performance.now();
-      await write(...args);
-      timings.upsert.push(performance.now() - start);
-    });
-    const admin = createPool(SETUP, 1);
-    try {
-      for (let i = 0; i < 110; i++) {
-        await admin.query("DELETE FROM match_previews WHERE trip_id=$1", [id]);
-        await admin.query("DELETE FROM travel_times WHERE workspace_id=$1 AND to_point<>$2",
-          [owner.id, JSON.stringify([venue.lon, venue.lat])]);
-        install();
-        const result = await publishPreview(pool, id, undefined, owner.secret);
-        expect(result.body.estimate).toMatchObject({ origins: { fetched: drivers * riders, store: drivers + riders } });
-        expect((await admin.query("SELECT count(*)::int AS n FROM travel_times WHERE workspace_id=$1", [owner.id])).rows[0].n)
-          .toBe(drivers * riders + drivers + riders);
-      }
-      const p95Ms = Object.fromEntries(Object.entries(timings).map(([phase, values]) => {
-        expect(values).toHaveLength(110);
-        return [phase, values.slice(10).sort((a, b) => a - b)[94]];
-      }));
-      process.stdout.write(JSON.stringify({ drivers, riders, samples: 100, warmup: 10, p95Ms }) + "\n");
-    } finally {
-      readSpy.mockRestore();
-      priceSpy.mockRestore();
-      writeSpy.mockRestore();
-      await admin.end();
-    }
-  }, 120_000);
-}
-
 test("ISSUE-134/136: fresh and stored previews credit the provider and distinct address sources once", async () => {
   await pool.query("UPDATE trips SET venue_location=venue_location || $2::jsonb WHERE id=$1",
     [tripId, { attribution: "Fictional venue survey" }]);
@@ -1968,6 +1119,6 @@ test("ISSUE-134/136: fresh and stored previews credit the provider and distinct 
   const stored = await visitor.json();
   const credits = "Powered by Geoapify · © OpenStreetMap contributors · Fictional venue survey · Fictional pickup survey";
   expect(first).toMatchObject({ attribution: credits, estimate: expect.any(Object) });
-  expect(stored).toEqual(publicPlan(first));
+  expect(stored).toEqual(first);
   expect(stub.calls).toHaveLength(2);
 });

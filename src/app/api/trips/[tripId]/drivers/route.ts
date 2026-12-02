@@ -1,5 +1,4 @@
-import { runPlaceMutation } from "../../../save-place.ts";
-import { appPool, readJsonBody, readRequestKey, rejectCrossSite } from "../../../http.ts";
+import { appPool, runMutation, readJsonBody, readRequestKey, rejectCrossSite } from "../../../http.ts";
 import { addDriver } from "../../../../../trips/service.ts";
 
 export const runtime = "nodejs";
@@ -16,5 +15,5 @@ export async function POST(
   const body = await readJsonBody(request);
   if (body instanceof Response) return body;
   const { tripId } = await params;
-  return runPlaceMutation(request, key, () => addDriver(appPool(), tripId, key, body));
+  return runMutation(key, () => addDriver(appPool(), tripId, key, body));
 }

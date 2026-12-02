@@ -321,7 +321,6 @@ export interface AttachExpectation {
   tripId: string | null;
   /** A roster write must match the trip's pinned provider. */
   provider?: ProviderName;
-  onVerified?: (generation: string) => void;
 }
 
 /** The generic terminal rejection for any selection the server could evaluate and refuse. */
@@ -359,7 +358,6 @@ export async function verifyAttachment(
   });
   if (!result.ok) throw selectionInvalid();
   const { payload } = result;
-  expect.onVerified?.(generation);
   return toStoredSnapshot(payload.snapshot, {
     id: payload.id,
     provider: payload.provider,

@@ -53,13 +53,11 @@ To open the app against your demo database, run `npm start` after building or us
 
 `npm run demo:reset` replaces all data in the designated demo database and prints its new starter trip ID. Stop the app before running it and wait for reset to finish before restarting. A startup read overlapping reset may briefly report `DATASET_MISMATCH` (ISSUE-004). `npm run test:database` replaces data only in the designated test database. Both databases are bootstrapped on first start with an empty Compose volume. For a clean rehearsal, use a fresh Compose project with port 55432 available.
 
-### Organizer workspace on the reuse branch
+### Create and reopen a trip
 
-Run `npm run db:migrate` before starting the updated app on an existing database. Open the trip creation page to establish a workspace in your browser. New trips belong to that workspace. Existing trips stay accessible through their existing URLs.
+Create a trip from the home page and bookmark its private organizer URL. You can use it in a fresh browser on the same reachable server. New trips use the same link-based organizer access as existing trips, and the browser needs no organizer account or session cookie.
 
-Open **Organizer workspace** on the creation page to rotate and copy a recovery code. Use **Recover workspace** in another browser to attach it to the same workspace. Rotating the code invalidates the previous code. Open tabs in the same browser hide it while the rotation is pending. If the response is lost, rotate again to obtain a code you can save. **Sign out other browsers** revokes their sessions. If a workspace switch interrupts either action, the page refreshes the workspace and asks you to choose the action again. Keep the recovery code private.
-
-Scripts that post to `/api/trips` should first post `{"action":"bootstrap"}` to `/api/workspace` and retain its session cookie. If creation returns `409 WORKSPACE_REQUIRED`, bootstrap again and retry with the original idempotency key and body. Pass `X-GroupRide-Workspace` with the expected workspace ID to bind an unsent draft to its original workspace. A workspace mismatch returns `409 WORKSPACE_CHANGED`, and the browser keeps the draft until you choose **Use current workspace**. To verify workspace recovery in Chromium, run `npm run test:e2e -- workspace.spec.ts` with the designated test database available.
+API callers can post directly to `/api/trips` with an `Idempotency-Key` UUID. If creation's outcome is uncertain, retry with the original key and body.
 
 ### Share a trip invitation
 
@@ -123,7 +121,7 @@ The first search creates an owner-only (`0700`/`0600`) signing secret at `.group
 
 For a checkable example, create a trip to *Event Hall*, add a two-seat driver at *Driver Start Delta*, and register two passengers at *Pickup Alpha*. The detour is Delta→Alpha 403 s + Alpha→Hall 346 s − Delta→Hall 519 s = **230 s**, shown as “3 min 50 s”. The preview and saved plan show **Sum of pickup-stop detours**. The total counts one detour per driver and distinct pickup coordinate served, so both passengers share a single 230-second charge in this example. Zone trips report synthetic zone costs. [Shared-stop browser check](tests/e2e/address.spec.ts#L186-L222)
 
-After the first preview, later previews of the same trip **reuse the earlier driving times**. The estimate reports logical legs filled by routing, reused from previous observations, or resolved locally. A Geoapify request can include already-known cells if that rectangle costs fewer predicted base credits. The preview keeps the original observations for those legs. A cancellation, withdrawal or seat change usually needs nothing new, and a driver who offers no seats keeps their earlier observations in case capacity returns. If Save reports `ALGORITHM_CHANGED`, create a fresh preview. It can reuse driving times from the prior detour projection. If routing is unavailable and a required leg is missing, the preview returns `503 ROUTING_UNAVAILABLE` and publishes nothing. Fully covered previews, saved plans and commits work without routing.
+After the first preview, later previews of the same trip **reuse the earlier driving times**. A Geoapify request can include already-known cells if that rectangle costs fewer predicted base credits. The preview keeps the original observations for those legs. A cancellation, withdrawal or seat change usually needs nothing new, and a driver who offers no seats keeps their earlier observations in case capacity returns. If Save reports `ALGORITHM_CHANGED`, create a fresh preview. It can reuse driving times from the prior detour projection. If routing is unavailable and a required leg is missing, the preview returns `503 ROUTING_UNAVAILABLE` and publishes nothing. Fully covered previews, saved plans and commits work without routing.
 
 Verified commands for this checkpoint (Node 24, the local test database): `npm run lint`, `npm run typecheck`, `npm run test:matching`, `npm run test:unit`, `npm run test:concurrency`, `npm run test:e2e`. [L-01–L-04 evidence](docs/EVIDENCE.md#checkpoint-a-closeout) · [L-05–L-12 evidence](docs/EVIDENCE.md#checkpoint-b-closeout)
 
@@ -191,31 +189,13 @@ node --import tsx scripts/eval-reuse-search.ts
 node --import tsx scripts/eval-reuse-db.ts
 ```
 
-The browser probe starts a local production app and a counting autocomplete provider. REUSE-4 used its dispatch counts and the organizer and guest reuse workflows to defer a separate autocomplete cache. [Decision and verification](docs/EVIDENCE.md#reuse-4-autocomplete-cache-decision) The database probe creates and drops its own schema in the test database. Both print JSON with the observed results. [Inputs, results and limitations](docs/EVIDENCE.md#reuse-0-measurement-checkpoint)
+The browser probe starts a local production app and a counting autocomplete provider. The database probe measures the earlier workspace reuse design. The historical REUSE-4 decision deferred a separate autocomplete cache. [Decision and verification](docs/EVIDENCE.md#reuse-4-autocomplete-cache-decision) The database probe creates and drops its own schema in the test database. Both print JSON with the observed results. [Inputs, results and limitations](docs/EVIDENCE.md#reuse-0-measurement-checkpoint)
 
-### Verify directed driving-time reuse
+### Verify driving-time reuse within a trip
 
-Use the offline fixture provider to try workspace reuse. In the same organizer browser, create two trips with the same fictional venue, driver start and pickup. Preview the first to record driving times. Preview the second to reuse those observations. Set `GROUPRIDE_TRAVEL_TIMES_MAX_AGE_DAYS=0` to disable the workspace store. The fixture default is 30 days. Live cross-trip Geoapify storage remains gated by the owner’s retention decision.
+Preview an address trip, then reduce a driver's seat count and preview again with the same locations. GroupRide can reuse the previously recorded driving times from that trip. A separate trip starts with its own estimates. The dashboard shows detours and source attribution.
 
-Run `npm run test:concurrency -- travel-times geoapify address-reset-upgrade` with the designated test database free to check reusable estimates, roster edits, preview deadlines and bounded cleanup. It uses the offline fixtures and a counting loopback provider.
-
-Run `npm run test:concurrency -- geoapify -t SC-04` to verify which matrix rectangles are sent and reproduce the base-credit comparisons locally. [SC-04 results](docs/EVIDENCE.md#reuse-13-matrix-planning-and-base-credits)
-
-To reproduce the integrated routing timings on the designated test database, run `GROUPRIDE_MEASURE_REUSE=1 npm run test:concurrency -- geoapify -t SC-13 --disableConsoleIntercept`. The probe uses a counting loopback provider and prints p95 milliseconds for the store read, matrix pricing and optional write.
-
-Verified workspace owners see source counts, observation dates and predicted base credits in address previews and saved plans. Other organizers with the trip link see the plan, detours and attribution. Pending version-2 address previews can still be saved under their original identifier.
-
-On an existing experimental-branch database, stop the app and run `npm run db:migrate` before restarting. Migration 009 preserves saved plans and establishes the version from which each existing registration's address history can be verified. A later rematch may need a fresh estimate if the previous preview predates that history.
-
-With the designated PostgreSQL test database free, run `npm run test:concurrency -- travel-times geoapify` to check workspace scoping, reuse without a routing permit, expiry, reset fencing and provider interruption on loopback.
-
-### Try organizer saved places
-
-For an existing experimental-branch database, stop the app and run `npm run db:migrate` to install the saved-place deletion records before restarting.
-
-In fixture mode, create an address trip at Event Hall and register a passenger at Pickup Alpha. In a second trip in the same organizer workspace, enter `100 Fixture Plaza` for the venue and `11 Alpha Court` for the pickup. Choose each saved result explicitly. **Search all addresses** sends the query to the usual search provider. **Delete saved place** removes a reusable entry while the address attached to the original trip remains visible there. Delayed callbacks from earlier attachments cannot restore the entry. If another tab recovers a different workspace, confirm the workspace switch before choosing or deleting its saved venues.
-
-The saved-place checks run with `npm run test:concurrency -- saved-places --disableConsoleIntercept` on the designated test database. The 500-row list case prints its measured p95. [Verification](docs/EVIDENCE.md#reuse-2-organizer-saved-places)
+Run `npm run test:concurrency -- address-reuse geoapify address-reset-upgrade` with the designated test database free to check reuse, roster edits, deadlines, and saved-plan compatibility. Run `npm run test:concurrency -- geoapify -t SC-04` for the routing matrix planner checks. The tests use offline fixtures and a counting loopback provider.
 
 ### Try guest pickup reuse
 

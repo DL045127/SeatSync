@@ -1,3 +1,4 @@
+import { addDriver, addRequest, editDriver, getTripSnapshot, createTrip } from "../../src/trips/service.ts";
 // W3 preview/commit acceptance checks against real PostgreSQL:
 // WF-1 (persist + totals), WF-4 (directional cost 1/7), C-02 (cancel then stale
 // commit), C-03 (register then stale commit), C-07 (capacity reduction clears
@@ -12,8 +13,6 @@ import type { Pool } from "pg";
 import { createPool } from "../../src/db/pool.ts";
 import { appRole, assertLocalTarget, setupRole, testDatabase } from "../../src/db/local-target.ts";
 import { runSetup } from "../../src/db/setup.ts";
-import { addDriver, addRequest, editDriver, getTripSnapshot } from "../../src/trips/service.ts";
-import { createTripWithWorkspace as createTrip } from "./helpers/workspace.ts";
 import { publishPlanEdit, publishPreview, publishSavedPlanPreview } from "../../src/trips/preview.ts";
 import { commitPreview } from "../../src/trips/commit.ts";
 

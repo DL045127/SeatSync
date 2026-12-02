@@ -1,3 +1,5 @@
+import { publishPreview as publishWithDeadline, publishPreview } from "../../src/trips/preview.ts";
+import { editDriver, withdrawRequest, getTripSnapshot } from "../../src/trips/service.ts";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Pool } from "pg";
 import { runPreview } from "../../src/app/api/http.ts";
@@ -7,13 +9,10 @@ import * as matching from "../../src/matching/index.ts";
 import { SharedPickupRunner } from "../../src/matching/shared-pickup/runner.ts";
 import type { SharedPickupResult } from "../../src/matching/types.ts";
 import { commitPreview } from "../../src/trips/commit.ts";
-import { publishPreview as publishWithDeadline } from "../../src/trips/preview.ts";
-import { editDriver, withdrawRequest } from "../../src/trips/service.ts";
 import {
   APP, SETUP, addSyntheticDriver, addSyntheticPassenger, createSyntheticTrip, installRouting,
   key, resetTestDatabase, spots, useFixtureEnvironment, type FixtureEnv, type RoutingDouble,
 } from "./helpers/address.ts";
-import { ownerPreview as publishPreview, ownerSecret, ownerSnapshot as getTripSnapshot } from "./helpers/workspace.ts";
 
 let env: FixtureEnv;
 let pool: Pool;
@@ -22,7 +21,6 @@ let routing: RoutingDouble | undefined;
 
 beforeEach(async () => {
   env = useFixtureEnvironment();
-  vi.stubEnv("GROUPRIDE_TRAVEL_TIMES_MAX_AGE_DAYS", "0");
   await resetTestDatabase();
   pool = createPool(APP, 4);
   admin = createPool(SETUP, 1);
@@ -203,7 +201,7 @@ test.each([false, true])("ISSUE-159: matching reserves the last second before di
 });
 
 async function expectMatchingExpiry(tripId: string, budget: number) {
-  const failed = await runPreview(() => publishWithDeadline(pool, tripId, new PreviewDeadline(budget), ownerSecret(tripId)));
+  const failed = await runPreview(() => publishWithDeadline(pool, tripId, new PreviewDeadline(budget)));
   expect(failed.status).toBe(503);
   expect(await failed.json()).toMatchObject({ error: { code: "MATCHING_UNAVAILABLE" } });
   expect((await pool.query("SELECT 1 FROM match_previews WHERE trip_id=$1", [tripId])).rowCount).toBe(0);

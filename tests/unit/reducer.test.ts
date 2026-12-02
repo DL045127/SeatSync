@@ -312,25 +312,3 @@ describe("L-17: generations own pending, retry and save", () => {
     expect(s.preview).toBeNull();
   });
 });
-
-it("ISSUE-133: a same-version dashboard redacts the preview and fences a delayed owner reply", () => {
-  const dashboard = (state: TripState, canViewEstimate: boolean) => {
-    const started = tripReducer(state, { type: "get/start" });
-    return tripReducer(started, { type: "get/received", generation: started.readGeneration,
-      snapshot: { ...snap(4), canViewEstimate, estimate: null } });
-  };
-  const privatePreview = { ...previewFor(4), estimate: { predictedBaseCredits: 11, observedFrom: "2026-11-27", origins: { fetched: 3 } } };
-  const owner = dashboard(initialState(TRIP), true);
-  const request = tripReducer(owner, { type: "preview/start" });
-  const delayed = { type: "preview/received", generation: request.previewGeneration, preview: privatePreview } as const;
-  const openPreview = tripReducer(request, delayed);
-  expect(openPreview.preview).toEqual(privatePreview);
-  const redacted = dashboard(openPreview, false);
-  expect(redacted.preview).toEqual(previewFor(4));
-  expect(canCommit(redacted)).toBe(true);
-  const lostWhilePending = dashboard(request, false);
-  expect(tripReducer(lostWhilePending, delayed).preview).toBeNull();
-  expect(tripReducer(dashboard(lostWhilePending, true), delayed).preview).toBeNull();
-  const visitor = tripReducer(dashboard(initialState(TRIP), false), { type: "preview/start" });
-  expect(tripReducer(visitor, { ...delayed, generation: visitor.previewGeneration }).preview).toEqual(previewFor(4));
-});

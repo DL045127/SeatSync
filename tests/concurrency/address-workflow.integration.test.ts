@@ -1,3 +1,5 @@
+import { publishPlanEdit, publishPlanParticipantChange, publishSavedPlanPreview, publishPreview } from "../../src/trips/preview.ts";
+import { getTripSnapshot, addRequest, editDriver } from "../../src/trips/service.ts";
 // Address workflow through real PostgreSQL (L-02/L-03 backend): create → register
 // → preview → commit → reload, with expected answers derived BY HAND from the
 // catalog's directed seconds in data/fixture-places.json:
@@ -13,10 +15,7 @@ import type { Pool } from "pg";
 import { createPool } from "../../src/db/pool.ts";
 import { searchLocations } from "../../src/locations/selection-service.ts";
 import { commitPreview } from "../../src/trips/commit.ts";
-import { publishPlanEdit, publishPlanParticipantChange, publishSavedPlanPreview } from "../../src/trips/preview.ts";
 import { __setFaultHook } from "../../src/trips/mutation.ts";
-import { ownerPreview as publishPreview, ownerSnapshot as getTripSnapshot } from "./helpers/workspace.ts";
-import { addRequest, editDriver } from "../../src/trips/service.ts";
 import {
   APP,
   SETUP,
@@ -35,7 +34,6 @@ let admin: Pool;
 
 beforeEach(async () => {
   env = useFixtureEnvironment();
-  vi.stubEnv("GROUPRIDE_TRAVEL_TIMES_MAX_AGE_DAYS", "0");
   await resetTestDatabase();
   pool = createPool(APP, 4);
   admin = createPool(SETUP, 1);

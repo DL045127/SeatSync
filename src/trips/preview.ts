@@ -37,7 +37,6 @@ import type { ProviderName } from "../locations/snapshot.ts";
 import type { Leg } from "../matching/address.ts";
 import { AddressEvidenceError } from "../matching/address.ts";
 import {
-  canShareTravelTimes,
   RoutingResultError,
   RoutingUnavailable,
   routingAdapterFor,
@@ -57,10 +56,8 @@ import { readPlanInput, readZoneRoster } from "./plan-input.ts";
 import { computeAddressPreview, matchSharedPickups, type AddressPreviewComputation } from "./address-preview.ts";
 import { assertPlanExclusions, filterPlanInput, hasPlanExclusions, readPlanExclusions } from "./plan-exclusions.ts";
 import * as repo from "./repository.ts";
-import { hasWorkspaceSession } from "../workspaces/service.ts";
 import {
-  isCoordinateCopy, missingTravelPairs, persistTravelBatch, readDatasetGeneration, readTravelTimes,
-  expandTripObservations, settledCoordinateObservations, travelTimeMaxAgeDays, travelTimeWriteBudgetMs, type TravelTimeWriteScope,
+  isCoordinateCopy, missingTravelPairs, expandTripObservations, settledCoordinateObservations,
 } from "./travel-times.ts";
 
 /**
@@ -94,7 +91,7 @@ export interface PreviewResponse {
     manual?: true;
     reopened?: true;
     exclusions?: PlanExclusions;
-    /** Address previews only: costs are in `costUnit` and `estimate` describes how they were observed. */
+    /** Address previews only. The HTTP handler omits the internal estimate summary. */
     locationMode?: "address";
     costUnit?: "detour_seconds";
     estimate?: EstimateSummary;
@@ -107,26 +104,25 @@ interface ResponseContext {
   facts: RosterFacts;
   stopOf?: ReadonlyMap<string, string>;
   /** Present for an address trip: its pinned provider and the CURRENT routing policy for it. */
-  address?: { provider: ProviderName; policyId: string; attribution: string; owner: boolean };
+  address?: { provider: ProviderName; policyId: string; attribution: string };
 }
 
-async function addressResponseContext(client: PoolClient, trip: repo.TripRow, secret?: string) {
+async function addressResponseContext(client: PoolClient, trip: repo.TripRow) {
   if (trip.location_mode !== "address") return undefined;
   const { provider, attribution } = venueOf(trip);
   const sources = await repo.listParticipantAttributions(client, trip.id);
   return { provider, attribution: addressAttribution(provider, [attribution, ...sources]).map(({ text, prefix }) => (prefix ?? "") + text).join(" · "),
-    policyId: routingPolicyFor(provider),
-    owner: await hasWorkspaceSession(client, trip.workspace_id, secret) };
+    policyId: routingPolicyFor(provider) };
 }
 
 const pickupCoordinates = z.tuple([z.number().min(-180).max(180), z.number().min(-90).max(90)]);
 
 async function responseContext(
-  client: PoolClient, trip: repo.TripRow, algorithm: string, secret?: string,
+  client: PoolClient, trip: repo.TripRow, algorithm: string,
 ): Promise<ResponseContext> {
   const shared = isSharedPickupAlgorithm(algorithm);
   const facts = await repo.listParticipantFacts(client, trip.id, shared);
-  const address = await addressResponseContext(client, trip, secret);
+  const address = await addressResponseContext(client, trip);
   if (!shared) return { facts, address };
 
   const passengers = facts.passengers.filter(row => row.active).map(({ id, active, coordinates }) => {
@@ -181,12 +177,11 @@ function toResponse(preview: repo.PreviewRow, context: ResponseContext, manual =
     body.locationMode = "address";
     body.costUnit = "detour_seconds";
     body.attribution = context.address.attribution;
-    const estimate = parseSummary(preview.summary, {
+    body.estimate = parseSummary(preview.summary, {
       routingPolicy: context.address.policyId,
       provider: context.address.provider,
       algorithmVersion: preview.algorithm_version,
     });
-    if (context.address.owner) body.estimate = estimate;
   }
   return { httpStatus: 200, body };
 }
@@ -256,10 +251,9 @@ export async function publishPreview(
   pool: Pool,
   tripIdRaw: string,
   deadline = new PreviewDeadline(),
-  workspaceSecret?: string,
 ): Promise<PreviewResponse> {
   try {
-    return await deadline.wait(publishPreviewInner(pool, tripIdRaw, deadline, workspaceSecret));
+    return await deadline.wait(publishPreviewInner(pool, tripIdRaw, deadline));
   } catch (error) {
     throw classifyUnkeyedFailure(error);
   }
@@ -269,7 +263,6 @@ async function publishPreviewInner(
   pool: Pool,
   tripIdRaw: string,
   deadline: PreviewDeadline,
-  workspaceSecret?: string,
   baseVersion?: number,
   requestedExclusions?: PlanExclusions,
 ): Promise<PreviewResponse> {
@@ -303,13 +296,11 @@ async function publishPreviewInner(
     let candidate: Map<string, Leg> | null | undefined;
     let coordinates = new Map<string, Leg>();
     let baselineKnown: Set<string> | undefined;
-    const workspaceLegs = new Map<string, Leg>();
-    let travelScope: TravelTimeWriteScope | undefined;
     let historicalPoints: AddressPoint[] = [];
     let hit: ResponseContext | undefined;
     if (existing) {
       // A stored hit is judged against the roster at its version before it is served.
-      hit = await responseContext(client, trip, existing.algorithm_version, workspaceSecret);
+      hit = await responseContext(client, trip, existing.algorithm_version);
     } else {
       if (provider) {
         const [drivers, requests] = await Promise.all([
@@ -325,36 +316,25 @@ async function publishPreviewInner(
         ({ legs: candidate, coordinates, historicalPoints } = await readReuseCandidate(
           client, tripId, trip.version, addressRoster, policyId, locationHistorySince,
         ));
-        const required = requiredPairs(addressRoster);
         if (livePolicy) baselineKnown = new Set(candidate?.keys());
         if (candidate) candidate = expandTripObservations(retentionPairs(addressRoster), coordinates, candidate);
-
-        const missing = missingTravelPairs(required, candidate ?? new Map());
-        const maxAgeDays = travelTimeMaxAgeDays();
-        if (missing.length && maxAgeDays > 0 && trip.workspace_id && workspaceSecret &&
-            canShareTravelTimes(provider) && await hasWorkspaceSession(client, trip.workspace_id, workspaceSecret)) {
-          travelScope = { workspaceId: trip.workspace_id, secret: workspaceSecret, tripId,
-            policyId, maxAgeDays, generation: await readDatasetGeneration(client) };
-          if (candidate) await readTravelTimes(client, travelScope, missing, workspaceLegs);
-        }
       } else {
         roster = await readZoneRoster(client, tripId);
       }
     }
-    return { version: trip.version, algorithm, existing, hit, roster, addressRoster, provider, livePolicy, candidate, coordinates, baselineKnown, workspaceLegs, travelScope, historicalPoints };
+    return { version: trip.version, algorithm, existing, hit, roster, addressRoster, provider, livePolicy, candidate, coordinates, baselineKnown, historicalPoints };
   }, deadline).catch(error => {
     releaseLookup?.();
     throw error;
   });
 
-  const { addressRoster, version, livePolicy, travelScope } = snapshot;
+  const { addressRoster, version, livePolicy } = snapshot;
   const candidate = snapshot.candidate ?? new Map<string, Leg>();
   const needsLive = livePolicy !== undefined && addressRoster &&
     missingTravelPairs(requiredPairs(addressRoster), candidate)
-      .some(({ from, to }) => !snapshot.workspaceLegs.has(legKey(from.id, to.id)));
+      .length > 0;
   let holder: Awaited<ReturnType<typeof acquireRouting>>;
   let covered: ReturnType<typeof retainForPublication> | undefined;
-  const observations: Parameters<typeof persistTravelBatch>[2][number][] = [];
   try {
     const immediate = observeVersion(tripId, version, needsLive || snapshot.candidate === null ? undefined : livePolicy)
       ?? new Map<string, Leg>();
@@ -377,7 +357,7 @@ async function publishPreviewInner(
         if (!trip) throw new TerminalBusinessError(404, "NOT_FOUND", "Trip not found.");
         if (trip.version !== version) throw stale(trip.version);
         const row = await repo.findPreviewByKey(client, tripId, version, snapshot.algorithm);
-        if (row) return toResponse(row, await responseContext(client, trip, row.algorithm_version, workspaceSecret));
+        if (row) return toResponse(row, await responseContext(client, trip, row.algorithm_version));
       }, deadline);
       if (winner) {
         notifyPublished(tripId, version, livePolicy);
@@ -409,11 +389,6 @@ async function publishPreviewInner(
         }
       }
     }
-    // A workspace estimate fills a hole only after all trip-local legs,
-    // including a confirmed no-route carried through handoff, are merged.
-    for (const [key, leg] of snapshot.workspaceLegs) {
-      if (!candidate.has(key)) candidate.set(key, leg);
-    }
     const controller = holder?.controller;
     const routingSignal = controller ? AbortSignal.any([
       controller.signal, deadline.signal, AbortSignal.timeout(Math.max(1, deadline.remaining() - 100)),
@@ -434,7 +409,6 @@ async function publishPreviewInner(
             signal: routingSignal,
             settled: holder?.settled,
             baselineKnown: snapshot.baselineKnown,
-            recordBatch: travelScope ? batch => { observations.push(...batch); } : undefined,
             policyId: routingPolicyFor(provider),
             // Built lazily: a rematch that needs no new observation never touches routing,
             // so it still publishes while routing is unavailable.
@@ -513,7 +487,7 @@ async function publishPreviewInner(
       }));
       // Whether inserted just now or published by a concurrent request, the row is checked the
       // same way before it is returned.
-      return toResponse(preview, await responseContext(client, trip, preview.algorithm_version, workspaceSecret));
+      return toResponse(preview, await responseContext(client, trip, preview.algorithm_version));
     }, deadline);
     if (livePolicy) notifyPublished(tripId, version, livePolicy);
     return published;
@@ -521,36 +495,30 @@ async function publishPreviewInner(
     covered?.release();
     holder?.release();
     releaseLookup?.();
-    // Optional SQL follows publication (or failure), including releasing the
-    // routing permit. Keep healthy writes visible to the next sequential
-    // request while leaving the chosen outcome enough time to be returned.
-    if (travelScope && observations.length && deadline.hasTime(travelTimeWriteBudgetMs + 300)) {
-      await persistTravelBatch(pool, travelScope, observations);
-    }
   }
 }
 
 /** Publish an edit as a new immutable preview. The saved plan changes only on commit. */
 export async function publishPlanEdit(
-  pool: Pool, tripIdRaw: string, rawBody: unknown, deadline = new PreviewDeadline(), workspaceSecret?: string,
+  pool: Pool, tripIdRaw: string, rawBody: unknown, deadline = new PreviewDeadline(),
 ): Promise<PreviewResponse> {
   try {
     const tripId = normalizeUuid(tripIdRaw);
     const edit = normalizePlanEdit(rawBody);
-    return await deadline.wait(writePlanEdit(pool, tripId, edit, deadline, workspaceSecret));
+    return await deadline.wait(writePlanEdit(pool, tripId, edit, deadline));
   } catch (error) {
     throw classifyUnkeyedFailure(error);
   }
 }
 
-function writePlanEdit(pool: Pool, tripId: string, edit: PlanEdit, deadline: PreviewDeadline, workspaceSecret?: string) {
+function writePlanEdit(pool: Pool, tripId: string, edit: PlanEdit, deadline: PreviewDeadline) {
   return withTransaction(pool, "write", async client => {
     await client.query("SELECT pg_advisory_xact_lock_shared($1::int, $2::int)", [...datasetLock]);
     await assertDataset(client);
     const trip = await repo.lockTrip(client, tripId);
     if (!trip) throw new TerminalBusinessError(404, "NOT_FOUND", "Trip not found.");
     const { source, algorithm } = await readEditablePreview(client, trip, edit.baseVersion, edit.previewId);
-    const context = await responseContext(client, trip, algorithm, workspaceSecret);
+    const context = await responseContext(client, trip, algorithm);
     const previous = readPreviewResult(source.optimal_result, isSharedPickupAlgorithm(source.algorithm_version));
     assertResultMatchesRoster(previous, context.facts, "source plan");
     const exclusions = readPlanExclusions(source.optimal_result);
@@ -596,27 +564,27 @@ async function readEditablePreview(client: PoolClient, trip: repo.TripRow, baseV
 }
 
 export async function publishPlanParticipantChange(
-  pool: Pool, tripIdRaw: string, rawBody: unknown, deadline = new PreviewDeadline(), workspaceSecret?: string,
+  pool: Pool, tripIdRaw: string, rawBody: unknown, deadline = new PreviewDeadline(),
 ): Promise<PreviewResponse> {
   try {
     const tripId = normalizeUuid(tripIdRaw);
     const request = normalizePlanParticipantRequest(rawBody);
     if ("exclusions" in request) {
       const { baseVersion, exclusions } = request;
-      const quote = await deadline.wait(publishPreviewInner(pool, tripId, deadline, workspaceSecret, baseVersion, exclusions));
+      const quote = await deadline.wait(publishPreviewInner(pool, tripId, deadline, baseVersion, exclusions));
       if (!hasPlanExclusions(exclusions)) return quote;
       return await deadline.wait(rematchPlanParticipants(pool, tripId, {
         ...request, previewId: quote.body.previewId,
-      }, deadline, workspaceSecret));
+      }, deadline));
     }
-    return await deadline.wait(rematchPlanParticipants(pool, tripId, request, deadline, workspaceSecret));
+    return await deadline.wait(rematchPlanParticipants(pool, tripId, request, deadline));
   } catch (error) {
     throw classifyUnkeyedFailure(error);
   }
 }
 
 async function rematchPlanParticipants(pool: Pool, tripId: string,
-  change: PlanParticipantChange | (PlanParticipantSelection & { previewId: string }), deadline: PreviewDeadline, secret?: string,
+  change: PlanParticipantChange | (PlanParticipantSelection & { previewId: string }), deadline: PreviewDeadline,
 ) {
   const { baseVersion, previewId } = change;
   const snapshot = await withTransaction(pool, "read", async client => {
@@ -625,7 +593,7 @@ async function rematchPlanParticipants(pool: Pool, tripId: string,
     const trip = await repo.readTrip(client, tripId);
     if (!trip) throw new TerminalBusinessError(404, "NOT_FOUND", "Trip not found.");
     const { source, algorithm } = await readEditablePreview(client, trip, baseVersion, previewId);
-    const context = await responseContext(client, trip, algorithm, secret);
+    const context = await responseContext(client, trip, algorithm);
     const before = readPlanExclusions(source.optimal_result);
     const previous = readPreviewResult(source.optimal_result, isSharedPickupAlgorithm(algorithm));
     assertResultMatchesRoster(previous, context.facts, "source plan");
@@ -684,24 +652,24 @@ async function rematchPlanParticipants(pool: Pool, tripId: string,
     const preview = existing ?? await repo.insertPreview(client, {
       tripId, baseVersion, algorithmVersion: algorithm, selectionKey, optimalResult: { ...optimal, exclusions }, greedyResult: greedy, address,
     });
-    return toResponse(preview, await responseContext(client, trip, algorithm, secret), true);
+    return toResponse(preview, await responseContext(client, trip, algorithm), true);
   }, deadline);
 }
 
 /** Open the committed pairs in a new, editable preview at the current trip version. */
 export async function publishSavedPlanPreview(
-  pool: Pool, tripIdRaw: string, rawBody: unknown, deadline = new PreviewDeadline(), workspaceSecret?: string,
+  pool: Pool, tripIdRaw: string, rawBody: unknown, deadline = new PreviewDeadline(),
 ): Promise<PreviewResponse> {
   try {
     const tripId = normalizeUuid(tripIdRaw);
     const { baseVersion } = normalizePlanVersion(rawBody);
-    const first = await deadline.wait(writeSavedPlanPreview(pool, tripId, baseVersion, deadline, workspaceSecret));
+    const first = await deadline.wait(writeSavedPlanPreview(pool, tripId, baseVersion, deadline));
     if (first) return first;
 
     // A historical address algorithm needs a current quote. The automatic
     // publisher obtains it, but the saved pairs still determine the draft.
-    await deadline.wait(publishPreviewInner(pool, tripId, deadline, workspaceSecret, baseVersion));
-    const result = await deadline.wait(writeSavedPlanPreview(pool, tripId, baseVersion, deadline, workspaceSecret));
+    await deadline.wait(publishPreviewInner(pool, tripId, deadline, baseVersion));
+    const result = await deadline.wait(writeSavedPlanPreview(pool, tripId, baseVersion, deadline));
     if (!result) throw new StoredDataError("The current quote disappeared while opening the saved plan.");
     return result;
   } catch (error) {
@@ -709,7 +677,7 @@ export async function publishSavedPlanPreview(
   }
 }
 
-function writeSavedPlanPreview(pool: Pool, tripId: string, baseVersion: number, deadline: PreviewDeadline, workspaceSecret?: string) {
+function writeSavedPlanPreview(pool: Pool, tripId: string, baseVersion: number, deadline: PreviewDeadline) {
   return withTransaction(pool, "write", async client => {
     await client.query("SELECT pg_advisory_xact_lock_shared($1::int, $2::int)", [...datasetLock]);
     await assertDataset(client);
@@ -724,7 +692,7 @@ function writeSavedPlanPreview(pool: Pool, tripId: string, baseVersion: number, 
     const algorithm = expectedAlgorithm(trip);
     const selectionKey = createHash("sha256").update(JSON.stringify(["reopen-saved", source.id])).digest("hex");
     const existing = await repo.findPreviewByKey(client, tripId, baseVersion, algorithm, selectionKey);
-    const context = await responseContext(client, trip, algorithm, workspaceSecret);
+    const context = await responseContext(client, trip, algorithm);
     if (existing) {
       const response = toResponse(existing, context, source.manually_edited);
       response.body.reopened = true;

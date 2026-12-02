@@ -1,3 +1,4 @@
+import { getTripSnapshot, editDriver } from "../../src/trips/service.ts";
 // Checkpoint B3 against real PostgreSQL: L-11 (malformed reuse candidates, policy change, routing
 // disabled) and L-12 (response and SQL allowlists at the maximum roster, a policy upgrade, corrupt
 // evidence at commit and at reuse). Numbers are derived by hand from the routing double's seconds
@@ -7,9 +8,8 @@ import { vi, afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { Pool, QueryResult } from "pg";
 import { createPool } from "../../src/db/pool.ts";
 import { commitPreview } from "../../src/trips/commit.ts";
-import { ownerPreview as publishPreview, ownerSnapshot as getTripSnapshot } from "./helpers/workspace.ts";
+import { publishPreview } from "../../src/trips/preview.ts";
 import { addressCounters, resetAddressCounters } from "../../src/trips/address-metrics.ts";
-import { editDriver } from "../../src/trips/service.ts";
 import {
   APP,
   SETUP,
@@ -34,7 +34,6 @@ let routing: RoutingDouble | undefined;
 
 beforeEach(async () => {
   env = useFixtureEnvironment();
-  vi.stubEnv("GROUPRIDE_TRAVEL_TIMES_MAX_AGE_DAYS", "0");
   await resetTestDatabase();
   pool = createPool(APP, 4);
   admin = createPool(SETUP, 1);
@@ -238,7 +237,7 @@ describe("L-12: the serialized responses, the SQL, and the policy upgrade", () =
     expect(keysOf(cold.estimate!)).toEqual(["costUnit", "legs", "observedFrom", "observedTo", "origins", "predictedBaseCredits", "provider", "requests", "routingPolicy", "version"]);
     expect(keysOf(cold.estimate!.legs)).toEqual(["fetched", "local", "required", "reused"]);
     expect(keysOf(commit as object)).toEqual(["costUnit", "matchedCount", "mutationVersion", "operation", "previewId", "totalCost"]);
-    expect(keysOf(dashboard)).toEqual(["algorithmVersion", "assignments", "canViewEstimate", "committedPreviewId", "costUnit", "departAt", "destinationLabel", "drivers", "estimate", "id", "inviteId", "locationMode", "name", "planManuallyEdited", "planVersion", "requests", "status", "stopCharges", "totals", "venue", "version"]);
+    expect(keysOf(dashboard)).toEqual(["algorithmVersion", "assignments", "committedPreviewId", "costUnit", "departAt", "destinationLabel", "drivers", "estimate", "id", "inviteId", "locationMode", "name", "planManuallyEdited", "planVersion", "requests", "status", "stopCharges", "totals", "venue", "version"]);
     expect(dashboard.planManuallyEdited).toBe(false);
     expect(dashboard.inviteId).toMatch(/^[0-9a-f-]{36}$/);
     expect(dashboard.inviteId).not.toBe(dashboard.id);

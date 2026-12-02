@@ -32,15 +32,9 @@ interface AdapterOptions {
   limit?: GeoapifyRateLimit;
 }
 
-const loopbackAdapters = new WeakSet<RoutingAdapter>();
-
-export function isLoopbackRoutingAdapter(adapter: RoutingAdapter): boolean {
-  return loopbackAdapters.has(adapter);
-}
-
 export function geoapifyRoutingAdapter(options: AdapterOptions = {}): RoutingAdapter {
   const limit = options.limit ?? processLimit;
-  const adapter: RoutingAdapter = {
+  return {
     provider: "geoapify",
     policyId: GEOAPIFY_POLICY_ID,
     async fetchLegs(pairs, request) {
@@ -86,8 +80,4 @@ export function geoapifyRoutingAdapter(options: AdapterOptions = {}): RoutingAda
       }
     },
   };
-  if (options.endpoint && ["127.0.0.1", "[::1]"].includes(new URL(options.endpoint).hostname)) {
-    loopbackAdapters.add(adapter);
-  }
-  return adapter;
 }

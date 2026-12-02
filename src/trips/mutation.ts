@@ -7,7 +7,6 @@
 // a terminal domain rejection can be rolled back while the key is still
 // finalized with a `not_applied` receipt.
 
-import { lockSavedPlaceAttachment, type SavedPlaceAttachment } from "../locations/saved-places.ts";
 import type { Pool, PoolClient } from "pg";
 import {
   OutcomeUnknown,
@@ -44,7 +43,6 @@ interface ReceiptRow {
 export interface AppliedResult {
   httpStatus: number;
   body: unknown;
-  savedPlace?: Omit<SavedPlaceAttachment, "transactionId">;
 }
 
 export interface MutationRequest {
@@ -58,7 +56,6 @@ export interface MutationResponse {
   httpStatus: number;
   body: unknown;
   replayed: boolean;
-  savedPlace?: SavedPlaceAttachment;
 }
 
 /**
@@ -249,14 +246,13 @@ export async function runKeyedMutation<L = undefined>(
 
     // Success: persist the applied receipt atomically with the business writes.
     await fault("before-receipt-insert", client);
-    const transactionId = await insertReceipt(client, {
+    await insertReceipt(client, {
       requestKey: request.requestKey,
       fingerprint,
       outcome: "applied",
       httpStatus: applied.httpStatus,
       responseJson: applied.body,
-    }, applied.savedPlace !== undefined);
-    if (applied.savedPlace) await lockSavedPlaceAttachment(client, applied.savedPlace);
+    });
     await fault("before-success-commit", client);
     await commitOrClassify(client);
     committed = true;
@@ -264,10 +260,7 @@ export async function runKeyedMutation<L = undefined>(
     // committing but the client losing the delivered result (the receipt is
     // durable and must resolve by replay).
     await fault("after-success-commit", client);
-    const { savedPlace, ...result } = applied;
-    return { ...result, replayed: false,
-      ...(savedPlace && transactionId ? { savedPlace: { ...savedPlace, transactionId } } : {}),
-    };
+    return { ...applied, replayed: false };
   } catch (error) {
     discard = true;
     // If a receipt already committed, the outcome is durable; a later fault
@@ -421,16 +414,13 @@ async function insertReceipt(
     httpStatus: number;
     responseJson: unknown;
   },
-  returnTransactionId = false,
-): Promise<string | undefined> {
-  const result = await client.query<{ transaction_id: string }>(
+): Promise<void> {
+  await client.query(
     `INSERT INTO mutation_receipts
        (request_key, request_fingerprint, outcome, http_status, response_json)
-     VALUES ($1, $2, $3, $4, $5::jsonb)
-     ${returnTransactionId ? "RETURNING pg_current_xact_id()::text AS transaction_id" : ""}`,
+     VALUES ($1, $2, $3, $4, $5::jsonb)`,
     [r.requestKey, r.fingerprint, r.outcome, r.httpStatus, JSON.stringify(r.responseJson)],
   );
-  return result.rows[0]?.transaction_id;
 }
 
 /**

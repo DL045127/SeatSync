@@ -4,6 +4,14 @@
 
 [Section 12](#12-proposed-route-based-pickup-cost) proposes replacing per-pair address costs with route-based pickup costs. It is not implemented.
 
+## Current organizer access and reuse
+
+The organizer bookmarks a private trip URL and shares the separate guest invitation. New trips are created without a workspace session and existing trip links, previews, and saved plans remain usable. The app no longer issues or accepts organizer workspace credentials, offers organizer saved places, or reads or writes cross-trip driving-time estimates. Section 13 records the earlier workspace design. The guest place pass in section 13.10 still uses its own credential and provider and expiry checks.
+
+Address search and detour calculations still work in fixture and live modes. Compatible previews on the same trip can reuse directed driving times. The organizer dashboard displays detours and attribution. The HTTP trip and preview endpoints omit detailed estimate diagnostics, while the server retains and validates stored evidence and summaries for matching, verification and compatible reloads.
+
+This change leaves old workspace tables and trip associations in place without an automatic purge. The existing explicit offline reset of a designated demo or test database clears them. No existing migrations were changed.
+
 ## 1. Product and boundaries
 
 An organizer creates an address-based trip by searching for a venue, confirming its address, and entering the departure time with an explicit UTC offset. For each driver, the organizer confirms a starting address, seats offered, and maximum extra driving time for an individual pickup. For each passenger, the organizer confirms a pickup address. The preview shows named pairings, unassigned passengers, and estimated extra driving minutes. Saving and reloading reproduces the reviewed assignments and estimates. The same workflow applies in another U.S. city without importing a city catalog.
