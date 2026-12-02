@@ -17,7 +17,7 @@ The selected design is one Next.js application with PostgreSQL, explicit SQL tra
 
 ## Setup and demonstration
 
-Use Node `24.22.3` (see `.node-version`), npm, and a running Docker engine with Compose. On a Mac with Homebrew `node@24`, select it for the current shell with `export PATH="$(brew --prefix node@24)/bin:$PATH"`. Copy `.env.example` to `.env` if the file does not exist. The checked-in credentials are for disposable local demo and test databases on port 55432.
+Use Node `26.14.0` (see `.node-version`), npm, and a running Docker engine with Compose. In a new terminal, run `node --version` to confirm Node 26. On a Mac where Homebrew already provides the default `node`, use `brew upgrade node` to update an older installation. Copy `.env.example` to `.env` if the file does not exist. The checked-in credentials are for disposable local demo and test databases on port 55432.
 
 From a fresh checkout, install the locked dependencies before running the setup and matching checks:
 
@@ -89,7 +89,7 @@ If a departure reply is interrupted, reopen that guest’s private link in the s
 
 ### Run the invitation demo
 
-Use Node 24. With the database running, start a production app in one terminal. If a development server is already using port 3000, stop it first.
+Use Node 26. With the database running, start a production app in one terminal. If a development server is already using port 3000, stop it first.
 
 ```sh
 npm run build
@@ -127,13 +127,13 @@ Verified commands for this checkpoint (Node 24, the local test database): `npm r
 
 ### Address preview checks on loopback (checkpoint C)
 
-With Node 24, PostgreSQL running and the designated `groupride_test` database free, run `npm run test:concurrency -- geoapify.integration` for the matrix adapter, concurrent previews and publication deadlines. The tests start their own counting HTTP stub with fictional coordinates and a dummy key. The ISSUE-076–081 cases cover successive edits, both publication orders for overlapping zero-seat previews, seat restoration with routing disabled, and recovery from a malformed provider retry date. `npm run test:e2e` builds the production app and exercises the organizer’s waiting, Retry and Save controls in Chromium.
+With Node 26, PostgreSQL running and the designated `groupride_test` database free, run `npm run test:concurrency -- geoapify.integration` for the matrix adapter, concurrent previews and publication deadlines. The tests start their own counting HTTP stub with fictional coordinates and a dummy key. The ISSUE-076–081 cases cover successive edits, both publication orders for overlapping zero-seat previews, seat restoration with routing disabled, and recovery from a malformed provider retry date. `npm run test:e2e` builds the production app and exercises the organizer’s waiting, Retry and Save controls in Chromium.
 
 After the production build, `npm run eval:responsiveness -- --address` resets the designated test database and measures a separate trip’s GET/PATCH latency during 100 address previews. It writes [the L-17 results](eval/l17-responsiveness.json). For the interactive address demo, continue to select `fixture`. Live search and pilot setup are in checkpoint D.
 
 ### Checkpoint D pilot rehearsal
 
-With Node 24 and the designated PostgreSQL test database free, run `npm run test:concurrency -- live-search` for the offline rehearsal. It checks signed and stored addresses for fractional, hyphenated and grid numbers, trailing apartments, competing addresses with city and state, and numeric venue names. The ambiguity cases add and remove an exact venue while keeping two unrelated buildings in the reply. They check that only a building with both the requested number and street can be selected. The same suite saves single highway addresses, including `24 N TX-35 Frontage Road` and `24 N OR-99 Frontage Road`, and asks for clarification before dispatch when a comma and “or” join two addresses. It also saves searches with an attached city or ZIP and checks that conflicting provider records cannot supply the missing locality. The Miami cases distinguish `FL 33101` from a floor and verify the saved building when the query ends in a state, ZIP or US country label. They include replies that supply only a state name or only a code. The search rehearsal also checks suite-like city names, contradictory provider state fields, and city-plus-ZIP searches where the city is also a state name. Run `npm run test:unit -- location-query` for the paired-address and postal-alias regression tables. The live-search rehearsal also covers the five-second deadline across pool and provider waits, cancellation, and the seat reduction, rematch, save, replay and reload workflow. Run `npm run test:concurrency -- provider-privacy` to check synthetic markers against Next.js fetch tracing and full-URL development logs for both provider operations. The L-18 case in `npm run test:e2e` checks the pre-entry routing disclosure and attribution on suggestions, previews and saved plans. The ISSUE-084 Chromium case checks that a user can clarify the building and select again.
+With Node 26 and the designated PostgreSQL test database free, run `npm run test:concurrency -- live-search` for the offline rehearsal. It checks signed and stored addresses for fractional, hyphenated and grid numbers, trailing apartments, competing addresses with city and state, and numeric venue names. The ambiguity cases add and remove an exact venue while keeping two unrelated buildings in the reply. They check that only a building with both the requested number and street can be selected. The same suite saves single highway addresses, including `24 N TX-35 Frontage Road` and `24 N OR-99 Frontage Road`, and asks for clarification before dispatch when a comma and “or” join two addresses. It also saves searches with an attached city or ZIP and checks that conflicting provider records cannot supply the missing locality. The Miami cases distinguish `FL 33101` from a floor and verify the saved building when the query ends in a state, ZIP or US country label. They include replies that supply only a state name or only a code. The search rehearsal also checks suite-like city names, contradictory provider state fields, and city-plus-ZIP searches where the city is also a state name. Run `npm run test:unit -- location-query` for the paired-address and postal-alias regression tables. The live-search rehearsal also covers the five-second deadline across pool and provider waits, cancellation, and the seat reduction, rematch, save, replay and reload workflow. Run `npm run test:concurrency -- provider-privacy` to check synthetic markers against Next.js fetch tracing and full-URL development logs for both provider operations. The L-18 case in `npm run test:e2e` checks the pre-entry routing disclosure and attribution on suggestions, previews and saved plans. The ISSUE-084 Chromium case checks that a user can clarify the building and select again.
 
 Search for a venue such as `Studio 54 Theater` or `7-Eleven` by name. If the picker asks whether you meant a venue whose name also looks like a numbered street, put the exact venue name in double quotes. Any city and state follow the closing quote, as in `"F45 Training", Austin, TX`.
 
@@ -182,7 +182,7 @@ To check concurrent saves, open the same organizer URL in two browser profiles a
 
 ## Reproduce the offline reuse measurements
 
-Use Node 24, the local Compose database, the test URLs from `.env` and Playwright Chromium. Prepare the designated test database with `npm run db:migrate -- test`. Build the current app with `npm run build`.
+Use Node 26, the local Compose database, the test URLs from `.env` and Playwright Chromium. Prepare the designated test database with `npm run db:migrate -- test`. Build the current app with `npm run build`.
 
 ```sh
 node --import tsx scripts/eval-reuse-search.ts
@@ -207,7 +207,7 @@ Run `npm run test:concurrency -- guest-passes` and `npm run test:e2e -- --grep '
 
 ### Run the offline shared-pickup benchmark
 
-With Node 24 and the pinned dev dependencies installed, run `npm run test:matching` for the exhaustive-oracle, shared-origin, timeout and benchmark exit checks. Run `npm run eval:shared-pickup` for 100 attempts per workload family. The benchmark uses fictional inputs, reports proof rates and latency for cold and warm workers, exercises contention, and models retry credits with the matrix planner. It uses local WebAssembly and needs no database or Geoapify key. The benchmark prints all family results and retry costs, then exits with status 1 if any required proof-rate or latency target fails. `npm run eval:shared-pickup -- 1` runs a one-sample smoke check with the same exit behavior. [Checkpoint evidence](docs/EVIDENCE.md#shared-pickup-checkpoint-1-benchmark-corrections)
+With Node 26 and the pinned dev dependencies installed, run `npm run test:matching` for the exhaustive-oracle, shared-origin, timeout and benchmark exit checks. Run `npm run eval:shared-pickup` for 100 attempts per workload family. The benchmark uses fictional inputs, reports proof rates and latency for cold and warm workers, exercises contention, and models retry credits with the matrix planner. It uses local WebAssembly and needs no database or Geoapify key. The benchmark prints all family results and retry costs, then exits with status 1 if any required proof-rate or latency target fails. `npm run eval:shared-pickup -- 1` runs a one-sample smoke check with the same exit behavior. [Checkpoint evidence](docs/EVIDENCE.md#shared-pickup-checkpoint-1-benchmark-corrections)
 
 ### Verify shared-pickup coordinate evidence
 
@@ -221,7 +221,7 @@ Run `npm run test:concurrency -- shared-pickup` with the designated local test d
 
 With the designated test database free, run `GROUPRIDE_MEASURE_SHARED_PICKUP=1 npm run test:concurrency -- shared-pickup-loopback`. The retry probe compares a cold control with timed-out attempts followed by a retry with retained or unavailable observations. The timing run makes 100 fresh Preview calls per workload family through the actual route handler and a counting loopback matrix adapter. The run checks seed fingerprints and loads independently proved objectives before timing any requests. The output records expected and observed coverage and cost, along with request shapes, predicted base credits, proof rates and latency. Allow a few minutes for the timed run. Without the environment setting, the suite runs the retry probe, the distinct seed 0 regression and the two objective controls. Set `GROUPRIDE_MEASURE_SHARED_PICKUP=no-route` to run the 100-seed tight-capacity negative control, which must exit nonzero with zero verified previews. [Checkpoint evidence](docs/EVIDENCE.md#shared-pickup-checkpoint-4-integrated-verification)
 
-The reference table is checked in. To regenerate it when the fictional workloads change, install `ortools==9.14.6206` into an isolated Python environment. Use Node 24 to emit the workloads, then use OR-Tools to prove their objectives:
+The reference table is checked in. To regenerate it when the fictional workloads change, install `ortools==9.14.6206` into an isolated Python environment. Use Node 26 to emit the workloads, then use OR-Tools to prove their objectives:
 
 ```sh
 node scripts/shared-pickup/reference-inputs.ts > /tmp/groupride-shared-pickup-inputs.jsonl

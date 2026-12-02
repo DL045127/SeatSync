@@ -44,7 +44,7 @@ Names/zones are immutable after registration. Driver cancellation and passenger 
 
 ## 3. Stack and module boundaries
 
-Target Node.js 24 LTS, Next.js 16, React 19, TypeScript strict mode, PostgreSQL 18, npm, and Docker Compose. Use `pg` for parameterized SQL, Zod for request contracts, Vitest for unit/integration checks, and `tsx` for scripts. Plain CSS/CSS modules are sufficient. Add Playwright for the core browser checks when feasible; otherwise retain exact manual reproduction steps. Pin compatible exact dependency versions, runtime patch, and database image during E0 and verify a clean build. [Node releases](https://nodejs.org/en/about/previous-releases), [Next.js setup](https://nextjs.org/docs/app/getting-started/installation).
+Target Node.js 26 LTS, Next.js 16, React 19, TypeScript strict mode, PostgreSQL 18, npm, and Docker Compose. Use `pg` for parameterized SQL, Zod for request contracts, Vitest for unit/integration checks, and `tsx` for scripts. Plain CSS/CSS modules are sufficient. Add Playwright for the core browser checks when feasible; otherwise retain exact manual reproduction steps. Pin compatible exact dependency versions, runtime patch, and database image and verify a clean build when changing them. [Node releases](https://nodejs.org/en/about/previous-releases), [Next.js setup](https://nextjs.org/docs/app/getting-started/installation).
 
 ```mermaid
 flowchart LR

@@ -1,4 +1,4 @@
-// From the repository root on Node 24 with locked dependencies installed:
+// From the repository root on Node 26 with locked dependencies installed:
 // node --import tsx scripts/shared-pickup/check-contribution.ts
 // For the before run, copy this unchanged file into the same path in a
 // checkout of 5897bed. The fixed roster and catalog use no random seed.

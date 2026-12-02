@@ -113,7 +113,10 @@ export class SharedPickupRunner {
           this.activeWorker, false);
         this.runNext();
       });
-      worker.on("error", error => this.workerFailed(worker, error.message));
+      worker.on("error", error => {
+        const message = error instanceof Error ? error.message : "Solver worker failed.";
+        this.workerFailed(worker, message);
+      });
       worker.on("exit", code => this.workerFailed(worker, `Worker exited with code ${code}.`));
       worker.unref();
     }

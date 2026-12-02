@@ -9,7 +9,7 @@
 // duration, cache hits, and event-loop delay — server-internal facts a
 // black-box HTTP client cannot see. The eval route drains these records.
 
-import { monitorEventLoopDelay, type IntervalHistogram } from "node:perf_hooks";
+import { monitorEventLoopDelay } from "node:perf_hooks";
 import type { MatrixPrediction } from "../routing/matrix.ts";
 
 export interface PreviewTelemetryRecord {
@@ -20,7 +20,7 @@ export interface PreviewTelemetryRecord {
 
 let enabled = false;
 let records: PreviewTelemetryRecord[] = [];
-let loopDelay: IntervalHistogram | undefined;
+let loopDelay: ReturnType<typeof monitorEventLoopDelay> | undefined;
 
 /** Enabled once at server start for the eval build; no-op otherwise. */
 export function enablePreviewTelemetry(): void {
