@@ -229,6 +229,20 @@ The student asked for toggle switches in place of the roster action buttons. Thi
 
 Dashboard blob `3a1278d` gives each switch a stable name and checked state. Stylesheet blob `8b22d5f` shows the state through track color and thumb position. Switches remain focusable during a draft update and use the native button for keyboard activation. Lint, typecheck, production build, and `git diff --check` passed. Three focused Chromium workflows passed, including Space activation, focus retention, and saved-state restoration. Rebuilt and restarted the local app on port 3000. A live 390px check verified thumb movement from a tap and an identical saved snapshot after the draft change. Student inspection is pending.
 
+### Participant choices before Preview
+
+The student asked to enable roster switches before a preview is open. The bounded change stages choices in the current tab, submits them together for the first preview, and retains immediate rematching once a preview is open. Student inspection is pending.
+
+Dashboard blob `71697b2` enables the switches before Preview and filters staged choices to the current active roster. Reducer blob `493bc91` consumes the choices only for an accepted preview. Preview blob `8d30caa` validates the staged IDs and version before using the existing quote and filtered rematch path. The original empty-body Preview remains available for the default selection.
+
+Lint, typecheck, production build, and `git diff --check` passed. Unit tests passed 488 checks, focused PostgreSQL passed 52, and four production Chromium workflows passed. The browser staged multiple switches, restored one before Preview, sent no request during staging, sent one batch to open Preview, and still rematched when a switch changed in an open preview. PostgreSQL rejected stale versions and foreign IDs before publication and matched only the selected address roster. Started the updated demo on port 3000. Live Chromium staged a switch, applied it using a cached quote, and confirmed that the saved snapshot stayed the same. Student inspection is pending.
+
+### Text-free roster switches
+
+The student asked to remove the visible text from the roster switches. The bounded change uses the existing track and thumb for the visible control and retains accessible names. Student inspection is pending.
+
+Dashboard blob `59727f8` removes the visible Include text, and stylesheet blob `fb7a8ec` drops its spacing. Lint, typecheck, production build, and `git diff --check` passed. The production Chromium participant-toggle workflow passed. Rebuilt and restarted the demo on port 3000. A live 390px Chromium check found text-free switches with accessible names and toggled both roles with Space. Student inspection is pending.
+
 ### Guest self-withdrawal
 
 The student requested that participants who register through an invite be able to leave on their own. Give new guest registrations a private link and reuse the existing withdrawal, plan invalidation, and same-key recovery rules. Verify that the shared invite alone grants no removal access. Student inspection is pending.

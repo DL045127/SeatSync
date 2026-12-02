@@ -111,17 +111,37 @@ test("participant toggles rematch Preview and retain exclusions in a reopened sa
   const passengers = page.getByRole("region", { name: "Passengers", exact: true });
   const eliSwitch = drivers.getByRole("switch", { name: "Include driver Eli in preview" });
   const patSwitch = passengers.getByRole("switch", { name: "Include passenger Pat in preview" });
+  const alexSwitch = passengers.getByRole("switch", { name: "Include passenger Alex in preview" });
+  const matchRequests: string[] = [];
+  page.on("request", request => {
+    if (request.method() === "POST" && request.url().includes("/match/")) matchRequests.push(new URL(request.url()).pathname);
+  });
 
-  await expect(eliSwitch).toBeDisabled();
-  await expect(patSwitch).toBeDisabled();
-  await page.getByRole("button", { name: "Preview", exact: true }).click();
   await expect(eliSwitch).toBeEnabled();
   await expect(eliSwitch).toBeChecked();
   await expect(patSwitch).toBeChecked();
   await eliSwitch.press("Space");
+  await patSwitch.click();
+  await alexSwitch.click();
+  await expect(alexSwitch).not.toBeChecked();
+  await alexSwitch.click();
+  await expect(alexSwitch).toBeChecked();
+  await expect(previewCards).toHaveCount(0);
+  expect(matchRequests).toEqual([]);
+  const firstRequest = page.waitForRequest(req => req.method() === "POST" && req.url().endsWith("/match/participants"));
+  await page.getByRole("button", { name: "Preview", exact: true }).click();
+  expect((await firstRequest).postDataJSON()).toMatchObject({
+    exclusions: { driverIds: [expect.any(String)], passengerIds: [expect.any(String)] },
+  });
   await expect(eliSwitch).not.toBeChecked();
-  await expect(eliSwitch).toBeFocused();
+  await expect(previewCards.getByRole("article", { name: "Dana" })).toContainText("Alex");
   await expect(previewCards.getByRole("article", { name: "Eli" })).toHaveCount(0);
+  await expect(page.getByTestId("preview-excluded")).toHaveText("Excluded: Eli, Pat");
+  expect(matchRequests).toHaveLength(1);
+
+  await patSwitch.press("Space");
+  await expect(patSwitch).toBeChecked();
+  await expect(patSwitch).toBeFocused();
   await expect(page.getByTestId("preview-unassigned")).toHaveText("Unassigned: Alex");
   await patSwitch.click();
   await expect(patSwitch).not.toBeChecked();
@@ -132,10 +152,10 @@ test("participant toggles rematch Preview and retain exclusions in a reopened sa
   await expect(page.getByTestId("saved-excluded")).toHaveText("Excluded: Eli, Pat");
   await page.reload();
   await expect(page.getByTestId("saved-excluded")).toHaveText("Excluded: Eli, Pat");
-  await expect(eliSwitch).toBeDisabled();
-  await expect(patSwitch).toBeDisabled();
-  await expect(eliSwitch).not.toBeChecked();
-  await expect(patSwitch).not.toBeChecked();
+  await expect(eliSwitch).toBeEnabled();
+  await expect(patSwitch).toBeEnabled();
+  await expect(eliSwitch).toBeChecked();
+  await expect(patSwitch).toBeChecked();
   await expect(page.getByRole("button", { name: "Edit driver Eli" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Edit passenger Pat" })).toBeVisible();
   await page.getByRole("button", { name: "Edit saved plan" }).click();

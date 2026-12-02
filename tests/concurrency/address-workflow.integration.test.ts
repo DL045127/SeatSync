@@ -57,6 +57,15 @@ test("participant toggles rematch shared pickups offline and saved exclusions su
   const riders = [];
   for (const name of ["Alex", "Casey", "Pat"]) riders.push(await registerPassenger(pool, tripId, name, "Pickup Alpha"));
   const [excludedId, ...includedIds] = riders.sort();
+  const { version } = (await getTripSnapshot(pool, tripId))!;
+  const staged = { baseVersion: version, exclusions: { driverIds: [dana], passengerIds: [excludedId] } };
+  await expect(publishPlanParticipantChange(pool, tripId, { ...staged, baseVersion: version - 1 }))
+    .rejects.toMatchObject({ code: "STALE_VERSION", currentVersion: version });
+  await expect(publishPlanParticipantChange(pool, tripId, { ...staged, exclusions: { ...staged.exclusions, driverIds: [key()] } }))
+    .rejects.toMatchObject({ httpStatus: 422, code: "INVALID_INPUT" });
+  expect((await admin.query("SELECT 1 FROM match_previews WHERE trip_id = $1", [tripId])).rowCount).toBe(0);
+  const { body: firstDraft } = await publishPlanParticipantChange(pool, tripId, staged);
+  expect(firstDraft).toMatchObject({ exclusions: staged.exclusions, optimal: { matchedCount: 1, totalCost: 18 } });
   const { body: initial } = await publishPreview(pool, tripId);
   expect(initial.optimal).toMatchObject({ matchedCount: 3, totalCost: 248 });
   vi.stubEnv("GROUPRIDE_ADDRESS_PROVIDER", "off");

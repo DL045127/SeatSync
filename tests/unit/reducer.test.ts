@@ -252,6 +252,21 @@ describe("preview acceptance equality (baseVersion == snapshot.version == floor)
 });
 
 describe("L-17: generations own pending, retry and save", () => {
+  it("consumes staged participant choices only when a current preview is accepted", () => {
+    const snapshot = receiveGet(initialState(TRIP), 5);
+    const staged = tripReducer(snapshot, { type: "participant/stage", role: "driver", participantId: "driver", excluded: true });
+    expect(staged.stagedExclusions).toEqual({ driverIds: ["driver"], passengerIds: [] });
+    const requested = tripReducer(staged, { type: "preview/start" });
+    const failed = tripReducer(requested, { type: "preview/failed", generation: requested.previewGeneration });
+    expect(failed.stagedExclusions).toEqual(staged.stagedExclusions);
+    const retry = tripReducer(failed, { type: "preview/start" });
+    const late = tripReducer(retry, { type: "preview/received", generation: requested.previewGeneration, preview: previewFor(5) });
+    expect(late.stagedExclusions).toEqual(staged.stagedExclusions);
+    const accepted = tripReducer(late, { type: "preview/received", generation: retry.previewGeneration, preview: previewFor(5) });
+    expect(accepted.stagedExclusions).toBeUndefined();
+    expect(canCommit(accepted)).toBe(true);
+  });
+
   it("retains a reviewed preview on a rejected edit but clears it on a stale edit", () => {
     const snapshot = receiveGet(initialState(TRIP), 5);
     const reviewed = tripReducer(snapshot, { type: "preview/received", generation: snapshot.previewGeneration, preview: previewFor(5) });

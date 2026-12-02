@@ -174,7 +174,7 @@ For an existing local database, stop the app and run `npm run db:migrate -- demo
 
 Click **Preview** to start with a fresh match, or **Edit saved plan** to open the saved arrangement in Preview. Drag a passenger row onto a driver card or **Unassigned**, or select the passenger and click the destination. Tab and Enter also work. Each move recalculates the preview’s pickup costs. Review the result and select **Save plan** to replace the saved plan. The saved section shows **Manually edited** or **Automatically generated**. Opening and saving a draft without moving anyone preserves its label.
 
-With a preview open, use the **Include** switches on the rows under **Drivers** and **Passengers**. On includes the participant, and off excludes them. Each switch rematches the included participants using the current quote. Excluded people appear separately from Unassigned and stay on the trip roster. Save records the exclusions, and **Edit saved plan** restores them. A fresh **Preview** starts with everyone included.
+Use the on/off switches on the rows under **Drivers** and **Passengers** to choose who participates. Before Preview opens, the current tab holds those choices for the next preview. With Preview open, a switch immediately rematches the included participants. Excluded people appear separately from Unassigned and stay on the trip roster. Save records the exclusions, and **Edit saved plan** restores the saved arrangement and its exclusions.
 
 **Cancel** and **Withdraw** remove inactive participants from the dashboard roster. Their registrations remain in the database and are excluded from matching.
 

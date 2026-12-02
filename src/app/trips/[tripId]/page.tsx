@@ -7,7 +7,7 @@ import {
   initialState,
   tripReducer,
 } from "../reducer.ts";
-import { LIMITS, type PlanEdit, type PlanExclusions, type PlanParticipantChange } from "../../../contracts/index.ts";
+import { LIMITS, type PlanEdit, type PlanExclusions, type PlanParticipantChange, type PlanParticipantSelection } from "../../../contracts/index.ts";
 import { normalizeLabel } from "../../../contracts/normalize.ts";
 import type { StopCharge } from "../../../matching/types.ts";
 import { Attribution } from "../../locations/Attribution.tsx";
@@ -523,7 +523,7 @@ function TripDashboard({ tripId }: { tripId: string }) {
     }
   }, [state.previewGeneration]);
 
-  async function preview(request?: { path: "edit"; body: PlanEdit } | { path: "participants"; body: PlanParticipantChange }
+  async function preview(request?: { path: "edit"; body: PlanEdit } | { path: "participants"; body: PlanParticipantChange | PlanParticipantSelection }
     | { path: "reopen"; body: { baseVersion: number } }): Promise<void> {
     if (inFlight.current || state.pendingOperation) return;
     const generation = state.previewGeneration + 1;
@@ -532,13 +532,14 @@ function TripDashboard({ tripId }: { tripId: string }) {
     setMessage(null);
     setPlanEditError(undefined);
     setReopenError(undefined);
-    dispatch({ type: "preview/start", keepCurrent: !!request });
+    const keepCurrent = !!request && !("exclusions" in request.body);
+    dispatch({ type: "preview/start", keepCurrent });
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]);
 
     function failed(message?: string, version?: number) {
       if (request && !controller.signal.aborted) {
-        if (version !== undefined && version !== request.body.baseVersion) {
-          setMessage(message ?? "The trip changed. Refresh and retry.");
+        if ("exclusions" in request.body || (version !== undefined && version !== request.body.baseVersion)) {
+          setMessage(message ?? "Could not open the preview. Try again.");
         } else if (request.path !== "reopen") {
           setPlanEditError({
             previewId: request.body.previewId,
@@ -549,7 +550,7 @@ function TripDashboard({ tripId }: { tripId: string }) {
           setReopenError({ version: request.body.baseVersion, message: message ?? "Could not open the saved plan. Try again." });
         }
       }
-      dispatch({ type: "preview/failed", generation, currentVersion: version, keepCurrent: !!request });
+      dispatch({ type: "preview/failed", generation, currentVersion: version, keepCurrent });
     }
 
     try {
@@ -566,7 +567,7 @@ function TripDashboard({ tripId }: { tripId: string }) {
       }
       const body = (await res.json()) as PreviewPayload;
       dispatch({ type: "preview/received", generation,
-        preview: request?.path === "participants" ? { ...body, participantChange: true } : body });
+        preview: request?.path === "participants" && "participantId" in request.body ? { ...body, participantChange: true } : body });
     } catch {
       failed();
     } finally {
@@ -635,7 +636,19 @@ function TripDashboard({ tripId }: { tripId: string }) {
   const activePassengers = snapshot?.requests.filter(passenger => passenger.active) ?? [];
   const commitEnabled = canCommit(state);
   const planEditingDisabled = !!pending || storageBlocked || state.previewStatus === "pending";
-  const planExclusions = previewDetail ? previewDetail.exclusions : snapshot?.planExclusions;
+  const planExclusions = previewDetail ? previewDetail.exclusions : state.stagedExclusions;
+
+  function generatePreview(): void {
+    if (!snapshot) return;
+    // A refreshed roster can retire someone who was toggled off earlier in the tab.
+    const exclusions = {
+      driverIds: activeDrivers.filter(d => state.stagedExclusions?.driverIds.includes(d.id)).map(d => d.id),
+      passengerIds: activePassengers.filter(p => state.stagedExclusions?.passengerIds.includes(p.id)).map(p => p.id),
+    };
+    if (exclusions.driverIds.length || exclusions.passengerIds.length) {
+      void preview({ path: "participants", body: { baseVersion: snapshot.version, exclusions } });
+    } else void preview();
+  }
 
   function participantRoute(participant: Driver | Passenger) {
     const collection = "seatCapacity" in participant ? "drivers" : "requests";
@@ -662,17 +675,19 @@ function TripDashboard({ tripId }: { tripId: string }) {
             </span>
           </p>
           <div className="row-actions">
-            <button type="button" role="switch" className="participation-switch" disabled={!previewDetail || disabled}
+            <button type="button" role="switch" className="participation-switch" disabled={disabled}
               aria-label={`Include ${label} ${participant.name} in preview`} aria-checked={!excluded}
               aria-disabled={state.previewStatus === "pending" || undefined}
               onClick={() => {
-                if (!previewDetail || planEditingDisabled) return;
-                void preview({ path: "participants", body: {
-                  baseVersion: snapshot.version, previewId: previewDetail.previewId, role: label, participantId: participant.id, excluded: !excluded,
-                } });
+                if (planEditingDisabled) return;
+                const change: Pick<PlanParticipantChange, "role" | "participantId" | "excluded"> = {
+                  role: label, participantId: participant.id, excluded: !excluded,
+                };
+                if (previewDetail) {
+                  void preview({ path: "participants", body: { ...change, baseVersion: snapshot.version, previewId: previewDetail.previewId } });
+                } else dispatch({ type: "participant/stage", ...change });
               }}>
               <span className="participation-track" aria-hidden="true" />
-              Include
             </button>
             {!isEditing && (
               <button type="button" disabled={disabled} aria-label={`Edit ${label} ${participant.name}`} onClick={() => {
@@ -793,7 +808,7 @@ function TripDashboard({ tripId }: { tripId: string }) {
           <div className="roster-grid">
             {(activeDrivers.length > 0 || activePassengers.length > 0) && (
               <p className="plan-move-hint">
-                {previewDetail ? "Switch participants on or off to rematch the preview." : "Open a preview to change who’s included."}
+                {previewDetail ? "Switch participants on or off to rematch the preview." : "Use the switches to choose who’s included in the next preview."}
               </p>
             )}
             <section className="card roster roster-drivers" aria-labelledby="roster-drivers">
@@ -813,7 +828,7 @@ function TripDashboard({ tripId }: { tripId: string }) {
           <section className="card matching">
             <h2>Matching</h2>
             <div className="row-actions">
-              <button type="button" disabled={!!pending || state.previewStatus === "pending"} onClick={() => void preview()}>
+              <button type="button" disabled={!!pending || state.previewStatus === "pending"} onClick={generatePreview}>
                 {state.previewStatus === "retry" ? "Retry preview" : "Preview"}
               </button>
               <button type="button" className="primary" disabled={!commitEnabled} onClick={commit}>

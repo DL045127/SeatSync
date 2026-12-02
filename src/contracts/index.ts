@@ -417,8 +417,23 @@ export interface PlanExclusions {
   passengerIds: readonly string[];
 }
 
-export function normalizePlanParticipantChange(raw: unknown): PlanParticipantChange {
-  return planParticipantSchema.parse(raw);
+const planParticipantSelectionSchema = z.object({
+  baseVersion: versionInt,
+  exclusions: z.object({
+    driverIds: z.array(canonicalUuid).max(LIMITS.driversPerTrip),
+    passengerIds: z.array(canonicalUuid).max(LIMITS.passengersPerTrip),
+  }).strict().transform(({ driverIds, passengerIds }) => ({
+    driverIds: [...new Set(driverIds)].sort(), passengerIds: [...new Set(passengerIds)].sort(),
+  })),
+}).strict();
+
+export interface PlanParticipantSelection {
+  baseVersion: number;
+  exclusions: PlanExclusions;
+}
+
+export function normalizePlanParticipantRequest(raw: unknown): PlanParticipantChange | PlanParticipantSelection {
+  return z.union([planParticipantSchema, planParticipantSelectionSchema]).parse(raw);
 }
 
 function normalizeZoneId(

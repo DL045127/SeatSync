@@ -12,8 +12,8 @@ import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { StoredDataError, TerminalBusinessError, TransientFailure } from "../contracts/errors.ts";
 import { recordPreview } from "./preview-telemetry.ts";
-import { normalizePlanEdit, normalizePlanParticipantChange, normalizePlanVersion, normalizeUuid,
-  type PlanEdit, type PlanExclusions, type PlanParticipantChange } from "../contracts/index.ts";
+import { normalizePlanEdit, normalizePlanParticipantRequest, normalizePlanVersion, normalizeUuid,
+  type PlanEdit, type PlanExclusions, type PlanParticipantChange, type PlanParticipantSelection } from "../contracts/index.ts";
 import { classifyUnkeyedFailure } from "../db/classify.ts";
 import { assertDataset } from "../db/dataset.ts";
 import { datasetLock } from "../db/local-target.ts";
@@ -271,6 +271,7 @@ async function publishPreviewInner(
   deadline: PreviewDeadline,
   workspaceSecret?: string,
   baseVersion?: number,
+  requestedExclusions?: PlanExclusions,
 ): Promise<PreviewResponse> {
   const tripId = normalizeUuid(tripIdRaw);
   let releaseLookup: (() => void) | undefined;
@@ -282,6 +283,13 @@ async function publishPreviewInner(
     const trip = await repo.readTrip(client, tripId);
     if (!trip) throw new TerminalBusinessError(404, "NOT_FOUND", "Trip not found.");
     if (baseVersion !== undefined && trip.version !== baseVersion) throw stale(trip.version);
+    if (requestedExclusions && hasPlanExclusions(requestedExclusions)) {
+      const facts = await repo.listParticipantFacts(client, tripId, false);
+      if (requestedExclusions.driverIds.some(id => !facts.drivers.some(d => d.active && d.id === id)) ||
+          requestedExclusions.passengerIds.some(id => !facts.passengers.some(p => p.active && p.id === id))) {
+        throw new TerminalBusinessError(422, "INVALID_INPUT", "An excluded participant is no longer active in the trip.");
+      }
+    }
     const algorithm = expectedAlgorithm(trip);
     const provider = trip.location_mode === "address" ? tripProvider(trip) : undefined;
     const livePolicy = provider === "geoapify" ? routingPolicyFor(provider) : undefined;
@@ -592,15 +600,25 @@ export async function publishPlanParticipantChange(
 ): Promise<PreviewResponse> {
   try {
     const tripId = normalizeUuid(tripIdRaw);
-    const change = normalizePlanParticipantChange(rawBody);
-    return await deadline.wait(rematchPlanParticipants(pool, tripId, change, deadline, workspaceSecret));
+    const request = normalizePlanParticipantRequest(rawBody);
+    if ("exclusions" in request) {
+      const { baseVersion, exclusions } = request;
+      const quote = await deadline.wait(publishPreviewInner(pool, tripId, deadline, workspaceSecret, baseVersion, exclusions));
+      if (!hasPlanExclusions(exclusions)) return quote;
+      return await deadline.wait(rematchPlanParticipants(pool, tripId, {
+        ...request, previewId: quote.body.previewId,
+      }, deadline, workspaceSecret));
+    }
+    return await deadline.wait(rematchPlanParticipants(pool, tripId, request, deadline, workspaceSecret));
   } catch (error) {
     throw classifyUnkeyedFailure(error);
   }
 }
 
-async function rematchPlanParticipants(pool: Pool, tripId: string, change: PlanParticipantChange, deadline: PreviewDeadline, secret?: string) {
-  const { baseVersion, previewId, role, participantId, excluded } = change;
+async function rematchPlanParticipants(pool: Pool, tripId: string,
+  change: PlanParticipantChange | (PlanParticipantSelection & { previewId: string }), deadline: PreviewDeadline, secret?: string,
+) {
+  const { baseVersion, previewId } = change;
   const snapshot = await withTransaction(pool, "read", async client => {
     await client.query("SELECT pg_advisory_xact_lock_shared($1::int, $2::int)", [...datasetLock]);
     await assertDataset(client);
@@ -609,21 +627,27 @@ async function rematchPlanParticipants(pool: Pool, tripId: string, change: PlanP
     const { source, algorithm } = await readEditablePreview(client, trip, baseVersion, previewId);
     const context = await responseContext(client, trip, algorithm, secret);
     const before = readPlanExclusions(source.optimal_result);
-    const participants = role === "driver" ? context.facts.drivers : context.facts.passengers;
-    if (!participants.some(p => p.active && p.id === participantId)) {
-      throw new TerminalBusinessError(422, "INVALID_INPUT", "This participant is no longer active in the trip.");
-    }
-    const key = role === "driver" ? "driverIds" : "passengerIds";
-    if (before[key].includes(participantId) === excluded) {
-      return { hit: toResponse(source, context, source.manually_edited) } as const;
-    }
     const previous = readPreviewResult(source.optimal_result, isSharedPickupAlgorithm(algorithm));
     assertResultMatchesRoster(previous, context.facts, "source plan");
     assertPlanExclusions(before, context.facts, previous.assignments);
-    const ids = new Set(before[key]);
-    if (excluded) ids.add(participantId);
-    else ids.delete(participantId);
-    const exclusions = { ...before, [key]: [...ids].sort() };
+    let exclusions: PlanExclusions;
+    if ("exclusions" in change) {
+      exclusions = change.exclusions;
+    } else {
+      const { role, participantId, excluded } = change;
+      const participants = role === "driver" ? context.facts.drivers : context.facts.passengers;
+      if (!participants.some(p => p.active && p.id === participantId)) {
+        throw new TerminalBusinessError(422, "INVALID_INPUT", "This participant is no longer active in the trip.");
+      }
+      const key = role === "driver" ? "driverIds" : "passengerIds";
+      if (before[key].includes(participantId) === excluded) {
+        return { hit: toResponse(source, context, source.manually_edited) } as const;
+      }
+      const ids = new Set(before[key]);
+      if (excluded) ids.add(participantId);
+      else ids.delete(participantId);
+      exclusions = { ...before, [key]: [...ids].sort() };
+    }
     const selectionKey = createHash("sha256").update(JSON.stringify(["participants", source.id, exclusions.driverIds, exclusions.passengerIds])).digest("hex");
     const existing = await repo.findPreviewByKey(client, tripId, baseVersion, algorithm, selectionKey);
     if (existing) return { hit: toResponse(existing, context, true) } as const;

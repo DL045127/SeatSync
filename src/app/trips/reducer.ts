@@ -4,6 +4,8 @@
 // are unit-testable in isolation. The component wires effects, fetches, and
 // sessionStorage around this reducer.
 
+import type { PlanExclusions, PlanParticipantChange } from "../../contracts/index.ts";
+
 export interface PendingOperation {
   key: string;
   method: "POST" | "PATCH";
@@ -41,6 +43,7 @@ export interface TripState {
   tripId: string;
   snapshot: TripSnapshotView | null;
   preview: PreviewView | null;
+  stagedExclusions?: PlanExclusions;
   highestObservedVersion: number; // the version floor
   readGeneration: number;
   previewGeneration: number;
@@ -66,6 +69,7 @@ export type TripAction =
   | { type: "get/received"; generation: number; snapshot: TripSnapshotView }
   | { type: "preview/start"; keepCurrent?: boolean }
   | { type: "preview/discard" }
+  | ({ type: "participant/stage" } & Pick<PlanParticipantChange, "role" | "participantId" | "excluded">)
   | { type: "preview/failed"; generation: number; currentVersion?: number; keepCurrent?: boolean }
   // A preview returned for a specific preview generation.
   | { type: "preview/received"; generation: number; preview: PreviewView }
@@ -141,6 +145,15 @@ function reduceTrip(state: TripState, action: TripAction): TripState {
     case "preview/discard":
       return { ...state, preview: null, previewStatus: "idle", previewGeneration: state.previewGeneration + 1 };
 
+    case "participant/stage": {
+      if (!state.snapshot || state.preview || state.pendingOperation || state.previewStatus === "pending") return state;
+      const key = action.role === "driver" ? "driverIds" : "passengerIds";
+      const staged = state.stagedExclusions ?? { driverIds: [], passengerIds: [] };
+      if (staged[key].includes(action.participantId) === action.excluded) return state;
+      const ids = action.excluded ? [...staged[key], action.participantId] : staged[key].filter(id => id !== action.participantId);
+      return { ...state, stagedExclusions: { ...staged, [key]: ids } };
+    }
+
     case "preview/failed": {
       const floor = raiseFloor(state, action.currentVersion);
       const visible = reconcile(floor, state.snapshot, state.preview);
@@ -186,7 +199,8 @@ function reduceTrip(state: TripState, action: TripAction): TripState {
         return { ...state, snapshot, preview, highestObservedVersion: floor,
           previewStatus: action.generation === state.previewGeneration && state.previewStatus === "pending" ? "retry" : state.previewStatus };
       }
-      return { ...state, preview: visiblePreview(state.snapshot, action.preview), highestObservedVersion: floor, previewStatus: "idle" };
+      return { ...state, preview: visiblePreview(state.snapshot, action.preview), stagedExclusions: undefined,
+        highestObservedVersion: floor, previewStatus: "idle" };
     }
 
     case "mutation/start": {
