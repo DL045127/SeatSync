@@ -2,18 +2,18 @@
 
 Carpool coordination for organization events: create a trip, register drivers and passengers, preview assignments, commit them, and recover when availability changes.
 
-**The W6 release candidate builds and runs from a clean checkout.** The production build, browser workflow, concurrency tests and evaluations passed on fresh demo/test databases. All 38 acceptance checks have passing evidence on `1a831f1`. Student review and course submissions remain open. [Verification results](docs/EVIDENCE.md#w6-review-corrections) · [Current handoff](WORKPLAN.md)
+**GroupRide runs on Node 26.14.0.** The migration passed a clean install, production build, readiness checks, matching, PostgreSQL integration and 54 Chromium workflows. The earlier W6 zone release has its own acceptance record. Student review and course submissions remain open. [Node 26 results](docs/EVIDENCE.md#node-26-runtime-migration) · [W6 results](docs/EVIDENCE.md#w6-completion-review) · [Current handoff](WORKPLAN.md)
 
 ## Documentation
 
 - [Workplan and current handoff](WORKPLAN.md): start here for the next task, implementation checkpoints, release gates, and progress tracking.
 - [Agent instructions](AGENTS.md): repository conventions, verification, evidence, and handoff requirements for coding agents.
 - [Selected initial architecture](docs/ARCHITECTURE.md): component choices, contracts, alternatives and tradeoffs, acceptance checks, comparison experiments, and implementation roadmap.
-- [Searchable U.S. pickups design](docs/ARCHITECTURE-v2.md) covers the proposed extension for venue, driver and passenger addresses.
-- [Project evidence](docs/EVIDENCE.md): required validation results, agent/human work records, two decisions, debugging case, and attribution. Fill these during development.
+- [Address architecture](docs/ARCHITECTURE-v2.md) covers the shipped address workflow, trip-local routing reuse and shared-pickup pricing, as well as the whole-route proposal.
+- [Project evidence](docs/EVIDENCE.md): validation results, agent and human work records, design decisions, the debugging case and attribution.
 - [Course specification](PROJECT_SPEC.md): supplied requirements and final acceptance checklist.
 
-The selected design is one Next.js application with PostgreSQL, explicit SQL transactions, and bounded min-cost flow matching. The browser supports trip creation, registration, server-generated previews, version-checked saves and same-key retry after an uncertain outcome.
+GroupRide uses Next.js and PostgreSQL with explicit SQL transactions. Automatic previews maximize passenger coverage, then minimize cost. Zone trips use min-cost flow. Address trips charge each driver once per distinct pickup coordinate served and use a bounded HiGHS worker when shared stops require it. Organizers can register participants, preview and edit plans, save against the reviewed trip version, and retry uncertain writes with the original request key.
 
 ## Setup and demonstration
 
@@ -61,7 +61,7 @@ API callers can post directly to `/api/trips` with an `Idempotency-Key` UUID. If
 
 ### Share a trip invitation
 
-Run `npm run db:migrate` to add invitations to an existing local database. On the trip dashboard select **Copy invite link** and share that link with participants. Guests open it, choose **Passenger** or **Driver**, and submit their details. A driver also enters available seats and, for an address trip, a detour limit. An open, visible organizer dashboard refreshes automatically to show new registrations and departures.
+Run `npm run db:migrate` before starting an updated build against an existing local database. On the trip dashboard select **Copy invite link** and share that link with participants. Guests open it, choose **Passenger** or **Driver**, and submit their details. A driver also enters available seats and, for an address trip, a detour limit. An open, visible organizer dashboard refreshes automatically to show new registrations and departures.
 
 After registering through an invite, save the **Private registration link** on the confirmation screen. Open that link to check whether you are waiting for a plan, assigned, or have already left. Click **Leave trip** to remove your own active registration. Guests who joined before this link was added can ask the organizer to remove them.
 
@@ -108,7 +108,7 @@ The script creates one address trip at the fictional Event Hall and opens the re
 
 ### Address trips with the offline fixture (checkpoint A, verified)
 
-Address trips let an organizer search for a venue, driver start addresses and passenger pickup addresses, then preview, save and reload a plan whose costs are estimated extra driving time. This checkpoint runs entirely offline against a shipped catalog of **fictional** places and driving times ([data/fixture-places.json](data/fixture-places.json)): no account, API key, network or geocoder. Checkpoint C exercises the routing adapter on loopback. The live provider pilot belongs to D.
+Address trips let an organizer search for a venue, driver start addresses and passenger pickup addresses, then preview, save and reload a plan whose costs are estimated extra driving time. Fixture mode runs entirely offline against a shipped catalog of **fictional** places and driving times ([data/fixture-places.json](data/fixture-places.json)): no account, API key, network or geocoder. Checkpoint C exercises the routing adapter on loopback. Checkpoint D tested live search and routing in Austin and Seattle.
 
 1. Follow the standard setup above. No copied secret and no provider credentials are needed.
 2. Upgrade an existing database with `npm run db:migrate` (add `-- test` for the test database). It is additive: saved zone trips, plans, previews and receipts are unchanged. `npm run demo:reset` and `npm run demo` also apply it first.
@@ -145,7 +145,7 @@ Start the local app in Geoapify mode after applying migrations. Create an addres
 
 Check that the live pickup estimate falls within Dana’s detour limit. The pickup detour is the driving time via the pickup minus the direct drive time, floored at zero. With two seats, expect two assignments and one pickup-stop charge. Save and reload. Reduce Dana to one seat and confirm the saved plan clears. Preview and save again to show one assignment, one unassigned rider, and one charge for the same stop. Use the estimate returned by Geoapify in the rehearsal. The earlier pilot used one rider. [Prior live pilot](docs/EVIDENCE.md#austin-and-seattle-live-pilot)
 
-The small Austin and Seattle pilots have saved plans on this checkout’s local demo database. Start the production server with `GROUPRIDE_ADDRESS_PROVIDER=off npm start` to revisit them offline. Open `/trips/1a4dfde7-f2eb-48aa-aca3-d2e1429f825f` for Austin or `/trips/b0ff7968-6258-44aa-92d1-75a2d031c3b1` for Seattle. A demo reset removes these runs. [Live pilot evidence](docs/EVIDENCE.md#austin-and-seattle-live-pilot)
+The earlier Austin and Seattle pilot records live in the original demo database. If that database is still intact, start the production server with `GROUPRIDE_ADDRESS_PROVIDER=off npm start` and open the trip URLs from the pilot evidence. A demo reset removes those trips. [Live pilot evidence](docs/EVIDENCE.md#austin-and-seattle-live-pilot)
 
 ## Demonstration (W3 workflow)
 
@@ -160,7 +160,7 @@ npm run demo
 
 1. Open `http://127.0.0.1:3000` and create a trip with a name and destination. Under **Departure**, choose a date, time, and time zone. The form converts your selection to UTC. You land on `/trips/<id>`.
 2. Under **Register participants**, add a driver in zone `north` with 1 seat, then a passenger in zone `east`.
-3. Click **Preview** to review the passenger rows under each driver’s name. Unassigned passengers appear below the cards. Use **Discard preview** to dismiss the preview. The fixture’s expected result is 1 match at cost 7, visible in the status line after saving.
+3. Click **Preview** to review the passenger rows under each driver’s name. Unassigned passengers appear below the cards. The fixture’s expected result is one match at cost 7. **Discard preview** closes the draft, so open Preview again before saving if you use it.
 4. Click **Save plan**. The status line shows `Plan saved`, `Matched: 1`, `Total cost: 7`.
 5. Reload the page to see the saved plan again. To remove its assignments and keep the roster, use **Clear plan** in the saved plan section and confirm.
 6. Click **Edit driver** or **Edit passenger** next to a participant to update the registration. In address mode, use **Change address** to select a replacement. If the trip changes while you edit, review the current registration and choose **Keep draft** to re-enable saving. Changes clear the saved plan so you can preview and save a new one.
@@ -180,7 +180,7 @@ To rehearse the three automated workflow scenarios against this running demo, ru
 
 To check concurrent saves, open the same organizer URL in two browser profiles and preview in both. Save in one profile. When the other dashboard refreshes, its old preview disappears. If its save reaches the server before that refresh, the server rejects the outdated preview and the page asks you to review the refreshed trip.
 
-## Reproduce the offline reuse measurements
+## Reproduce the historical offline reuse measurements
 
 Use Node 26, the local Compose database, the test URLs from `.env` and Playwright Chromium. Prepare the designated test database with `npm run db:migrate -- test`. Build the current app with `npm run build`.
 
@@ -189,7 +189,7 @@ node --import tsx scripts/eval-reuse-search.ts
 node --import tsx scripts/eval-reuse-db.ts
 ```
 
-The browser probe starts a local production app and a counting autocomplete provider. The database probe measures the earlier workspace reuse design. The historical REUSE-4 decision deferred a separate autocomplete cache. [Decision and verification](docs/EVIDENCE.md#reuse-4-autocomplete-cache-decision) The database probe creates and drops its own schema in the test database. Both print JSON with the observed results. [Inputs, results and limitations](docs/EVIDENCE.md#reuse-0-measurement-checkpoint)
+The browser probe starts a local production app and a counting autocomplete provider. The database probe measures the earlier workspace reuse design in an isolated schema. That design’s organizer workspaces and cross-trip driving-time reuse have been retired. The historical REUSE-4 decision deferred a separate autocomplete cache. [Decision and verification](docs/EVIDENCE.md#reuse-4-autocomplete-cache-decision) The database probe creates and drops that schema in the test database. Both scripts print JSON with the observed results. [Inputs, results and limitations](docs/EVIDENCE.md#reuse-0-measurement-checkpoint)
 
 ### Verify driving-time reuse within a trip
 
@@ -199,7 +199,7 @@ Run `npm run test:concurrency -- address-reuse geoapify address-reset-upgrade` w
 
 ### Try guest pickup reuse
 
-Stop the app and run `npm run db:migrate` on an existing experimental-branch database before restarting. Migration 011 adds the expiry index.
+On an existing demo database, stop the app and apply the current migrations before trying guest pickup reuse.
 
 In fixture mode, open an address trip invite in a separate browser profile. Join as a passenger at Pickup Alpha and check **Remember this address on this device**. Open another address invite in the same profile and choose **Use remembered pickup** to select Pickup Alpha without autocomplete. A successful use renews the 180-day inactivity period. The browser hides expired pickups when the invite opens or an open tab reaches expiry. A provider mismatch keeps the pickup available for a compatible invite or for Forget. **Forget remembered address** removes the choice from the browser immediately and retries server deletion when the browser reconnects or visits another address invite. The original trip keeps its passenger record.
 
@@ -237,4 +237,4 @@ GroupRide is a solo final project by Derick Lee. The [contribution record](docs/
 
 The final assignments require a runnable GitHub repository accessible to staff, a final slide deck PDF, and a live demonstration. Submit the repository URL to [Demo & Code](deliverables/DEMO-AND-CODE.md) and the final slide PDF to [Writeup](deliverables/WRITEUP.md) by the shared Canvas due date. Reserve one slot per team on the demo sign-up sheet. The final deck serves as the writeup.
 
-The [six-slide writeup PDF](deliverables/final-project-writeup.pdf) describes the live Austin shared-pickup demo and cites `6549eae` on the published default branch. That revision records the same matcher check before and after shared-stop pricing. Review the PDF before submission. The [W6 checklist](WORKPLAN.md#w6--clean-reproduction-and-submission) tracks the remaining course actions.
+The [writeup PDF](deliverables/final-project-writeup.pdf) presents the Austin shared-pickup demo and matcher evidence at revision `6549eae`. See the [slide refresh checklist](deliverables/WRITEUP.md#refresh-the-slide-exports) before presenting the current app. The [W6 checklist](WORKPLAN.md#w6--clean-reproduction-and-submission) tracks the remaining course actions.

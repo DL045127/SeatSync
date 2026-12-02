@@ -1,6 +1,6 @@
 # Final Project — Writeup
 
-**GroupRide is a solo project by Derick Lee (UT EID `dl37642`).** The [six-slide PDF](final-project-writeup.pdf) presents a [live Austin shared-pickup demo](../README.md#rehearse-the-live-austin-presentation) and cites published revision `6549eae` for the [before-and-after matching check](../docs/EVIDENCE.md#before-and-after-contribution-check). Review the exported slides before submitting this version.
+**GroupRide is a solo project by Derick Lee (UT EID `dl37642`).** The [writeup PDF](final-project-writeup.pdf) presents a [live Austin shared-pickup demo](../README.md#rehearse-the-live-austin-presentation) and describes revision `6549eae`, including the [before-and-after matching check](../docs/EVIDENCE.md#before-and-after-contribution-check). Review the exported slides before submitting.
 
 Submit a short slide deck as a **PDF** to the Canvas **Writeup** assignment. Use the same slides to support the [live demo](DEMO-AND-CODE.md). For a pair, one partner submits and both names appear on the slides. The deck is the writeup. There is no separate written or Markdown report to submit.
 
@@ -18,6 +18,16 @@ Submit a short slide deck as a **PDF** to the Canvas **Writeup** assignment. Use
 | **4. Decision 2** | Explain another consequential choice using the same structure. The two decisions can be design choices, evaluation choices, or one of each. Evaluation choices can concern cases, comparisons, or measurements that test a claim. A performance benchmark is optional. |
 | **5. Debugging story** | Describe a real symptom, how you narrowed down the cause, what changed, how you checked the fix, and what happened. Explain the agent’s role where relevant. For an unresolved bug, distinguish established facts from suspicions and name the next diagnostic check. Combine this with a decision slide if both describe the same episode. |
 | **6. What remains** | Name a specific limitation or unsupported case, explain what your checks do not establish, and say what you would try next. |
+
+## Refresh the slide exports
+
+The writeup PDF and the [presentation draft](presentation-draft.pdf) are revision-specific exports. Check the revision stated on the slides. If presenting the current app, update the editable deck and re-export it after reviewing these differences:
+
+- The contribution slides name Node 24. The current runtime is [Node 26.14.0](../README.md#setup-and-demonstration).
+- The draft’s database slide describes organizer workspaces. Current organizer access uses [private trip links](../docs/ARCHITECTURE-v2.md#current-organizer-access-and-reuse). Compatible previews reuse driving times within one trip. The guest pickup pass remains available.
+- The final slide calls manual moves future work. Organizers can now move riders, reopen saved plans in Preview, and toggle participants. A whole-route itinerary is still proposed. [Plan editing](../README.md#edit-plan-assignments) · [Whole-route proposal](../docs/ARCHITECTURE-v2.md#12-proposed-route-based-pickup-cost)
+
+Keep historical benchmark results tied to their tested revision and runtime. If the deck describes a newer checkout, update its revision citation and verify the linked evidence after re-export.
 
 ## Verify the PDF and evidence
 

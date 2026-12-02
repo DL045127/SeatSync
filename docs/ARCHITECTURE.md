@@ -2,7 +2,7 @@
 
 **Status:** Initial implementation baseline selected on 2026-11-19 at the user's request to finalize a combination of designs. This specifies what to build; it is not evidence of implemented correctness, performance, or independent human acceptance. Record actual results and subsequent decisions in [EVIDENCE.md](EVIDENCE.md). [PROJECT_SPEC.md](../PROJECT_SPEC.md) remains the course requirements reference.
 
-The [searchable U.S. pickups design](ARCHITECTURE-v2.md) extends this baseline with address selection, road-time estimates and versioned evidence for address-based previews. It describes the next product milestone.
+The [searchable U.S. pickups design](ARCHITECTURE-v2.md) extends this baseline with address selection, road-time estimates and versioned evidence for address-based previews. It describes the implemented address workflow and later proposals. For current organizer access, preview behavior and address pricing, use its [current contract](ARCHITECTURE-v2.md#current-organizer-access-and-reuse).
 
 ## 1. Selected components and rationale
 
@@ -28,7 +28,7 @@ An organizer coordinates carpools to one shared event: create trip → register 
 
 **Core:** A single destination/departure, synthetic zones/costs, matching and comparison, persistence, driver capacity edits/cancellation, passenger withdrawal, reproducible fixtures, and controlled concurrency checks.
 
-**Deferred:** Authentication, invitations, confirmations, polling, CSV, maps, editable cost tables, messaging, automatic rematching, and production deployment. The model establishes neither actual route quality nor fairness. Demo roles are not security identities. Different registration keys represent different participants; recognizing the same human across registrations is unsupported.
+**Current scope beyond the initial design:** Private organizer links, guest invitations and registration status, polling, and manual preview editing are implemented. Authenticated trip membership, CSV, maps, editable cost tables, messaging and production deployment remain outside the local workflow. The model establishes neither actual route quality nor fairness. Demo roles are not security identities. Different registration keys represent different participants; recognizing the same human across registrations is unsupported.
 
 | Input | Enforced initial limit |
 |---|---|
@@ -126,7 +126,6 @@ Use JSON route handlers. Creation, roster mutations, and commit require `Idempot
 | Method and route | Body | Behavior |
 |---|---|---|
 | `POST /api/trips` | `{ name, destinationLabel, departAt }` | Create trip; identical create-key replay returns original trip ID and mutation version 0 |
-| `GET /api/zones` | None | Fixed zone IDs and labels |
 | `GET /api/trips/:id` | None | Consistent trip/version/status, active/inactive roster, committed assignments and derived totals |
 | `POST /api/trips/:id/drivers` | `{ name, zoneId, seatCapacity }` | Append driver within record limit |
 | `POST /api/trips/:id/requests` | `{ name, zoneId }` | Append passenger within record limit |
@@ -141,7 +140,9 @@ Use JSON route handlers. Creation, roster mutations, and commit require `Idempot
 
 Details edits update an active registration in place under the trip lock and use the same receipts and whole-plan invalidation as other roster changes. A details submission equal to the stored registration succeeds without changing its version or invalidating its saved plan.
 
-A `MatchingResult` is `{ assignments: [{ passengerId, driverId, cost }], unassignedPassengerIds, matchedCount, totalCost }`. Commit uses the reviewed result stored in the `optimal` field. Commit accepts only the immutable preview ID.
+The app reads the fixed zone catalog locally from [data/zones.json](../data/zones.json).
+
+A zone `MatchingResult` is `{ assignments: [{ passengerId, driverId, cost }], unassignedPassengerIds, matchedCount, totalCost }`. Commit uses the reviewed result stored in the `optimal` field. Commit accepts only the immutable preview ID.
 
 Errors use `{ error: { code, message, requestId, currentVersion?, fields? }, operation?: { key, outcome: "not_applied" | "unknown" } }`. A matching `not_applied` outcome is returned only after its terminal receipt is durably committed. HTTP status alone does not establish whether a logical operation is finished.
 
@@ -172,7 +173,7 @@ All normalized mutations use the shared transaction helper in section 6. Persist
 
 Migration 004 gives each trip a unique random invitation ID. The organizer snapshot includes it. `/join/:inviteId` looks up that capability and exposes the trip name, destination, departure, and location mode. It uses the same registration service via `POST /api/invites/:inviteId/drivers` and `POST /api/invites/:inviteId/requests`. The mutation helper keys receipts by the invitation route and resolves the trip under its row lock. Guest registrations follow the same limits and plan invalidation rules. The invite page retains an unresolved submission for same-key retry.
 
-The invitation ID is separate from the organizer trip ID. The guest page carries neither the organizer ID nor the roster, and public endpoints accept registration and pickup search only. Organizer URLs act as private bearer links under the existing local application model. The trip snapshot checks the configured destination Host before opening a database connection. The guest link is transferable. The organizer dashboard refreshes through the existing read path.
+The invitation ID is separate from the organizer trip ID. The shared invite page carries neither the organizer ID nor the roster. It supports registration and address search. Private registration status and departure require the guest’s own token. Organizer URLs act as private bearer links under the existing local application model. The trip snapshot checks the configured destination Host before opening a database connection. The guest link is transferable. The organizer dashboard refreshes through the existing read path.
 
 Migration 005 stores a nullable, unique hash of a random leave token on each participant table. New invite registrations return the token in the guest’s keyed receipt. The confirmation page puts it in the private link’s URL fragment, which stays out of the page request. A guest sends the token and role in a keyed POST to `/api/invites/:inviteId/leave`. The service hashes the token and checks it against the role and trip under the same trip row lock used by other roster mutations. Repeating a successful departure leaves the current version intact. An effective departure marks only that participant inactive and invalidates the saved plan. Organizer-created and older registrations have no guest token. A returning guest reads status through the read-only `POST /api/invites/:inviteId/status`, with the capability in the request body and a no-store response. The service checks the invite, role, and token and reads the guest’s activity and own assignment count in one transaction. Pending departure recovery requires the current private link to match the exact role and token for the stored operation. A response received after navigation may settle its own receipt without changing the newly opened registration’s interface.
 
@@ -375,7 +376,7 @@ SQLite remains a viable alternative for the user workflow, but cannot retain the
 
 Run both algorithms on M-01/M-08, the 100 tiny oracle seeds, and cases with 5/15/30/50 passengers, up to 20 drivers, varied capacities, ties, and sparse compatibility. Record seed, input size, matched count, total cost, feasibility, runtime, algorithm ID, machine/runtime versions, and commit. Compare costs only at the same maximum cardinality. Warm up, then report median/p95 over 100 samples at the maximum bounds.
 
-Acceptance requires zero fixture/oracle/invariant discrepancies. Target p95 pure solver time <= 100 ms on the documented demo machine. This tighter initial responsiveness target replaces the earlier 500 ms proposal; it is unmeasured. Greedy cannot replace the exact solver while retaining the optimality claim. A bounded exact fallback must have enforced input limits and separately evaluated expectations.
+Acceptance requires zero fixture/oracle/invariant discrepancies. Target p95 pure solver time <= 100 ms on the documented demo machine. This tighter initial responsiveness target replaces the earlier 500 ms proposal; the measured W6 results are in [EVIDENCE.md](EVIDENCE.md#w6-dense-benchmark-corrections). Greedy cannot replace the exact solver while retaining the optimality claim. A bounded exact fallback must have enforced input limits and separately evaluated expectations.
 
 ### D-2: outside-lock computation versus long-lock preview generation
 
