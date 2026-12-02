@@ -252,6 +252,20 @@ describe("preview acceptance equality (baseVersion == snapshot.version == floor)
 });
 
 describe("L-17: generations own pending, retry and save", () => {
+  it("retains a reviewed preview on a rejected edit but clears it on a stale edit", () => {
+    const snapshot = receiveGet(initialState(TRIP), 5);
+    const reviewed = tripReducer(snapshot, { type: "preview/received", generation: snapshot.previewGeneration, preview: previewFor(5) });
+    const editing = tripReducer(reviewed, { type: "preview/start", keepCurrent: true });
+    expect(editing.preview).toEqual(reviewed.preview);
+    expect(canCommit(editing)).toBe(false);
+    const failed = { type: "preview/failed", generation: editing.previewGeneration, keepCurrent: true } as const;
+    expect(canCommit(tripReducer(editing, failed))).toBe(true);
+    const stale = tripReducer(editing, { ...failed, currentVersion: 6 });
+    expect(stale.preview).toBeNull();
+    expect(canCommit(stale)).toBe(false);
+    expect(tripReducer(stale, { type: "preview/received", generation: editing.previewGeneration, preview: previewFor(5) }).preview).toBeNull();
+  });
+
   it("an obsolete error or success cannot finish the new request, but can advance the floor", () => {
     let s = receiveGet(initialState(TRIP), 5);
     s = tripReducer(s, { type: "preview/start" });

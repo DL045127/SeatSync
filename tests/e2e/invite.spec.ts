@@ -108,7 +108,7 @@ test("address invite selections are scoped to the invite and a late guest trigge
   const savedRiders = page.getByTestId("saved-assignments").getByRole("article", { name: "Dana" }).getByTestId("pickup-stop");
   await preview.click();
   await save.click();
-  await expect(savedRiders).toHaveText(/3 min 50 s estimated detour.*Pat/);
+  await expect(savedRiders).toHaveText(/Pat.*Pickup Alpha.*3 min 50 s estimated detour/);
 
   const lateGuest = await browser.newPage();
   try {
@@ -128,11 +128,11 @@ test("address invite selections are scoped to the invite and a late guest trigge
   await expect(page.getByText(/Brooke \(GROUPRIDE FIXTURE — Pickup Bravo\)/)).toHaveCount(1);
   await preview.click();
   await save.click();
-  await expect(savedRiders).toHaveText(/1 min 4 s estimated detour.*Brooke/);
+  await expect(savedRiders).toHaveText(/Brooke.*Pickup Bravo.*1 min 4 s estimated detour/);
   await page.reload();
   // One seat. The fixture gives Bravo 239 + 344 - 519 = 64 seconds versus Alpha's 230.
   await expect(status).toContainText("Sum of pickup-stop detours: 1 min 4 s");
-  await expect(savedRiders).toHaveText(/1 min 4 s estimated detour.*Brooke/);
+  await expect(savedRiders).toHaveText(/Brooke.*Pickup Bravo.*1 min 4 s estimated detour/);
   await expect(page.getByTestId("saved-unassigned")).toHaveText("Unassigned: Pat");
 
   const invalid = await page.goto("/join/" + crypto.randomUUID());

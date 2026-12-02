@@ -14,7 +14,7 @@ import { runSetup } from "../../src/db/setup.ts";
 import { testDatabase } from "../../src/db/local-target.ts";
 import { __setTransactionCommitFaultHook } from "../../src/db/transaction.ts";
 import { commitPreview } from "../../src/trips/commit.ts";
-import { publishPreview } from "../../src/trips/preview.ts";
+import { publishPlanEdit, publishPreview, publishSavedPlanPreview } from "../../src/trips/preview.ts";
 import { addDriver, addRequest, createTrip as createTripWithoutWorkspace, editRequest, getTripSnapshot } from "../../src/trips/service.ts";
 import { createTripWithWorkspace as createTrip } from "./helpers/workspace.ts";
 import {
@@ -307,7 +307,7 @@ describe("L-02 upgrade of a W6 database", () => {
     expect((staleCommit.body as { error: { code: string } }).error.code).toBe("STALE_VERSION");
   });
 
-  test("a fresh install on an EMPTY database applies migrations 001 through 011, seeds the zones and creates one generation", async () => {
+  test("a fresh install on an EMPTY database applies migrations 001 through 012, seeds the zones and creates one generation", async () => {
     const empty = await quiesce();
     // Return the disposable test database to its pre-migration, empty state.
     await empty.query(`DROP TABLE assignments, match_previews, drivers, ride_requests, trips, mutation_receipts,
@@ -316,7 +316,7 @@ describe("L-02 upgrade of a W6 database", () => {
     expect((await empty.query("SELECT 1 FROM information_schema.tables WHERE table_schema = 'public'")).rowCount).toBe(0);
     await runSetup(SETUP, testDatabase, "migrate"); // the same command the README tells a new installer to run
     const applied = (await empty.query<{ name: string }>("SELECT name FROM schema_migrations ORDER BY name")).rows.map((r) => r.name);
-    expect(applied).toEqual(["001_foundation.sql", "002_address_trips.sql", "003_address_driver_limit.sql", "004_trip_invites.sql", "005_guest_leave.sql", "006_reuse.sql", "007_workspace_recovery_version.sql", "008_participant_location_history.sql", "009_versioned_location_history.sql", "010_saved_place_deletions.sql", "011_guest_pass_expiry.sql"]);
+    expect(applied).toEqual(["001_foundation.sql", "002_address_trips.sql", "003_address_driver_limit.sql", "004_trip_invites.sql", "005_guest_leave.sql", "006_reuse.sql", "007_workspace_recovery_version.sql", "008_participant_location_history.sql", "009_versioned_location_history.sql", "010_saved_place_deletions.sql", "011_guest_pass_expiry.sql", "012_manual_plan_previews.sql"]);
     expect((await empty.query("SELECT count(*)::int AS n FROM zones")).rows[0].n).toBe(4);
     expect((await empty.query("SELECT count(*)::int AS n FROM dataset_generation")).rows[0].n).toBe(1);
     // Reapplying is safe and keeps the generation.
@@ -405,7 +405,7 @@ describe("L-02 upgrade of a W6 database", () => {
       await reader.query("DELETE FROM drivers WHERE max_detour_minutes IS NULL");
       await runSetup(SETUP, testDatabase, "migrate");
       expect((await reader.query("SELECT name FROM schema_migrations ORDER BY name")).rows.map((r) => r.name))
-        .toEqual(["001_foundation.sql", "002_address_trips.sql", "003_address_driver_limit.sql", "004_trip_invites.sql", "005_guest_leave.sql", "006_reuse.sql", "007_workspace_recovery_version.sql", "008_participant_location_history.sql", "009_versioned_location_history.sql", "010_saved_place_deletions.sql", "011_guest_pass_expiry.sql"]);
+        .toEqual(["001_foundation.sql", "002_address_trips.sql", "003_address_driver_limit.sql", "004_trip_invites.sql", "005_guest_leave.sql", "006_reuse.sql", "007_workspace_recovery_version.sql", "008_participant_location_history.sql", "009_versioned_location_history.sql", "010_saved_place_deletions.sql", "011_guest_pass_expiry.sql", "012_manual_plan_previews.sql"]);
       expect((await reader.query("SELECT count(*)::int AS n FROM drivers")).rows[0].n).toBe(1); // the valid driver survived
       const p = await reopen();
       await expect(insertDriverVia(p, tripId, snapshot)).rejects.toMatchObject({ code: "23514" });
@@ -644,6 +644,9 @@ test("SC-02/03: a pre-workspace trip preserves a pending v2 preview across upgra
   const fixture = JSON.parse(readFileSync(new URL("./helpers/legacy-address-preview.json", import.meta.url), "utf8"));
   const admin = await quiesce();
   await admin.query(`
+    ALTER TABLE match_previews DROP COLUMN selection_key,
+      ADD CONSTRAINT match_previews_trip_id_base_version_algorithm_version_key
+        UNIQUE (trip_id, base_version, algorithm_version);
     ALTER TABLE trips DROP COLUMN workspace_id;
     ALTER TABLE drivers DROP COLUMN location_history_since;
     ALTER TABLE ride_requests DROP COLUMN location_history_since;
@@ -659,7 +662,7 @@ test("SC-02/03: a pre-workspace trip preserves a pending v2 preview across upgra
     await admin.query(`INSERT INTO ${table} SELECT * FROM jsonb_populate_record(NULL::${table},$1::jsonb)`, [fixture[table]]);
   }
   await runSetup(SETUP, testDatabase, "migrate");
-  expect(await migrations()).toEqual(["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011"]);
+  expect(await migrations()).toEqual(["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012"]);
   expect((await admin.query("SELECT location_history_since FROM drivers WHERE trip_id=$1", [fixture.trips.id])).rows)
     .toEqual([{ location_history_since: fixture.trips.version }]);
   expect((await admin.query("SELECT location_history_since FROM ride_requests WHERE trip_id=$1", [fixture.trips.id])).rows)
@@ -683,8 +686,19 @@ test("SC-02/03: a pre-workspace trip preserves a pending v2 preview across upgra
   const result = await save();
   expect(result.httpStatus).toBe(200);
   expect(await save()).toMatchObject({ replayed: true, body: result.body });
-  expect(await getTripSnapshot(p, id, stranger.secret)).toMatchObject({
+  const saved = (await getTripSnapshot(p, id, stranger.secret))!;
+  expect(saved).toMatchObject({
     algorithmVersion: old.algorithm_version, committedPreviewId: old.id, estimate: null, canViewEstimate: false,
     venue: { attribution: expect.any(String) }, totals: { matched: 1, totalCost: 230 },
   });
+  const move = { baseVersion: saved.version, previewId: old.id, passengerId: saved.requests[0].id, driverId: null };
+  await expect(publishPlanEdit(p, id, move)).rejects.toMatchObject({ httpStatus: 409, code: "STALE_VERSION" });
+  const { body: fresh } = await publishSavedPlanPreview(p, id, { baseVersion: saved.version }, undefined, stranger.secret);
+  expect(fresh).toMatchObject({ reopened: true, optimal: { assignments: old.optimal_result.assignments, totalCost: 230 } });
+  expect(fresh.manual).toBeUndefined();
+  const { body: edited } = await publishPlanEdit(p, id, { ...move, previewId: fresh.previewId });
+  expect(edited).toMatchObject({ manual: true, algorithmVersion: current.body.algorithmVersion,
+    optimal: { matchedCount: 0, totalCost: 0, charges: [] } });
+  expect((await commitPreview(p, id, key(), { previewId: edited.previewId })).httpStatus).toBe(200);
+  expect(await getTripSnapshot(p, id)).toMatchObject({ totals: { matched: 0 }, requests: [{ active: true }] });
 });

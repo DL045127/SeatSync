@@ -1,26 +1,23 @@
 // Matching commit (docs/ARCHITECTURE.md section 6 "Matching commit"). Commit a
 // stored preview by id through the shared keyed-mutation helper. There is NO
-// optimizer invocation here: the stored optimal result is re-validated for
-// feasibility against the current roster, then copied. Optimality comes from the
-// trusted server computation and an unchanged input version.
+// optimizer invocation here: the reviewed result is re-validated for
+// feasibility against the current roster, then copied. Automatic plans derive
+// their optimality from server computation at the unchanged input version.
 
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Pool } from "pg";
 import { TerminalBusinessError } from "../contracts/errors.ts";
 import { normalizeCommit, normalizeUuid } from "../contracts/index.ts";
-import {
-  type Roster,
-  assertFeasible,
-  projectMatchInput,
-} from "../matching/index.ts";
-import { projectAddressMatchInput, projectCoordinateAddressMatchInput } from "../matching/address.ts";
+import { assertFeasible } from "../matching/index.ts";
 import { groupSharedPickups, priceSharedPickups } from "../matching/shared-pickup/plan.ts";
 import { routingPolicyFor } from "../routing/index.ts";
-import { isSharedPickupAlgorithm, priorAddressAlgorithmId, EVIDENCE_SCHEMA, LEGACY_SCHEMA, assertSummaryMatchesEvidence, parseSummary, validateEvidence } from "./address-evidence.ts";
-import { toAddressRoster, tripProvider } from "./address-roster.ts";
+import { isSharedPickupAlgorithm, priorAddressAlgorithmId, LEGACY_SCHEMA } from "./address-evidence.ts";
+import { tripProvider } from "./address-roster.ts";
 import { type AppliedResult, type MutationResponse, runKeyedMutation } from "./mutation.ts";
 import { expectedAlgorithm } from "./preview.ts";
+import { readPlanInput } from "./plan-input.ts";
+import { assertPlanExclusions, hasPlanExclusions, readPlanExclusions } from "./plan-exclusions.ts";
 import { readPreviewResult } from "./preview-integrity.ts";
 import * as repo from "./repository.ts";
 
@@ -82,60 +79,24 @@ export function commitPreview(
         );
       }
 
-      // Re-validate the stored optimal result against the CURRENT authoritative
+      // Re-validate the stored reviewed result against the CURRENT authoritative
       // roster/costs under the lock. Invalid stored JSON surfaces as an internal
       // error (no mutation), per C-14.
       const optimal = readPreviewResult(preview.optimal_result, isSharedPickupAlgorithm(preview.algorithm_version));
-      if (trip.location_mode === "address") {
-        // Rebuild the eligible edges from the stored frozen durations, after
-        // proving the private evidence matches the CURRENT roster, locations
-        // and thresholds. No provider call and no second solve happen here.
-        if (preview.cost_unit !== "detour_seconds") throw new Error("Stored preview has the wrong cost unit.");
-        const [drivers, requests] = await Promise.all([
-          repo.listDrivers(client, tripId),
-          repo.listRequests(client, tripId),
-        ]);
-        const addressRoster = toAddressRoster(trip, drivers, requests);
-        const provider = tripProvider(trip);
-        const policy = routingPolicyFor(provider);
-        const evidence = await repo.findPreviewEvidence(client, tripId, preview.id);
-        if ((evidence as { schema?: unknown } | null)?.schema !== (legacy ? LEGACY_SCHEMA : EVIDENCE_SCHEMA)) {
-          throw new Error("Stored evidence disagrees with the preview identifier.");
-        }
-        const legs = validateEvidence(
-          evidence,
-          addressRoster,
-          policy,
-        );
-        // The dashboard validates this summary on every read, so a plan whose summary is
-        // unusable must not be saved (ISSUE-071); a failure here rolls back to the prior plan.
-        if (preview.routing_policy !== policy) throw new Error("Stored preview has another routing policy.");
-        assertSummaryMatchesEvidence(
-          parseSummary(preview.summary, { routingPolicy: policy, provider, algorithmVersion: preview.algorithm_version }),
-          legs,
-          addressRoster,
-          provider,
-          policy,
-        );
-        // The explicitly supported v2 preview keeps the projection that produced its result.
-        const { input } = legacy
-          ? projectAddressMatchInput(addressRoster, legs, seconds => Math.floor(seconds + 0.5))
-          : projectCoordinateAddressMatchInput(addressRoster, legs);
-        if ("charges" in optimal) {
-          const { stopOf } = groupSharedPickups(addressRoster, input);
-          const expected = priceSharedPickups(input, stopOf, optimal);
-          if (!isDeepStrictEqual(expected.charges, optimal.charges)) {
-            throw new Error("Stored pickup charges disagree with the frozen evidence.");
-          }
-        } else {
-          assertFeasible(input, optimal);
+      const { input, address } = await readPlanInput(client, trip, preview, legacy);
+      const exclusions = readPlanExclusions(preview.optimal_result);
+      if (hasPlanExclusions(exclusions)) assertPlanExclusions(exclusions, input, optimal.assignments);
+      if (address && "charges" in optimal) {
+        const { stopOf } = groupSharedPickups(address.roster, input);
+        const expected = priceSharedPickups(input, stopOf, optimal);
+        if (!isDeepStrictEqual(expected.charges, optimal.charges)) {
+          throw new Error("Stored pickup charges disagree with the frozen evidence.");
         }
       } else {
-        const roster = await readRoster(client, tripId);
-        assertFeasible(projectMatchInput(roster), optimal); // throws on any infeasibility
+        assertFeasible(input, optimal);
       }
 
-      // Copy the stored optimal assignments atomically at version v+1.
+      // Copy the stored assignments atomically at version v+1.
       const committedVersion = trip.version + 1;
       await repo.commitPlan(client, {
         tripId,
@@ -169,29 +130,4 @@ async function lockTripOr404(client: Parameters<typeof repo.lockTrip>[0], tripId
   const trip = await repo.lockTrip(client, tripId);
   if (!trip) throw new TerminalBusinessError(404, "NOT_FOUND", "Trip not found.");
   return trip;
-}
-
-async function readRoster(
-  client: Parameters<typeof repo.listDrivers>[0],
-  tripId: string,
-): Promise<Roster> {
-  const [drivers, requests, costs] = await Promise.all([
-    repo.listDrivers(client, tripId),
-    repo.listRequests(client, tripId),
-    repo.listZoneCosts(client),
-  ]);
-  return {
-    drivers: drivers.map((d) => ({
-      id: d.id,
-      zoneId: d.zone_id as string,
-      seatCapacity: d.seat_capacity,
-      active: d.active,
-    })),
-    passengers: requests.map((r) => ({ id: r.id, zoneId: r.zone_id as string, active: r.active })),
-    zoneCosts: costs.map((c) => ({
-      driverZoneId: c.driver_zone_id,
-      passengerZoneId: c.passenger_zone_id,
-      cost: c.cost,
-    })),
-  };
 }

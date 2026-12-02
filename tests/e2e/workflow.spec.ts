@@ -31,6 +31,124 @@ test("a newly created trip replaces the loading screen after its initial read", 
   expect(reads).toBe(1);
 });
 
+test("organizers can reopen saved assignments in Preview and see whether they were edited", async ({ page }) => {
+  await createTrip(page, "Manual assignments");
+  await addDriver(page, "Dana", "north", 1);
+  await addDriver(page, "Eli", "east", 1);
+  await addPassenger(page, "Alex", "east");
+  const preview = page.getByTestId("preview-ready");
+  const saved = page.getByTestId("saved-assignments");
+  const save = page.getByRole("button", { name: "Save plan" });
+  const previewDana = preview.getByRole("article", { name: "Dana" });
+  const previewEli = preview.getByRole("article", { name: "Eli" });
+  const savedDana = saved.getByRole("article", { name: "Dana" });
+  const savedEli = saved.getByRole("article", { name: "Eli" });
+  const origin = page.getByTestId("saved-plan-origin");
+  const reopen = page.getByRole("button", { name: "Edit saved plan" });
+  const previewUnassigned = page.getByTestId("preview-unassigned");
+  const savedUnassigned = page.getByTestId("saved-unassigned");
+
+  await page.getByRole("button", { name: "Preview", exact: true }).click();
+  await save.click();
+  await expect(savedEli).toContainText("Alex");
+  await expect(origin).toHaveText("Automatically generated");
+  await reopen.click();
+  await expect(preview).toContainText("Saved arrangement: 1 matched, cost 0");
+  await save.click();
+  await expect(preview).toHaveCount(0);
+  await expect(origin).toHaveText("Automatically generated");
+  await reopen.click();
+  await expect(previewEli).toContainText("Alex");
+  const alex = previewEli.getByRole("button", { name: /^Alex/ });
+  await alex.click();
+  await expect(alex).toHaveAttribute("aria-pressed", "true");
+  await expect(previewEli.getByRole("button", { name: "Move Alex to Eli" })).toBeDisabled();
+  await previewDana.click({ position: { x: 12, y: 52 } });
+  await expect(previewDana).toContainText("Alex");
+  await expect(preview).toContainText("Edited plan: 1 matched, cost 7");
+
+  await previewDana.getByRole("button", { name: /^Alex/ }).dragTo(previewUnassigned);
+  await expect(previewUnassigned).toHaveText("Unassigned: Alex");
+  await expect(preview).toContainText("Edited plan: 0 matched, cost 0");
+
+  await previewUnassigned.getByRole("button", { name: "Alex" }).press("Enter");
+  await previewDana.getByRole("button", { name: "Move Alex to Dana" }).press("Enter");
+  await expect(previewDana).toContainText("Alex");
+  await save.click();
+  await expect(savedDana).toContainText("Alex");
+  await expect(origin).toHaveText("Manually edited");
+
+  await expect(saved.getByRole("button")).toHaveCount(0);
+  await expect(saved.locator('[draggable="true"]')).toHaveCount(0);
+  await expect(savedUnassigned.getByRole("button")).toHaveCount(0);
+  await expect(preview).toHaveCount(0);
+
+  await reopen.click();
+  await expect(preview).toContainText("Saved arrangement: 1 matched, cost 7");
+  await expect(previewDana).toContainText("Alex");
+  await expect(savedDana).toContainText("Alex");
+  await previewDana.getByRole("button", { name: /^Alex/ }).dragTo(previewUnassigned);
+  await expect(previewUnassigned).toHaveText("Unassigned: Alex");
+  await expect(savedDana).toContainText("Alex");
+  await save.click();
+  await expect(savedUnassigned).toHaveText("Unassigned: Alex");
+  await page.reload();
+  await expect(savedUnassigned).toHaveText("Unassigned: Alex");
+  await expect(origin).toHaveText("Manually edited");
+  await expect(savedUnassigned.getByRole("button")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Edit passenger Alex" })).toBeVisible();
+});
+
+test("participant toggles rematch Preview and retain exclusions in a reopened saved plan", async ({ page }) => {
+  await createTrip(page, "Plan participation");
+  await addDriver(page, "Dana", "north", 1);
+  await addDriver(page, "Eli", "east", 1);
+  await addPassenger(page, "Alex", "east");
+  await addPassenger(page, "Pat", "north");
+  const previewCards = page.getByTestId("preview-assignments");
+  const savedCards = page.getByTestId("saved-assignments");
+  const drivers = page.getByRole("region", { name: "Drivers", exact: true });
+  const passengers = page.getByRole("region", { name: "Passengers", exact: true });
+  const eliSwitch = drivers.getByRole("switch", { name: "Include driver Eli in preview" });
+  const patSwitch = passengers.getByRole("switch", { name: "Include passenger Pat in preview" });
+
+  await expect(eliSwitch).toBeDisabled();
+  await expect(patSwitch).toBeDisabled();
+  await page.getByRole("button", { name: "Preview", exact: true }).click();
+  await expect(eliSwitch).toBeEnabled();
+  await expect(eliSwitch).toBeChecked();
+  await expect(patSwitch).toBeChecked();
+  await eliSwitch.press("Space");
+  await expect(eliSwitch).not.toBeChecked();
+  await expect(eliSwitch).toBeFocused();
+  await expect(previewCards.getByRole("article", { name: "Eli" })).toHaveCount(0);
+  await expect(page.getByTestId("preview-unassigned")).toHaveText("Unassigned: Alex");
+  await patSwitch.click();
+  await expect(patSwitch).not.toBeChecked();
+  await expect(previewCards.getByRole("article", { name: "Dana" })).toContainText("Alex");
+  await expect(page.getByTestId("preview-excluded")).toHaveText("Excluded: Eli, Pat");
+  await expect(page.getByTestId("preview-unassigned")).toHaveText("Unassigned: none");
+  await page.getByRole("button", { name: "Save plan" }).click();
+  await expect(page.getByTestId("saved-excluded")).toHaveText("Excluded: Eli, Pat");
+  await page.reload();
+  await expect(page.getByTestId("saved-excluded")).toHaveText("Excluded: Eli, Pat");
+  await expect(eliSwitch).toBeDisabled();
+  await expect(patSwitch).toBeDisabled();
+  await expect(eliSwitch).not.toBeChecked();
+  await expect(patSwitch).not.toBeChecked();
+  await expect(page.getByRole("button", { name: "Edit driver Eli" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Edit passenger Pat" })).toBeVisible();
+  await page.getByRole("button", { name: "Edit saved plan" }).click();
+  await eliSwitch.click();
+  await expect(eliSwitch).toBeChecked();
+  await expect(previewCards.getByRole("article", { name: "Eli" })).toContainText("Alex");
+  await patSwitch.click();
+  await expect(patSwitch).toBeChecked();
+  await expect(previewCards.getByRole("article", { name: "Dana" })).toContainText("Pat");
+  await expect(page.getByTestId("preview-excluded")).toHaveCount(0);
+  await expect(savedCards.getByRole("article", { name: "Dana" })).toContainText("Alex");
+});
+
 test("discard a preview, clear a saved plan, and protect a replacement plan from stale clears", async ({ page }) => {
   const tripId = await createTrip(page, "Clear assignments");
   await addDriver(page, "Dana", "north", 1);

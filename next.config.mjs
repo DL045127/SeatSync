@@ -4,7 +4,7 @@ const config = {
     "/*": ["./.groupride-local/**/*"],
   },
   outputFileTracingIncludes: {
-    "/api/trips/**/match/preview": [
+    "/api/trips/**/match/{preview,participants}": [
       "./src/matching/**/*.ts",
       "./node_modules/highs/package.json",
       "./node_modules/highs/LICENSE",

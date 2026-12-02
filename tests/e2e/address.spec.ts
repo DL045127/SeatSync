@@ -264,6 +264,17 @@ test("a production preview and saved reload show one charge for two riders at th
   await expect(saved.getByRole("article", { name: "Eli" })).toContainText("1 of 1 seats filled");
   await expect(savedStop).toHaveCount(1);
   await expect(savedStop).toContainText("Casey");
+  const savedEli = saved.getByRole("article", { name: "Eli" });
+  const savedDana = saved.getByRole("article", { name: "Dana" });
+  await expect(saved.locator('[draggable="true"]')).toHaveCount(0);
+  await previewAgain();
+  await ready.getByRole("article", { name: "Eli" }).getByRole("button", { name: "Casey" })
+    .dragTo(ready.getByRole("article", { name: "Dana" }));
+  await expect(ready).toContainText("Edited plan: 1 matched, sum of pickup-stop detours 3 min 50 s");
+  await expect(ready.getByRole("article", { name: "Dana" }).getByTestId("pickup-stop")).toContainText("Casey");
+  await expect(savedEli).toContainText("Casey");
+  await page.getByRole("button", { name: "Save plan" }).click();
+  await expect(savedDana.getByTestId("pickup-stop")).toContainText("Casey");
   expect(external).toEqual([]);
 });
 

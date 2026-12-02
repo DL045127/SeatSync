@@ -13,6 +13,7 @@ import type { Pool } from "pg";
 import { createPool } from "../../src/db/pool.ts";
 import { searchLocations } from "../../src/locations/selection-service.ts";
 import { commitPreview } from "../../src/trips/commit.ts";
+import { publishPlanEdit, publishPlanParticipantChange, publishSavedPlanPreview } from "../../src/trips/preview.ts";
 import { __setFaultHook } from "../../src/trips/mutation.ts";
 import { ownerPreview as publishPreview, ownerSnapshot as getTripSnapshot } from "./helpers/workspace.ts";
 import { addRequest, editDriver } from "../../src/trips/service.ts";
@@ -48,6 +49,88 @@ afterEach(async () => {
 
 const nameOf = (snapshot: NonNullable<Awaited<ReturnType<typeof getTripSnapshot>>>, id: string) =>
   [...snapshot.drivers, ...snapshot.requests].find((m) => m.id === id)?.name;
+
+test("participant toggles rematch shared pickups offline and saved exclusions survive edits and reopening", async () => {
+  const tripId = await createAddressTrip(pool);
+  const dana = await registerDriver(pool, tripId, "Dana", "Driver Start Delta", 2);
+  const eli = await registerDriver(pool, tripId, "Eli", "Driver Start Echo", 1);
+  const riders = [];
+  for (const name of ["Alex", "Casey", "Pat"]) riders.push(await registerPassenger(pool, tripId, name, "Pickup Alpha"));
+  const [excludedId, ...includedIds] = riders.sort();
+  const { body: initial } = await publishPreview(pool, tripId);
+  expect(initial.optimal).toMatchObject({ matchedCount: 3, totalCost: 248 });
+  vi.stubEnv("GROUPRIDE_ADDRESS_PROVIDER", "off");
+  const request = { baseVersion: initial.baseVersion, previewId: initial.previewId, role: "passenger", participantId: excludedId, excluded: true };
+  const { body: two } = await publishPlanParticipantChange(pool, tripId, request);
+  expect((await publishPlanParticipantChange(pool, tripId, request)).body).toEqual(two);
+  expect(two).toMatchObject({ exclusions: { driverIds: [], passengerIds: [excludedId] }, optimal: {
+    matchedCount: 2, totalCost: 230, unassignedPassengerIds: [excludedId],
+    charges: [{ driverId: dana, stopId: excludedId, cost: 230, passengerIds: includedIds }],
+  } });
+  const driverChange = { baseVersion: two.baseVersion, previewId: two.previewId, role: "driver", participantId: dana, excluded: true };
+  const { body: one } = await publishPlanParticipantChange(pool, tripId, driverChange);
+  expect(one).toMatchObject({ exclusions: { driverIds: [dana], passengerIds: [excludedId] }, optimal: { matchedCount: 1, totalCost: 18 } });
+  await expect(publishPlanEdit(pool, tripId, {
+    baseVersion: one.baseVersion, previewId: one.previewId, passengerId: includedIds[0], driverId: dana,
+  })).rejects.toMatchObject({ httpStatus: 422, message: /Include this participant/ });
+  const { body: restored } = await publishPlanParticipantChange(pool, tripId, { ...driverChange, previewId: one.previewId, excluded: false });
+  const { body: moved } = await publishPlanEdit(pool, tripId, {
+    baseVersion: restored.baseVersion, previewId: restored.previewId, passengerId: includedIds[0], driverId: eli,
+  });
+  expect(moved).toMatchObject({ exclusions: two.exclusions, optimal: { matchedCount: 2, totalCost: 248 } });
+  expect((await commitPreview(pool, tripId, key(), { previewId: moved.previewId })).httpStatus).toBe(200);
+  const saved = (await getTripSnapshot(pool, tripId))!;
+  expect(saved.planExclusions).toEqual(two.exclusions);
+  expect(saved.requests.every(p => p.active)).toBe(true);
+  await expect(publishPlanParticipantChange(pool, tripId, { ...request, previewId: moved.previewId }))
+    .rejects.toMatchObject({ code: "STALE_VERSION", currentVersion: saved.version });
+  const { body: reopened } = await publishSavedPlanPreview(pool, tripId, { baseVersion: saved.version });
+  expect(reopened).toMatchObject({ exclusions: two.exclusions, optimal: moved.optimal });
+  const { body: all } = await publishPlanParticipantChange(pool, tripId, {
+    ...request, baseVersion: saved.version, previewId: reopened.previewId, excluded: false,
+  });
+  expect(all.exclusions).toBeUndefined();
+  expect(all.optimal).toMatchObject({ matchedCount: 3, totalCost: 248 });
+});
+
+test("only a current address preview can be edited with the frozen quote and detour limits", async () => {
+  const tripId = await createAddressTrip(pool);
+  const dana = await registerDriver(pool, tripId, "Dana", "Driver Start Delta", 2);
+  const strict = await registerDriver(pool, tripId, "Strict", "Driver Start Echo", 1, 0);
+  const pat = await registerPassenger(pool, tripId, "Pat", "Pickup Alpha");
+  const casey = await registerPassenger(pool, tripId, "Casey", "Pickup Alpha");
+  const { body: initial } = await publishPreview(pool, tripId);
+  expect(initial.optimal).toMatchObject({ matchedCount: 2, totalCost: 230 });
+  expect((await commitPreview(pool, tripId, key(), { previewId: initial.previewId })).httpStatus).toBe(200);
+  const version = initial.baseVersion + 1;
+  const move = { baseVersion: version, previewId: initial.previewId, passengerId: pat, driverId: null };
+  await expect(publishPlanEdit(pool, tripId, move))
+    .rejects.toMatchObject({ httpStatus: 409, code: "STALE_VERSION", currentVersion: version });
+  const { body: fresh } = await publishPreview(pool, tripId);
+  const source = { baseVersion: version, previewId: fresh.previewId };
+
+  await expect(publishPlanEdit(pool, tripId, { ...source, passengerId: pat, driverId: strict }))
+    .rejects.toMatchObject({ httpStatus: 422, message: /detour limit/ });
+  const { body: removed } = await publishPlanEdit(pool, tripId, { ...source, passengerId: pat, driverId: null });
+  expect(removed.optimal).toMatchObject({ matchedCount: 1, totalCost: 230, unassignedPassengerIds: [pat],
+    charges: [{ driverId: dana, passengerIds: [casey], cost: 230 }] });
+  expect((await getTripSnapshot(pool, tripId))!.totals).toMatchObject({ matched: 2, totalCost: 230 });
+  expect((await commitPreview(pool, tripId, key(), { previewId: removed.previewId })).httpStatus).toBe(200);
+  const snapshot = (await getTripSnapshot(pool, tripId))!;
+  expect(snapshot).toMatchObject({ version: version + 1, totals: { matched: 1, totalCost: 230 },
+    assignments: [{ requestId: casey, driverId: dana }], stopCharges: [{ passengerIds: [casey], cost: 230 }] });
+  expect(snapshot.requests.find(p => p.id === pat)?.active).toBe(true);
+
+  await expect(publishPlanEdit(pool, tripId, {
+    baseVersion: snapshot.version, previewId: removed.previewId, passengerId: pat, driverId: dana,
+  })).rejects.toMatchObject({ httpStatus: 409, code: "STALE_VERSION", currentVersion: snapshot.version });
+  const evidence = await admin.query("SELECT DISTINCT evidence FROM match_previews WHERE trip_id = $1 AND base_version = $2", [tripId, version]);
+  expect(evidence.rowCount).toBe(1);
+  vi.stubEnv("GROUPRIDE_ADDRESS_PROVIDER", "off");
+  const { body: reopened } = await publishSavedPlanPreview(pool, tripId, { baseVersion: snapshot.version });
+  expect(reopened).toMatchObject({ reopened: true, manual: true, optimal: removed.optimal });
+  expect((await getTripSnapshot(pool, tripId))!.assignments).toEqual(snapshot.assignments);
+});
 
 test("a guest joining by invitation and a competing organizer commit serialize on the same trip row", async () => {
   const tripId = await createAddressTrip(pool);

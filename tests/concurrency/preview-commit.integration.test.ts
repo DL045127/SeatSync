@@ -14,7 +14,7 @@ import { appRole, assertLocalTarget, setupRole, testDatabase } from "../../src/d
 import { runSetup } from "../../src/db/setup.ts";
 import { addDriver, addRequest, editDriver, getTripSnapshot } from "../../src/trips/service.ts";
 import { createTripWithWorkspace as createTrip } from "./helpers/workspace.ts";
-import { publishPreview } from "../../src/trips/preview.ts";
+import { publishPlanEdit, publishPreview, publishSavedPlanPreview } from "../../src/trips/preview.ts";
 import { commitPreview } from "../../src/trips/commit.ts";
 
 if (existsSync(".env")) loadEnvFile();
@@ -61,6 +61,48 @@ async function addActivePassenger(tripId: string, zoneId: string): Promise<strin
   expect(r.httpStatus).toBe(201);
   return (r.body as { id: string }).id;
 }
+
+test("manual zone edits leave automatic previews immutable and reject full or stale selections", async () => {
+  const tripId = await freshTrip();
+  const driver = await addActiveDriver(tripId, "north", 1);
+  await addActivePassenger(tripId, "east");
+  await addActivePassenger(tripId, "east");
+  const { body: automatic } = await publishPreview(pool, tripId);
+  const [unassigned] = automatic.optimal.unassignedPassengerIds;
+  const [{ passengerId: assigned }] = automatic.optimal.assignments;
+  const original = { baseVersion: automatic.baseVersion, previewId: automatic.previewId };
+
+  await expect(publishPlanEdit(pool, tripId, { ...original, passengerId: unassigned, driverId: driver }))
+    .rejects.toMatchObject({ httpStatus: 422, message: "This driver has no seats left in the plan." });
+  const remove = { ...original, passengerId: assigned, driverId: null };
+  const [first, retry] = await Promise.all([publishPlanEdit(pool, tripId, remove), publishPlanEdit(pool, tripId, remove)]);
+  expect(retry.body).toEqual(first.body);
+  expect(first.body).toMatchObject({ manual: true, optimal: { matchedCount: 0, totalCost: 0 } });
+  expect((await publishPreview(pool, tripId)).body).toEqual(automatic);
+
+  const { body: revised } = await publishPlanEdit(pool, tripId, {
+    ...original, previewId: first.body.previewId, passengerId: unassigned, driverId: driver,
+  });
+  expect(revised.optimal.assignments).toEqual([{ passengerId: unassigned, driverId: driver, cost: 7 }]);
+  const saveKey = key();
+  const body = { previewId: revised.previewId };
+  const saved = await commitPreview(pool, tripId, saveKey, body);
+  expect(saved.httpStatus).toBe(200);
+  expect(await commitPreview(pool, tripId, saveKey, body)).toMatchObject({ replayed: true, body: saved.body });
+  await expect(publishPlanEdit(pool, tripId, remove)).rejects.toMatchObject({
+    code: "STALE_VERSION", currentVersion: automatic.baseVersion + 1,
+  });
+  const snapshot = (await getTripSnapshot(pool, tripId))!;
+  expect(snapshot.assignments).toMatchObject([{ requestId: unassigned, driverId: driver, pickupCost: 7 }]);
+  expect(snapshot.requests.map(p => p.active)).toEqual([true, true]);
+  expect(snapshot.planManuallyEdited).toBe(true);
+  const reopen = () => publishSavedPlanPreview(pool, tripId, { baseVersion: snapshot.version });
+  const [{ body: reopened }, repeated] = await Promise.all([reopen(), reopen()]);
+  expect(repeated.body).toEqual(reopened);
+  expect(reopened).toMatchObject({ reopened: true, manual: true, baseVersion: snapshot.version, optimal: revised.optimal });
+  expect(reopened.previewId).not.toBe(revised.previewId);
+  expect(await getTripSnapshot(pool, tripId)).toEqual(snapshot);
+});
 
 describe("WF-4 directional zone cost", () => {
   test("one North driver and one East passenger preview/commit/reload at 1 match, cost 7", async () => {

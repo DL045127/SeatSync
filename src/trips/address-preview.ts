@@ -72,7 +72,7 @@ function assertMatchingTime(end: number, signal: AbortSignal) {
   }
 }
 
-async function matchSharedPickups(roster: AddressRoster, input: MatchInput, context: {
+export async function matchSharedPickups(roster: AddressRoster, input: MatchInput, context: {
   tripId: string; signal: AbortSignal; previewEnd: number; matchingStartedAt: number;
 }) {
   const { problem, stopOf, requiresWorker } = groupSharedPickups(roster, input);

@@ -131,12 +131,15 @@ Use JSON route handlers. Creation, roster mutations, and commit require `Idempot
 | `PATCH /api/trips/:id/drivers/:driverId` | `{ baseVersion, details: { name, zoneId, seatCapacity } }`, `{ baseVersion, seatCapacity }` or `{ baseVersion, active: false }` | Edit or cancel a driver at the current version |
 | `PATCH /api/trips/:id/requests/:requestId` | `{ baseVersion, details: { name, zoneId } }` or `{ baseVersion, active: false }` | Edit or withdraw a passenger at the current version |
 | `POST /api/trips/:id/match/preview` | `{}` | Return `{ previewId, baseVersion, algorithmVersion, optimal, greedy }` from a persisted server preview |
+| `POST /api/trips/:id/match/edit` | `{ baseVersion, previewId, passengerId, driverId }` with a UUID or null driver | Publish and return an edited preview with `manual: true` |
+| `POST /api/trips/:id/match/reopen` | `{ baseVersion }` | Publish an editable preview of the current saved arrangement with `reopened: true` |
+| `POST /api/trips/:id/match/participants` | `{ baseVersion, previewId, role, participantId, excluded }` | Rematch the current draft with one active driver's or passenger's inclusion changed |
 | `POST /api/trips/:id/match/commit` | `{ previewId }` | Commit that stored preview if its version and algorithm remain current |
 | `POST /api/trips/:id/match/clear` | `{ baseVersion }` | Clear the saved assignment plan at the current version |
 
 Details edits update an active registration in place under the trip lock and use the same receipts and whole-plan invalidation as other roster changes. A details submission equal to the stored registration succeeds without changing its version or invalidating its saved plan.
 
-A `MatchingResult` is `{ assignments: [{ passengerId, driverId, cost }], unassignedPassengerIds, matchedCount, totalCost }`. Only the stored optimal result is committable. No allocation, digest, or client-supplied expected cost is accepted by commit.
+A `MatchingResult` is `{ assignments: [{ passengerId, driverId, cost }], unassignedPassengerIds, matchedCount, totalCost }`. Commit uses the reviewed result stored in the `optimal` field. Commit accepts only the immutable preview ID.
 
 Errors use `{ error: { code, message, requestId, currentVersion?, fields? }, operation?: { key, outcome: "not_applied" | "unknown" } }`. A matching `not_applied` outcome is returned only after its terminal receipt is durably committed. HTTP status alone does not establish whether a logical operation is finished.
 
@@ -228,16 +231,28 @@ Send terminal metadata only after a confirmed receipt commit (or replay of an ex
 1. Read a consistent snapshot at version `v`. If an immutable preview already exists for `(trip, v, currentAlgorithm)`, return that stored result. It may become stale immediately afterward, which commit detects.
 2. Otherwise release the read transaction, compute optimal and greedy results, and validate them against the snapshot.
 3. Begin a write transaction, lock the trip, and check that its version is still `v`. If changed, return `409 STALE_VERSION` without publishing the newly computed result.
-4. Recheck the unique preview key. If another request already published it, return the **existing stored** ID/results. Otherwise insert the computed results and commit without changing trip version/status.
-5. Return the persisted ID, input version, algorithm, and results. Clients cannot choose preview IDs or supply preview contents. No expiry timer or background cleanup is part of the initial design.
+4. Recheck the unique preview key with an empty selection key. If another request already published it, return the **existing stored** ID/results. Otherwise insert the computed results and commit without changing trip version/status.
+5. Return the persisted ID, input version, algorithm, and results. Clients cannot choose preview IDs or supply computed preview results. No expiry timer or background cleanup is part of the initial design.
+
+### Manual assignment edits
+
+`POST /api/trips/:id/match/edit` uses the private organizer trip URL and the same origin guard as automatic Preview. It accepts only `{ baseVersion, previewId, passengerId, driverId }`. A null driver moves the passenger to Unassigned. The source ID must identify an uncommitted preview at the current version. The service checks the version, source and active roster under the dataset and trip locks. It changes one passenger's assignment, keeps the other reviewed pairs, and recalculates their costs from authoritative inputs. An infeasible choice returns `422 INVALID_INPUT`. A saved or stale source returns `409 STALE_VERSION` and asks the organizer to generate a fresh preview.
+
+The edited result is a separate immutable preview. Its unique key extends `(trip, baseVersion, algorithm)` with a SHA-256 digest of the quote preview ID and the sorted selected pairs. Identical retries can return the same row. Existing rows and automatic previews use an empty selection key. The preview DTO marks edits with `manual: true` and keeps the existing result shape for compatibility. The dashboard displays the result as an edited plan, without an optimality claim. The automatic preview continues to optimize coverage first and cost second. Save applies the reviewed edit using the ordinary immutable preview and keyed commit protocol.
+
+Preview cards support drag-and-drop and passenger selection followed by a destination click or keyboard activation. The preview ID scopes selection and drop targets. Drivers with an open seat and the Unassigned area become destinations when applicable. Both input methods call the same edit endpoint and put its validated result into the existing preview state. Saved assignments render as read-only text.
+
+**Edit saved plan** opens the committed assignment pairs in a new immutable preview at the current trip version. The reopen endpoint resolves the saved source under the trip lock, reprices its exact pairs, and deduplicates retries by the source preview and current version. The separate selection key preserves the automatic preview cache. A reopened preview records the saved plan’s manual-edit flag with its stored result. Existing rows derive the flag from their selection key. An actual passenger move marks the new draft as edited. The saved dashboard reads the committed preview’s flag, and saving a reopened draft without a move preserves that flag.
+
+**Participant eligibility** belongs to a draft and its saved result. On/off switches on the Drivers and Passengers rows set inclusion while a preview is open. The participant endpoint validates the source and active member at the requested version, then runs the maximum-coverage, minimum-cost matcher on eligible drivers and passengers outside the transaction. It publishes a separate immutable edited preview under the trip lock after rechecking the version. The result still partitions the full active passenger roster, and the dashboard displays excluded passengers separately from eligible unassigned passengers. The server stores the excluded IDs with the selected result, checks they belong to the roster and have no assignments, and carries them through moves, Save and reopening. Automatic Preview starts with an empty exclusion set.
 
 ### Matching commit
 
 1. Normalize `{ previewId }` and its request key; enter the shared mutation helper and acquire the key lock.
 2. Replay a matching terminal receipt before any stale-preview check; reject conflicting key reuse. Otherwise lock the trip and establish the business savepoint.
 3. Fetch the immutable preview belonging to this trip. Require `preview.base_version == trip.version` and its algorithm identifier to equal the current one.
-4. Read current authoritative roster/costs while holding the lock. Validate the stored result's membership, activity, compatibility, capacities, complete assigned/unassigned partition, and totals. Optimality comes from the trusted server computation and unchanged input version; feasibility checks alone do not establish it.
-5. Copy the stored optimal assignments atomically, increment the version, set `assigned` and plan metadata, and insert the success receipt. Commit and return IDs plus `mutationVersion`.
+4. Read current authoritative roster/costs while holding the lock. Validate the stored result's membership, activity, compatibility, capacities, complete assigned/unassigned partition, and totals. Automatic plans derive their optimality from the trusted server computation at the unchanged input version.
+5. Copy the stored reviewed assignments atomically, increment the version, set `assigned` and plan metadata, and insert the success receipt. Commit and return IDs plus `mutationVersion`.
 6. On terminal failure, undo business work and finalize `not_applied` through the helper. On uncertain commit acknowledgement, discard the connection and preserve the request key; a fresh connection and same-key retry replays either terminal outcome if committed or safely attempts the operation if not.
 
 There is **no optimizer invocation during commit**. Two different keys committing previews from one version permit one success; a same-key retry permits one effect. A new roster change after commit invalidates the plan normally. Old-algorithm success receipts can still replay; uncommitted old-algorithm previews cannot commit.

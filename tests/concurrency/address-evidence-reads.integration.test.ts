@@ -238,7 +238,8 @@ describe("L-12: the serialized responses, the SQL, and the policy upgrade", () =
     expect(keysOf(cold.estimate!)).toEqual(["costUnit", "legs", "observedFrom", "observedTo", "origins", "predictedBaseCredits", "provider", "requests", "routingPolicy", "version"]);
     expect(keysOf(cold.estimate!.legs)).toEqual(["fetched", "local", "required", "reused"]);
     expect(keysOf(commit as object)).toEqual(["costUnit", "matchedCount", "mutationVersion", "operation", "previewId", "totalCost"]);
-    expect(keysOf(dashboard)).toEqual(["algorithmVersion", "assignments", "canViewEstimate", "committedPreviewId", "costUnit", "departAt", "destinationLabel", "drivers", "estimate", "id", "inviteId", "locationMode", "name", "planVersion", "requests", "status", "stopCharges", "totals", "venue", "version"]);
+    expect(keysOf(dashboard)).toEqual(["algorithmVersion", "assignments", "canViewEstimate", "committedPreviewId", "costUnit", "departAt", "destinationLabel", "drivers", "estimate", "id", "inviteId", "locationMode", "name", "planManuallyEdited", "planVersion", "requests", "status", "stopCharges", "totals", "venue", "version"]);
+    expect(dashboard.planManuallyEdited).toBe(false);
     expect(dashboard.inviteId).toMatch(/^[0-9a-f-]{36}$/);
     expect(dashboard.inviteId).not.toBe(dashboard.id);
     expect(keysOf(dashboard.drivers[0])).toEqual(["active", "id", "location", "maxDetourMinutes", "name", "seatCapacity", "zoneId"]);
@@ -296,7 +297,7 @@ describe("L-12: the serialized responses, the SQL, and the policy upgrade", () =
 
       const dashboard = await getTripSnapshot(recording, tripId);
       expect(dashboard).toMatchObject({ status: "assigned", estimate: preview.body.estimate });
-      expect(projections).toEqual([["algorithm_version", "charges", "routing_policy", "summary"]]);
+      expect(projections).toEqual([["algorithm_version", "charges", "exclusions", "manually_edited", "routing_policy", "summary"]]);
     } finally {
       await recording.end();
     }

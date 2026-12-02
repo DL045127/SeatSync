@@ -168,6 +168,14 @@ npm run demo
 6. Click **Edit driver** or **Edit passenger** next to a participant to update the registration. In address mode, use **Change address** to select a replacement. If the trip changes while you edit, review the current registration and choose **Keep draft** to re-enable saving. Changes clear the saved plan so you can preview and save a new one.
 7. Under **Edit driver**, change **Seats available** from 1 to 0 and save. The status becomes **Needs a new plan**. Preview and save again to rematch.
 
+### Edit plan assignments
+
+For an existing local database, stop the app and run `npm run db:migrate -- demo` before starting a build with manual plan editing. The migration preserves saved plans and registrations.
+
+Click **Preview** to start with a fresh match, or **Edit saved plan** to open the saved arrangement in Preview. Drag a passenger row onto a driver card or **Unassigned**, or select the passenger and click the destination. Tab and Enter also work. Each move recalculates the preview’s pickup costs. Review the result and select **Save plan** to replace the saved plan. The saved section shows **Manually edited** or **Automatically generated**. Opening and saving a draft without moving anyone preserves its label.
+
+With a preview open, use the **Include** switches on the rows under **Drivers** and **Passengers**. On includes the participant, and off excludes them. Each switch rematches the included participants using the current quote. Excluded people appear separately from Unassigned and stay on the trip roster. Save records the exclusions, and **Edit saved plan** restores them. A fresh **Preview** starts with everyone included.
+
 **Cancel** and **Withdraw** remove inactive participants from the dashboard roster. Their registrations remain in the database and are excluded from matching.
 
 To rehearse the three automated workflow scenarios against this running demo, run `npm run test:demo` in a second terminal. Chromium creates trips in the local demo database on port 3000 and exercises save/reload, rematch, and stale save. Stop the demo server when finished.

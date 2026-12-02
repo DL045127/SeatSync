@@ -1,7 +1,10 @@
--- Test-only: undo migrations 002 through 009 so the upgrade test can re-apply the
+-- Test-only: undo migrations 002 through 012 so the upgrade test can re-apply the
 -- migrations over retained W6-shaped rows.
 -- Never run by the application.
 ALTER TABLE match_previews
+  DROP COLUMN selection_key,
+  ADD CONSTRAINT match_previews_trip_id_base_version_algorithm_version_key
+    UNIQUE (trip_id, base_version, algorithm_version),
   DROP CONSTRAINT preview_unit_fields,
   DROP COLUMN evidence,
   DROP COLUMN summary,
@@ -38,4 +41,4 @@ ALTER TABLE trips
 DROP TABLE participant_location_history, travel_times, saved_places, saved_place_deletions, place_passes, workspace_sessions, workspaces;
 
 DROP TABLE dataset_generation;
-DELETE FROM schema_migrations WHERE name IN ('002_address_trips.sql', '003_address_driver_limit.sql', '004_trip_invites.sql', '005_guest_leave.sql', '006_reuse.sql', '007_workspace_recovery_version.sql', '008_participant_location_history.sql', '009_versioned_location_history.sql', '010_saved_place_deletions.sql', '011_guest_pass_expiry.sql');
+DELETE FROM schema_migrations WHERE name >= '002';

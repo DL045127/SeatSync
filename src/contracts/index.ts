@@ -148,7 +148,7 @@ const editRequestSchema = z.union([
 ]);
 
 const commitSchema = z.object({ previewId: canonicalUuid }).strict();
-const clearPlanSchema = z.object({ baseVersion: versionInt }).strict();
+const planVersionSchema = z.object({ baseVersion: versionInt }).strict();
 
 const guestLeaveSchema = z.object({
   role: z.enum(["driver", "passenger"]),
@@ -164,8 +164,8 @@ export type GuestTripStatus =
   | { state: "left" | "awaiting_plan" }
   | { state: "saved_plan"; assignedCount: number };
 
-export function normalizeClearPlan(raw: unknown): { baseVersion: number } {
-  return clearPlanSchema.parse(raw);
+export function normalizePlanVersion(raw: unknown): { baseVersion: number } {
+  return planVersionSchema.parse(raw);
 }
 
 export interface NormalizedZoneCreateTrip {
@@ -387,6 +387,38 @@ export interface NormalizedCommit {
 export function normalizeCommit(raw: unknown): NormalizedCommit {
   const parsed = commitSchema.parse(raw);
   return { previewId: normalizeUuid(parsed.previewId) };
+}
+
+const planEditSchema = z.object({
+  baseVersion: versionInt,
+  previewId: canonicalUuid,
+  passengerId: canonicalUuid,
+  driverId: canonicalUuid.nullable(),
+}).strict();
+
+export type PlanEdit = z.infer<typeof planEditSchema>;
+
+export function normalizePlanEdit(raw: unknown): PlanEdit {
+  return planEditSchema.parse(raw);
+}
+
+const planParticipantSchema = z.object({
+  baseVersion: versionInt,
+  previewId: canonicalUuid,
+  role: z.enum(["driver", "passenger"]),
+  participantId: canonicalUuid,
+  excluded: z.boolean(),
+}).strict();
+
+export type PlanParticipantChange = z.infer<typeof planParticipantSchema>;
+
+export interface PlanExclusions {
+  driverIds: readonly string[];
+  passengerIds: readonly string[];
+}
+
+export function normalizePlanParticipantChange(raw: unknown): PlanParticipantChange {
+  return planParticipantSchema.parse(raw);
 }
 
 function normalizeZoneId(

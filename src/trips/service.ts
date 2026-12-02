@@ -14,7 +14,7 @@ import {
   isAddressCreateTrip,
   normalizeAddDriver,
   normalizeAddRequest,
-  normalizeClearPlan,
+  normalizePlanVersion,
   normalizeCreateTrip,
   normalizeEditDriver,
   normalizeEditRequest,
@@ -27,6 +27,8 @@ import { verifyPlace } from "../locations/saved-places.ts";
 import { parseStoredSnapshot, type LocationSnapshot } from "../locations/snapshot.ts";
 import { isSharedPickupAlgorithm, parseSummary, type EstimateSummary } from "./address-evidence.ts";
 import { assertChargeStops, readStopCharges } from "./preview-integrity.ts";
+import { assertPlanExclusions, hasPlanExclusions, parsePlanExclusions } from "./plan-exclusions.ts";
+import type { PlanExclusions } from "../contracts/index.ts";
 import type { StopCharge } from "../matching/types.ts";
 import { toAddressRoster, tripProvider } from "./address-roster.ts";
 import { sharedPickupStops } from "../matching/shared-pickup/plan.ts";
@@ -80,6 +82,8 @@ export interface TripSnapshot {
   planVersion: number | null;
   algorithmVersion: string | null;
   committedPreviewId: string | null;
+  planManuallyEdited?: boolean;
+  planExclusions?: PlanExclusions;
   drivers: Array<{
     id: string;
     zoneId: string | null;
@@ -158,9 +162,10 @@ export async function getTripSnapshot(
       : undefined;
     let estimate: EstimateSummary | null = null;
     let stopCharges: StopCharge[] | undefined;
+    const shared = isSharedPickupAlgorithm(trip.algorithm_version ?? "");
+    const stored = trip.committed_preview_id
+      ? await repo.findPreviewSummary(client, tripId, trip.committed_preview_id, shared) : undefined;
     if (trip.location_mode === "address" && trip.committed_preview_id) {
-      const shared = isSharedPickupAlgorithm(trip.algorithm_version ?? "");
-      const stored = await repo.findPreviewSummary(client, tripId, trip.committed_preview_id, shared);
       if (!stored || stored.routingPolicy === null) {
         throw new StoredDataError("The committed preview of an address trip has no estimate summary.");
       }
@@ -180,7 +185,16 @@ export async function getTripSnapshot(
       }
       if (!canViewEstimate) estimate = null;
     }
-    return toSnapshot(trip, drivers, requests, assignments, estimate, canViewEstimate, stopCharges);
+    const exclusions = parsePlanExclusions(stored?.exclusions);
+    if (hasPlanExclusions(exclusions)) {
+      assertPlanExclusions(exclusions, { drivers, passengers: requests }, assignments.map(a => ({
+        driverId: a.driver_id, passengerId: a.request_id,
+      })));
+    }
+    return {
+      ...toSnapshot(trip, drivers, requests, assignments, estimate, canViewEstimate, stopCharges, exclusions),
+      ...(stored && { planManuallyEdited: stored.manuallyEdited }),
+    };
   });
 }
 
@@ -207,12 +221,13 @@ function toSnapshot(
   estimate: EstimateSummary | null,
   canViewEstimate: boolean | undefined,
   stopCharges: StopCharge[] | undefined,
+  exclusions: PlanExclusions,
 ): TripSnapshot {
   const totalCost = stopCharges
     ? stopCharges.reduce((sum, charge) => sum + charge.cost, 0)
     : assignments.reduce((sum, assignment) => sum + assignment.pickup_cost, 0);
   const seatsAvailable = drivers
-    .filter((d) => d.active)
+    .filter(d => d.active && !exclusions.driverIds.includes(d.id))
     .reduce((s, d) => s + d.seat_capacity, 0);
   return {
     id: trip.id,
@@ -226,6 +241,7 @@ function toSnapshot(
     estimate,
     ...(canViewEstimate !== undefined ? { canViewEstimate } : {}),
     ...(stopCharges !== undefined ? { stopCharges } : {}),
+    ...(hasPlanExclusions(exclusions) && { planExclusions: exclusions }),
     status: trip.status,
     version: trip.version,
     planVersion: trip.plan_version,
@@ -613,7 +629,7 @@ export { editRequest as withdrawRequest };
 export function clearPlan(pool: Pool, tripIdRaw: string, requestKey: string, rawBody: unknown): Promise<MutationResponse> {
   const tripId = normalizeUuid(tripIdRaw);
   const key = normalizeUuid(requestKey);
-  const body = normalizeClearPlan(rawBody);
+  const body = normalizePlanVersion(rawBody);
   return runKeyedMutation({
     pool,
     request: {

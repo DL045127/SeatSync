@@ -161,6 +161,74 @@ Lint, typecheck, the production build and the end-to-end demo passed against the
 
 The student requested an estimate for moving passengers between drivers and an Unassigned area, recalculating the pickup costs of the chosen assignments, and saving the adjusted preview. The student then asked to commit the current project and defer that feature.
 
+### Manual plan editing
+
+The student subsequently asked Codex to let organizers add and remove passengers in Preview and Saved plan. The bounded implementation over `3140c09` moves registered passengers between a driver and Unassigned, or between drivers. The server reprices the chosen assignments, and the existing Save plan action applies the reviewed preview. Student inspection is pending.
+
+Migration 012 separates automatic and manually selected previews by a selection key. The edit route checks the source and current version and recalculates eligible costs under the trip lock. Existing commit validation checks the edited preview against the same authoritative inputs. The browser keeps the prior preview during a rejected edit at the same version and invalidates it when the server observes a newer version. Review blobs are `a88ebed` for the migration, `efe6a7a` for publication, `3e67396` for the repository, and `1c10d21` for the dashboard. [Architecture](ARCHITECTURE.md#manual-assignment-edits)
+
+The focused PostgreSQL suite passed 31 checks with two new cases for manual editing. The zone case reproduced the independently known cost 7, one row for concurrent identical edits, immutable automatic results, capacity rejection, stale-version rejection and keyed commit replay. The address case observed one 230-second charge both before and after removing one of two passengers at a shared pickup, rejected an ineligible detour, and restored the second rider from the frozen quote. The saved plan remained visible until the edited preview was committed.
+
+The first browser run timed out while locating an implicitly labelled select by label text. The accessibility snapshot named the combobox, so the test now finds it by role and accessible name. The corrected production Chromium run passed the new organizer workflow and both targeted address workflows. It verified adding and removing a registered passenger from Preview and Saved plan, saving and reloading the result, and the existing automatic address and shared-pickup behavior.
+
+The first full PostgreSQL run passed 385 of 386 checks. The stored-preview column allowlist detected ISSUE-166. Publication now derives the manual response marker from the edit path and retains the existing read projection. The corrected `npm run test:concurrency` run passed all 386 tests in 17 files, including migration 012 on fresh and retained databases, editing and saving a legacy address plan with fixture routing disabled, and the public-column check. On Node 24.22.3, setup passed 2 checks, matching passed 80, unit passed 487, and lint, typecheck, production build, and `git diff --check` passed. The test suite used only the designated test database. The running local demo awaits the migration and restart. Student inspection is pending.
+
+### Local preview recovery after migration 012
+
+The student reported that Preview showed “Preview unavailable” after starting the new build. Codex confirmed that the production output contained the selection-key lookup, and the running Geoapify demo had neither migration 012 nor its column. A read-only probe returned PostgreSQL `42703` for the preview lookup. The recovery scope is an additive migration and restart of the existing local production build, followed by loopback verification. Student inspection is pending.
+
+Stopped the local production server, ran `npm run db:migrate -- demo` successfully, confirmed migration 012 was recorded, and restarted the same build in Geoapify mode on port 3000. The migration preserved the counts for trips, drivers, passengers, assignments and preview rows. The zone Preview endpoint returned HTTP 200 for the existing trip. With external routing disabled in a separate verification process, the existing address trip published from its stored driving observations. Chromium then clicked Preview on both trips against the running app and displayed “Preview ready to review.” The checks made zero live routing calls and used no database reset.
+
+### Direct passenger moves in plan cards
+
+The student asked to replace the assignment dropdowns with draggable passenger rows and click-to-move controls for driver cards. The bounded change applies to Preview and Saved plan, including moves into and out of Unassigned, using the existing validated preview and save workflow. Student inspection is pending.
+
+Passenger buttons support single-selection, keyboard activation and native dragging. Driver cards and Unassigned become destinations when the move is applicable. A move calls the same edit route and opens its validated preview. The dashboard scopes selection and dragging to each plan's current preview ID. Review blobs are `db43ece` for the trip page and `936df8f` for styles. [Browser workflow](../tests/e2e/workflow.spec.ts) · [Address shared-pickup workflow](../tests/e2e/address.spec.ts)
+
+Lint, typecheck, the production build and `git diff --check` passed. The full Chromium run passed 66 of 67 tests, including direct card clicks, native drag-and-drop, keyboard moves, saved-plan reload, shared-stop repricing, and the existing phone-layout case. The failure came from a late-invite test that still expected the older detour-first card order (ISSUE-168). The corrected assertion in blob `3b9c5d8` passed on a three-test rerun with the zone and address move workflows.
+
+Rebuilt and restarted the local production app on port 3000. Chromium opened the existing address trip, selected a draggable passenger row, and observed its selected state and the highlighted valid destinations. The live check used existing plan data and saved no plan changes. Student inspection is pending.
+
+### Preview-only assignment editing
+
+The student asked for Saved plan to be read-only. The bounded follow-up keeps direct moves on current previews, renders saved assignment rows as static content, and rejects saved plans as edit sources in the service. Student inspection is pending.
+
+Saved assignment and Unassigned content render as text, while Preview supplies the shared card component with a move handler. The service checks the current trip version and rejects a committed preview ID before reading quote evidence. The workflow starts with a new Preview when a saved plan exists and applies the edited preview through the existing Save plan action.
+
+Dashboard blob `ec4145a` and preview service blob `186a87e` passed lint, typecheck, production build, and `git diff --check`. All 70 focused PostgreSQL checks passed, including current and legacy saved-source rejection and fresh-preview editing. Four production Chromium workflows passed, including dragging and clicking in Preview while Saved plan rendered static, replacing a saved plan through Save, preserving shared-pickup pricing, and clearing a saved plan through its existing action. Rebuilt and restarted the local app on port 3000. Chromium confirmed static saved rows on the existing demo, and the live edit endpoint returned 409 for its saved plan ID. Student inspection is pending.
+
+### Reopen a saved arrangement
+
+The student asked for an Edit saved plan option that opens the saved arrangement in Preview, and an indication of whether assignments were edited before saving. This episode preserves the saved driver-passenger pairs when reopening and carries the edit indicator through Save and reload. Student inspection is pending.
+
+The reopen endpoint publishes the committed arrangement as a new current-version preview. It preserves the previous manual-edit flag and uses the existing selection key and stored result metadata. Historic rows use their existing selection key to establish the initial flag. The dashboard reads that public boolean alongside the saved summary. An actual passenger move creates an edited preview. Review blobs are `df42ada` for publication, `5ebf534` for the repository, `d69d793` for the snapshot, and `a791109` for the dashboard.
+
+The first focused PostgreSQL run caught the missing public boolean in the maximum-roster response allowlist assertion. With the allowlist updated, all 70 tests passed, including concurrent reopen reuse, legacy quotes, address repricing, and evidence column restrictions. Four production Chromium workflows passed, including reopening a non-optimal saved arrangement, resaving an automatically generated plan without changing its label, and showing Manually edited after saving and reloading a move. Matching passed 80, unit passed 487, and lint, typecheck, production build and `git diff --check` passed.
+
+Rebuilt and restarted the local app on port 3000. Chromium clicked Edit saved plan on an existing trip. The returned driver-passenger pairs and costs matched the saved plan, the edit label matched its stored flag, and the saved snapshot matched its pre-reopen state. Student inspection is pending.
+
+### Preview participant toggles
+
+The student asked for an Include or Exclude button for each driver and passenger in Preview. The bounded change rematches eligible participants from the frozen quote, stores exclusions with the reviewed plan, and keeps registration separate from eligibility. Reopening starts with the saved exclusions. Student inspection is pending.
+
+Preview blob `c8a7e63` publishes filtered matches with the version guard. Exclusion rules and stored metadata validation are in `e7bf1ad`, and dashboard blob `a2516c1` provides the toggles and separate Excluded list. Lint, typecheck, production build, and `git diff --check` passed. The production route manifests include the shared-pickup worker and HiGHS solver for both automatic Preview and participant toggles.
+
+All 71 focused PostgreSQL and four production Chromium checks passed. The shared-pickup case ran offline and verified 248 seconds for three riders, 230 for two after excluding the stop's canonical passenger, and 18 after excluding the two-seat driver. A later manual move retained exclusions. Saving, reopening and including participants again preserved registration and returned the expected assignments. Chromium verified both participant roles, the separate Excluded list, saved reload, and reopening. Matching passed 80 tests and unit passed 487.
+
+Rebuilt and restarted the local app on port 3000. The first ad hoc smoke check timed out on a nested locator in the verification script. The corrected live Chromium check excluded and re-included a driver in an existing saved plan's draft and confirmed the saved snapshot stayed the same. Student inspection is pending.
+
+### Participant toggles on roster rows
+
+The student asked for Include and Exclude buttons directly on the Drivers and Passengers rows. This episode moves the controls and their feedback to the organizer roster and retains the existing draft, save and reopen protocol. Student inspection is pending.
+
+Dashboard blob `4a50d58` and stylesheet blob `7871660` place each toggle alongside the row actions. The buttons reflect saved exclusions while disabled, then use the active draft when Preview opens. Toggle failures display at the affected row. Lint, typecheck, the production build and `git diff --check` passed. Four focused Chromium workflows passed, including both roles, disabled states, saving and restoring exclusions, inactive roster rows, and phone layout. Rebuilt and restarted the app on port 3000. The live 390px Chromium check found both controls in their roster sections, tapped a driver toggle, and confirmed the saved snapshot stayed the same. Student inspection is pending.
+
+### Roster inclusion switches
+
+The student asked for toggle switches in place of the roster action buttons. This episode changes the Drivers and Passengers controls to on/off switches and keeps the previously verified preview eligibility workflow. Student inspection is pending.
+
+Dashboard blob `3a1278d` gives each switch a stable name and checked state. Stylesheet blob `8b22d5f` shows the state through track color and thumb position. Switches remain focusable during a draft update and use the native button for keyboard activation. Lint, typecheck, production build, and `git diff --check` passed. Three focused Chromium workflows passed, including Space activation, focus retention, and saved-state restoration. Rebuilt and restarted the local app on port 3000. A live 390px check verified thumb movement from a tap and an identical saved snapshot after the draft change. Student inspection is pending.
+
 ### Guest self-withdrawal
 
 The student requested that participants who register through an invite be able to leave on their own. Give new guest registrations a private link and reuse the existing withdrawal, plan invalidation, and same-key recovery rules. Verify that the shared invite alone grants no removal access. Student inspection is pending.

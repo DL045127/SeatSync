@@ -3,22 +3,25 @@
 // for (trip, v, algorithm) or compute outside locks, then lock the trip, recheck
 // the version, and publish (or return the concurrently-published) immutable
 // preview. Preview has no idempotency key; its natural cache key is the unique
-// (trip_id, base_version, algorithm_version) constraint. Preview never changes
+// (trip_id, base_version, algorithm_version, selection_key) constraint. Preview never changes
 // the trip version or status.
 
+import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { StoredDataError, TerminalBusinessError, TransientFailure } from "../contracts/errors.ts";
 import { recordPreview } from "./preview-telemetry.ts";
-import { normalizeUuid } from "../contracts/index.ts";
+import { normalizePlanEdit, normalizePlanParticipantChange, normalizePlanVersion, normalizeUuid,
+  type PlanEdit, type PlanExclusions, type PlanParticipantChange } from "../contracts/index.ts";
 import { classifyUnkeyedFailure } from "../db/classify.ts";
 import { assertDataset } from "../db/dataset.ts";
 import { datasetLock } from "../db/local-target.ts";
 import { PreviewDeadline } from "../db/deadline.ts";
 import { acquireRouting, notifyPublished, observeVersion, retainForLookup, retainForPublication, stale } from "./routing-permit.ts";
 import { legKey, requiredPairs, retentionPairs } from "../matching/address.ts";
-import { sharedPickupStops } from "../matching/shared-pickup/plan.ts";
+import { priceSharedPickups, sharedPickupStops } from "../matching/shared-pickup/plan.ts";
+import { editAssignments, PlanEditError, priceAssignments } from "../matching/edit-plan.ts";
 import { withTransaction } from "../db/transaction.ts";
 import { addressProvider } from "../locations/config.ts";
 import {
@@ -26,6 +29,7 @@ import {
   type MatchingResult,
   type Roster,
   computeMatch,
+  greedyMatch,
   projectMatchInput,
 } from "../matching/index.ts";
 import type { AddressPoint, AddressRoster } from "../matching/address.ts";
@@ -49,7 +53,9 @@ import { addressCounters } from "./address-metrics.ts";
 import { addressAttribution } from "../locations/attribution.ts";
 import { toAddressRoster, tripProvider, venueOf } from "./address-roster.ts";
 import { assertChargeStops, assertResultMatchesRoster, readPreviewResult, type PreviewPlan, type RosterFacts } from "./preview-integrity.ts";
-import { computeAddressPreview, type AddressPreviewComputation } from "./address-preview.ts";
+import { readPlanInput, readZoneRoster } from "./plan-input.ts";
+import { computeAddressPreview, matchSharedPickups, type AddressPreviewComputation } from "./address-preview.ts";
+import { assertPlanExclusions, filterPlanInput, hasPlanExclusions, readPlanExclusions } from "./plan-exclusions.ts";
 import * as repo from "./repository.ts";
 import { hasWorkspaceSession } from "../workspaces/service.ts";
 import {
@@ -85,34 +91,14 @@ export interface PreviewResponse {
     algorithmVersion: string;
     optimal: PreviewPlan;
     greedy: PreviewPlan;
+    manual?: true;
+    reopened?: true;
+    exclusions?: PlanExclusions;
     /** Address previews only: costs are in `costUnit` and `estimate` describes how they were observed. */
     locationMode?: "address";
     costUnit?: "detour_seconds";
     estimate?: EstimateSummary;
     attribution?: string;
-  };
-}
-
-/** Read the roster and costs needed to project a MatchInput, at one snapshot. */
-async function readRoster(client: PoolClient, tripId: string): Promise<Roster> {
-  const [drivers, requests, costs] = await Promise.all([
-    repo.listDrivers(client, tripId),
-    repo.listRequests(client, tripId),
-    repo.listZoneCosts(client),
-  ]);
-  return {
-    drivers: drivers.map((d) => ({
-      id: d.id,
-      zoneId: d.zone_id as string,
-      seatCapacity: d.seat_capacity,
-      active: d.active,
-    })),
-    passengers: requests.map((r) => ({ id: r.id, zoneId: r.zone_id as string, active: r.active })),
-    zoneCosts: costs.map((c) => ({
-      driverZoneId: c.driver_zone_id,
-      passengerZoneId: c.passenger_zone_id,
-      cost: c.cost,
-    })),
   };
 }
 
@@ -158,12 +144,17 @@ async function responseContext(
  * and an address row's summary must agree with its own row and the applicable
  * policy. Anything inconsistent is a server-side StoredDataError (HTTP 500).
  */
-function toResponse(preview: repo.PreviewRow, context: ResponseContext): PreviewResponse {
+function toResponse(preview: repo.PreviewRow, context: ResponseContext, manual = false): PreviewResponse {
   const shared = isSharedPickupAlgorithm(preview.algorithm_version);
   const optimal = readPreviewResult(preview.optimal_result, shared);
   const greedy = readPreviewResult(preview.greedy_result, shared);
   assertResultMatchesRoster(optimal, context.facts, "optimal");
   assertResultMatchesRoster(greedy, context.facts, "greedy");
+  const exclusions = readPlanExclusions(preview.optimal_result);
+  if (hasPlanExclusions(exclusions)) {
+    assertPlanExclusions(exclusions, context.facts, optimal.assignments);
+    assertPlanExclusions(exclusions, context.facts, greedy.assignments);
+  }
   for (const plan of [optimal, greedy]) {
     if ("charges" in plan) {
       if (!context.stopOf) throw new StoredDataError("A shared-pickup preview has no roster stops.");
@@ -177,6 +168,8 @@ function toResponse(preview: repo.PreviewRow, context: ResponseContext): Preview
     optimal,
     greedy,
   };
+  if (manual) body.manual = true;
+  if (hasPlanExclusions(exclusions)) body.exclusions = exclusions;
   if ((preview.cost_unit === "detour_seconds") !== (context.address !== undefined)) {
     throw new StoredDataError("A stored preview's cost unit disagrees with its trip's mode.");
   }
@@ -277,6 +270,7 @@ async function publishPreviewInner(
   tripIdRaw: string,
   deadline: PreviewDeadline,
   workspaceSecret?: string,
+  baseVersion?: number,
 ): Promise<PreviewResponse> {
   const tripId = normalizeUuid(tripIdRaw);
   let releaseLookup: (() => void) | undefined;
@@ -287,6 +281,7 @@ async function publishPreviewInner(
     await assertDataset(client);
     const trip = await repo.readTrip(client, tripId);
     if (!trip) throw new TerminalBusinessError(404, "NOT_FOUND", "Trip not found.");
+    if (baseVersion !== undefined && trip.version !== baseVersion) throw stale(trip.version);
     const algorithm = expectedAlgorithm(trip);
     const provider = trip.location_mode === "address" ? tripProvider(trip) : undefined;
     const livePolicy = provider === "geoapify" ? routingPolicyFor(provider) : undefined;
@@ -335,7 +330,7 @@ async function publishPreviewInner(
           if (candidate) await readTravelTimes(client, travelScope, missing, workspaceLegs);
         }
       } else {
-        roster = await readRoster(client, tripId);
+        roster = await readZoneRoster(client, tripId);
       }
     }
     return { version: trip.version, algorithm, existing, hit, roster, addressRoster, provider, livePolicy, candidate, coordinates, baselineKnown, workspaceLegs, travelScope, historicalPoints };
@@ -525,4 +520,223 @@ async function publishPreviewInner(
       await persistTravelBatch(pool, travelScope, observations);
     }
   }
+}
+
+/** Publish an edit as a new immutable preview. The saved plan changes only on commit. */
+export async function publishPlanEdit(
+  pool: Pool, tripIdRaw: string, rawBody: unknown, deadline = new PreviewDeadline(), workspaceSecret?: string,
+): Promise<PreviewResponse> {
+  try {
+    const tripId = normalizeUuid(tripIdRaw);
+    const edit = normalizePlanEdit(rawBody);
+    return await deadline.wait(writePlanEdit(pool, tripId, edit, deadline, workspaceSecret));
+  } catch (error) {
+    throw classifyUnkeyedFailure(error);
+  }
+}
+
+function writePlanEdit(pool: Pool, tripId: string, edit: PlanEdit, deadline: PreviewDeadline, workspaceSecret?: string) {
+  return withTransaction(pool, "write", async client => {
+    await client.query("SELECT pg_advisory_xact_lock_shared($1::int, $2::int)", [...datasetLock]);
+    await assertDataset(client);
+    const trip = await repo.lockTrip(client, tripId);
+    if (!trip) throw new TerminalBusinessError(404, "NOT_FOUND", "Trip not found.");
+    const { source, algorithm } = await readEditablePreview(client, trip, edit.baseVersion, edit.previewId);
+    const context = await responseContext(client, trip, algorithm, workspaceSecret);
+    const previous = readPreviewResult(source.optimal_result, isSharedPickupAlgorithm(source.algorithm_version));
+    assertResultMatchesRoster(previous, context.facts, "source plan");
+    const exclusions = readPlanExclusions(source.optimal_result);
+    assertPlanExclusions(exclusions, context.facts, previous.assignments);
+    if (exclusions.passengerIds.includes(edit.passengerId) || (edit.driverId && exclusions.driverIds.includes(edit.driverId))) {
+      throw new TerminalBusinessError(422, "INVALID_INPUT", "Include this participant before changing their assignment.");
+    }
+
+    const { input, address } = await readPlanInput(client, trip, source);
+    let result: MatchingResult;
+    try {
+      result = editAssignments(input, previous, edit.passengerId, edit.driverId);
+    } catch (error) {
+      if (error instanceof PlanEditError) throw new TerminalBusinessError(422, "INVALID_INPUT", error.message);
+      throw error;
+    }
+    const selectionKey = createHash("sha256")
+      .update(JSON.stringify([source.id, result.assignments.map(({ passengerId, driverId }) => [passengerId, driverId])]))
+      .digest("hex");
+    const existing = await repo.findPreviewByKey(client, tripId, trip.version, algorithm, selectionKey);
+    const preview = existing ?? await repo.insertPreview(client, {
+      tripId, baseVersion: trip.version, algorithmVersion: algorithm, selectionKey,
+      optimalResult: { ...(context.stopOf ? priceSharedPickups(input, context.stopOf, result) : result), exclusions },
+      greedyResult: source.greedy_result,
+      address,
+    });
+    return toResponse(preview, context, true);
+  }, deadline);
+}
+
+async function readEditablePreview(client: PoolClient, trip: repo.TripRow, baseVersion: number, previewId: string) {
+  if (trip.version !== baseVersion) throw stale(trip.version);
+  const source = await repo.findPreviewById(client, trip.id, previewId);
+  if (!source) throw new TerminalBusinessError(404, "NOT_FOUND", "Plan preview not found in this trip.");
+  if (source.base_version !== trip.version || source.id === trip.committed_preview_id) {
+    throw new TerminalBusinessError(409, "STALE_VERSION", "Generate a new preview before changing assignments.", { currentVersion: trip.version });
+  }
+  const algorithm = expectedAlgorithm(trip);
+  if (source.algorithm_version !== algorithm) {
+    throw new TerminalBusinessError(409, "ALGORITHM_CHANGED", "Create a fresh preview before editing this plan.");
+  }
+  return { source, algorithm };
+}
+
+export async function publishPlanParticipantChange(
+  pool: Pool, tripIdRaw: string, rawBody: unknown, deadline = new PreviewDeadline(), workspaceSecret?: string,
+): Promise<PreviewResponse> {
+  try {
+    const tripId = normalizeUuid(tripIdRaw);
+    const change = normalizePlanParticipantChange(rawBody);
+    return await deadline.wait(rematchPlanParticipants(pool, tripId, change, deadline, workspaceSecret));
+  } catch (error) {
+    throw classifyUnkeyedFailure(error);
+  }
+}
+
+async function rematchPlanParticipants(pool: Pool, tripId: string, change: PlanParticipantChange, deadline: PreviewDeadline, secret?: string) {
+  const { baseVersion, previewId, role, participantId, excluded } = change;
+  const snapshot = await withTransaction(pool, "read", async client => {
+    await client.query("SELECT pg_advisory_xact_lock_shared($1::int, $2::int)", [...datasetLock]);
+    await assertDataset(client);
+    const trip = await repo.readTrip(client, tripId);
+    if (!trip) throw new TerminalBusinessError(404, "NOT_FOUND", "Trip not found.");
+    const { source, algorithm } = await readEditablePreview(client, trip, baseVersion, previewId);
+    const context = await responseContext(client, trip, algorithm, secret);
+    const before = readPlanExclusions(source.optimal_result);
+    const participants = role === "driver" ? context.facts.drivers : context.facts.passengers;
+    if (!participants.some(p => p.active && p.id === participantId)) {
+      throw new TerminalBusinessError(422, "INVALID_INPUT", "This participant is no longer active in the trip.");
+    }
+    const key = role === "driver" ? "driverIds" : "passengerIds";
+    if (before[key].includes(participantId) === excluded) {
+      return { hit: toResponse(source, context, source.manually_edited) } as const;
+    }
+    const previous = readPreviewResult(source.optimal_result, isSharedPickupAlgorithm(algorithm));
+    assertResultMatchesRoster(previous, context.facts, "source plan");
+    assertPlanExclusions(before, context.facts, previous.assignments);
+    const ids = new Set(before[key]);
+    if (excluded) ids.add(participantId);
+    else ids.delete(participantId);
+    const exclusions = { ...before, [key]: [...ids].sort() };
+    const selectionKey = createHash("sha256").update(JSON.stringify(["participants", source.id, exclusions.driverIds, exclusions.passengerIds])).digest("hex");
+    const existing = await repo.findPreviewByKey(client, tripId, baseVersion, algorithm, selectionKey);
+    if (existing) return { hit: toResponse(existing, context, true) } as const;
+    return { algorithm, selectionKey, exclusions, stopOf: context.stopOf, ...await readPlanInput(client, trip, source) };
+  }, deadline);
+  if (snapshot.hit) return snapshot.hit;
+
+  const { algorithm, selectionKey, exclusions, stopOf, input, address } = snapshot;
+  const filtered = filterPlanInput(input, exclusions);
+  const matchingStartedAt = performance.now();
+  const previewEnd = matchingStartedAt + deadline.remaining();
+  // The worker's stop membership comes from the filtered passenger roster as well as the edge list.
+  const computed = address ? await matchSharedPickups({
+    ...address.roster,
+    passengers: address.roster.passengers.filter(p => !exclusions.passengerIds.includes(p.id)),
+  }, filtered, { tripId, signal: deadline.signal, previewEnd, matchingStartedAt }) : computeMatch(filtered);
+  function fullPlan(plan: MatchingResult) {
+    const full = priceAssignments(input, plan.assignments);
+    return stopOf ? priceSharedPickups(input, stopOf, full) : full;
+  }
+  const optimal = fullPlan(computed.optimal);
+  const greedy = fullPlan(computed.greedy);
+
+  return withTransaction(pool, "write", async client => {
+    await client.query("SELECT pg_advisory_xact_lock_shared($1::int, $2::int)", [...datasetLock]);
+    await assertDataset(client);
+    const trip = await repo.lockTrip(client, tripId);
+    if (!trip) throw new TerminalBusinessError(404, "NOT_FOUND", "Trip not found.");
+    if (trip.version !== baseVersion) throw stale(trip.version);
+    if (expectedAlgorithm(trip) !== algorithm) {
+      throw new TerminalBusinessError(409, "ALGORITHM_CHANGED", "Create a fresh preview before changing participants.");
+    }
+    const existing = await repo.findPreviewByKey(client, tripId, baseVersion, algorithm, selectionKey);
+    const preview = existing ?? await repo.insertPreview(client, {
+      tripId, baseVersion, algorithmVersion: algorithm, selectionKey, optimalResult: { ...optimal, exclusions }, greedyResult: greedy, address,
+    });
+    return toResponse(preview, await responseContext(client, trip, algorithm, secret), true);
+  }, deadline);
+}
+
+/** Open the committed pairs in a new, editable preview at the current trip version. */
+export async function publishSavedPlanPreview(
+  pool: Pool, tripIdRaw: string, rawBody: unknown, deadline = new PreviewDeadline(), workspaceSecret?: string,
+): Promise<PreviewResponse> {
+  try {
+    const tripId = normalizeUuid(tripIdRaw);
+    const { baseVersion } = normalizePlanVersion(rawBody);
+    const first = await deadline.wait(writeSavedPlanPreview(pool, tripId, baseVersion, deadline, workspaceSecret));
+    if (first) return first;
+
+    // A historical address algorithm needs a current quote. The automatic
+    // publisher obtains it, but the saved pairs still determine the draft.
+    await deadline.wait(publishPreviewInner(pool, tripId, deadline, workspaceSecret, baseVersion));
+    const result = await deadline.wait(writeSavedPlanPreview(pool, tripId, baseVersion, deadline, workspaceSecret));
+    if (!result) throw new StoredDataError("The current quote disappeared while opening the saved plan.");
+    return result;
+  } catch (error) {
+    throw classifyUnkeyedFailure(error);
+  }
+}
+
+function writeSavedPlanPreview(pool: Pool, tripId: string, baseVersion: number, deadline: PreviewDeadline, workspaceSecret?: string) {
+  return withTransaction(pool, "write", async client => {
+    await client.query("SELECT pg_advisory_xact_lock_shared($1::int, $2::int)", [...datasetLock]);
+    await assertDataset(client);
+    const trip = await repo.lockTrip(client, tripId);
+    if (!trip) throw new TerminalBusinessError(404, "NOT_FOUND", "Trip not found.");
+    if (trip.version !== baseVersion) throw stale(trip.version);
+    if (trip.status !== "assigned" || !trip.committed_preview_id) {
+      throw new TerminalBusinessError(409, "STALE_VERSION", "There is no saved plan to open. Generate a preview first.", { currentVersion: trip.version });
+    }
+    const source = await repo.findPreviewById(client, tripId, trip.committed_preview_id);
+    if (!source || source.base_version + 1 !== baseVersion) throw new StoredDataError("The saved plan has no matching preview.");
+    const algorithm = expectedAlgorithm(trip);
+    const selectionKey = createHash("sha256").update(JSON.stringify(["reopen-saved", source.id])).digest("hex");
+    const existing = await repo.findPreviewByKey(client, tripId, baseVersion, algorithm, selectionKey);
+    const context = await responseContext(client, trip, algorithm, workspaceSecret);
+    if (existing) {
+      const response = toResponse(existing, context, source.manually_edited);
+      response.body.reopened = true;
+      return response;
+    }
+
+    const quote = trip.location_mode === "address" && source.algorithm_version !== algorithm
+      ? await repo.findPreviewByKey(client, tripId, baseVersion, algorithm) : source;
+    if (!quote) return undefined;
+    const previous = readPreviewResult(source.optimal_result, isSharedPickupAlgorithm(source.algorithm_version));
+    assertResultMatchesRoster(previous, context.facts, "saved plan");
+    const exclusions = readPlanExclusions(source.optimal_result);
+    assertPlanExclusions(exclusions, context.facts, previous.assignments);
+    const { input, address } = await readPlanInput(client, trip, quote);
+    let result: MatchingResult;
+    try {
+      result = priceAssignments(input, previous.assignments);
+    } catch (error) {
+      if (error instanceof PlanEditError) {
+        throw new TerminalBusinessError(422, "INVALID_INPUT", "A saved pickup is ineligible with the current costs. Generate a new preview to rematch.");
+      }
+      throw error;
+    }
+    const plan = context.stopOf ? priceSharedPickups(input, context.stopOf, result) : result;
+    let greedy = quote.greedy_result;
+    if (quote !== source && hasPlanExclusions(exclusions)) {
+      const replacement = priceAssignments(input, greedyMatch(filterPlanInput(input, exclusions)).assignments);
+      greedy = context.stopOf ? priceSharedPickups(input, context.stopOf, replacement) : replacement;
+    }
+    const reopened = await repo.insertPreview(client, {
+      tripId, baseVersion, algorithmVersion: algorithm, selectionKey,
+      optimalResult: { ...plan, manuallyEdited: source.manually_edited, exclusions },
+      greedyResult: greedy, address,
+    });
+    const response = toResponse(reopened, context, source.manually_edited);
+    response.body.reopened = true;
+    return response;
+  }, deadline);
 }

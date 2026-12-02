@@ -436,19 +436,23 @@ export interface PreviewRow {
 // findPreviewEvidence.
 const PREVIEW_COLUMNS =
   "id, trip_id, base_version, algorithm_version, optimal_result, greedy_result, cost_unit, routing_policy, summary";
+// Existing edited rows have non-empty keys. Reopened drafts carry an explicit
+// flag so an unedited copy can be distinguished from a manual assignment.
+const PREVIEW_EDITED = "COALESCE(optimal_result->'manuallyEdited' = 'true'::jsonb, selection_key <> '') AS manually_edited";
 
-/** Find an immutable preview by its unique (trip, version, algorithm) key. */
+/** Find an immutable preview. The empty selection key identifies the automatic plan. */
 export async function findPreviewByKey(
   client: PoolClient,
   tripId: string,
   baseVersion: number,
   algorithmVersion: string,
+  selectionKey = "",
 ): Promise<PreviewRow | undefined> {
   const result = await client.query<PreviewRow>(
     `SELECT ${PREVIEW_COLUMNS}
        FROM match_previews
-      WHERE trip_id = $1 AND base_version = $2 AND algorithm_version = $3`,
-    [tripId, baseVersion, algorithmVersion],
+      WHERE trip_id = $1 AND base_version = $2 AND algorithm_version = $3 AND selection_key = $4`,
+    [tripId, baseVersion, algorithmVersion, selectionKey],
   );
   return result.rows[0];
 }
@@ -458,22 +462,22 @@ export async function findPreviewById(
   client: PoolClient,
   tripId: string,
   previewId: string,
-): Promise<PreviewRow | undefined> {
-  const result = await client.query<PreviewRow>(
-    `SELECT ${PREVIEW_COLUMNS} FROM match_previews WHERE trip_id = $1 AND id = $2`,
+): Promise<(PreviewRow & { manually_edited: boolean }) | undefined> {
+  const result = await client.query<PreviewRow & { manually_edited: boolean }>(
+    `SELECT ${PREVIEW_COLUMNS}, ${PREVIEW_EDITED} FROM match_previews WHERE trip_id = $1 AND id = $2`,
     [tripId, previewId],
   );
   return result.rows[0];
 }
 
 /**
- * The NEWEST earlier preview of this trip under this routing policy, which is the
+ * The NEWEST earlier automatic preview of this trip under this routing policy, which is the
  * one candidate offered for reuse: the highest base version at or below
  * `maxVersion` (ties prefer the current algorithm, then preview ID). Its schema is deliberately NOT part of the
  * query. If the newest row cannot be read, the caller discards the whole
  * candidate rather than silently reaching for an older row, so a missing or
  * wiped schema must still be returned here to be noticed. This loads the private
- * evidence column, which only leg reuse and commit ever do.
+ * evidence column for leg reuse.
  */
 export async function findReuseCandidate(
   client: PoolClient,
@@ -486,7 +490,7 @@ export async function findReuseCandidate(
     `SELECT id, base_version, algorithm_version, evidence
        FROM match_previews
       WHERE trip_id = $1 AND routing_policy = $2 AND cost_unit = 'detour_seconds'
-        AND base_version <= $3
+        AND base_version <= $3 AND selection_key = ''
       ORDER BY base_version DESC, array_position($4::text[], algorithm_version) NULLS LAST, id DESC
       LIMIT 1`,
     [tripId, routingPolicy, maxVersion, preferredAlgorithms],
@@ -505,14 +509,15 @@ export async function findPreviewSummary(
   tripId: string,
   previewId: string,
   includeCharges: boolean,
-): Promise<{ summary: unknown; algorithmVersion: string; routingPolicy: string | null; charges?: unknown } | undefined> {
-  const result = await client.query<{ summary: unknown; algorithm_version: string; routing_policy: string | null; charges?: unknown }>(
-    `SELECT summary, algorithm_version, routing_policy${includeCharges ? ", optimal_result->'charges' AS charges" : ""}
+): Promise<{ summary: unknown; algorithmVersion: string; routingPolicy: string | null; charges?: unknown; manuallyEdited: boolean; exclusions: unknown } | undefined> {
+  const result = await client.query<{ summary: unknown; algorithm_version: string; routing_policy: string | null; charges?: unknown; manually_edited: boolean; exclusions: unknown }>(
+    `SELECT summary, algorithm_version, routing_policy, ${PREVIEW_EDITED}, optimal_result->'exclusions' AS exclusions${includeCharges ? ", optimal_result->'charges' AS charges" : ""}
      FROM match_previews WHERE trip_id = $1 AND id = $2`,
     [tripId, previewId],
   );
   const row = result.rows[0];
-  return row && { summary: row.summary, algorithmVersion: row.algorithm_version, routingPolicy: row.routing_policy, charges: row.charges };
+  return row && { summary: row.summary, algorithmVersion: row.algorithm_version, routingPolicy: row.routing_policy,
+    charges: row.charges, manuallyEdited: row.manually_edited, exclusions: row.exclusions };
 }
 
 /**
@@ -553,7 +558,7 @@ export async function listParticipantAttributions(client: PoolClient, tripId: st
   return rows.map(row => row.attribution);
 }
 
-/** Load a preview's private routing evidence. Used by commit only. */
+/** Load the private routing evidence used to validate or edit a preview. */
 export async function findPreviewEvidence(
   client: PoolClient,
   tripId: string,
@@ -572,6 +577,7 @@ export async function insertPreview(
     tripId: string;
     baseVersion: number;
     algorithmVersion: string;
+    selectionKey?: string;
     optimalResult: unknown;
     greedyResult: unknown;
     /** Present for an address preview: its policy, public summary and private evidence. */
@@ -582,8 +588,8 @@ export async function insertPreview(
   const result = await client.query<PreviewRow>(
     `INSERT INTO match_previews
        (trip_id, base_version, algorithm_version, optimal_result, greedy_result,
-        cost_unit, routing_policy, summary, evidence)
-     VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6, $7, $8::jsonb, $9::jsonb)
+        cost_unit, routing_policy, summary, evidence, selection_key)
+     VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6, $7, $8::jsonb, $9::jsonb, $10)
      RETURNING ${PREVIEW_COLUMNS}`,
     [
       preview.tripId,
@@ -595,6 +601,7 @@ export async function insertPreview(
       address ? address.routingPolicy : null,
       address ? JSON.stringify(address.summary) : null,
       address ? JSON.stringify(address.evidence) : null,
+      preview.selectionKey ?? "",
     ],
   );
   return result.rows[0];

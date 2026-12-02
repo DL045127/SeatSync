@@ -1,13 +1,13 @@
 "use client";
 
-import { use, useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { Fragment, use, useCallback, useEffect, useReducer, useRef, useState, type DragEvent } from "react";
 import {
   type PendingOperation,
   canCommit,
   initialState,
   tripReducer,
 } from "../reducer.ts";
-import { LIMITS } from "../../../contracts/index.ts";
+import { LIMITS, type PlanEdit, type PlanExclusions, type PlanParticipantChange } from "../../../contracts/index.ts";
 import { normalizeLabel } from "../../../contracts/normalize.ts";
 import type { StopCharge } from "../../../matching/types.ts";
 import { Attribution } from "../../locations/Attribution.tsx";
@@ -58,6 +58,10 @@ interface PreviewPayload {
   algorithmVersion: string;
   optimal: MatchResult;
   greedy: MatchResult;
+  manual?: true;
+  reopened?: true;
+  exclusions?: PlanExclusions;
+  participantChange?: true;
   costUnit?: CostUnit;
   estimate?: Estimate;
   [key: string]: unknown;
@@ -79,6 +83,8 @@ interface Snapshot {
   departAt: string;
   version: number;
   status: "open" | "assigned" | "needs_rematch";
+  planManuallyEdited?: boolean;
+  planExclusions?: PlanExclusions;
   locationMode: "zone" | "address";
   costUnit: CostUnit;
   venue: LocationView | null;
@@ -167,64 +173,160 @@ function InviteLink({ inviteId }: { inviteId: string }) {
   );
 }
 
-function PlanCards({ assignments, stopCharges, drivers, passengers, unit, saved = false }: {
+function PlanCards({ assignments, stopCharges, drivers: rosterDrivers, passengers: rosterPassengers, exclusions, unit, saved = false, disabled, error, onEdit }: {
   assignments: Assignment[];
   stopCharges?: StopCharge[];
   drivers: Driver[];
   passengers: Passenger[];
+  exclusions?: PlanExclusions;
   unit: CostUnit;
   saved?: boolean;
+  disabled?: boolean;
+  error?: string;
+  onEdit?: (passengerId: string, driverId: string | null) => void;
 }) {
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [hoveredDriverId, setHoveredDriverId] = useState<string | null | undefined>();
+  const [draggedId, setDraggedId] = useState<string | null>(null);
+  const drivers = rosterDrivers.filter(d => !exclusions?.driverIds.includes(d.id));
+  const passengers = rosterPassengers.filter(p => !exclusions?.passengerIds.includes(p.id));
+  const excludedNames = [
+    ...rosterDrivers.filter(d => exclusions?.driverIds.includes(d.id)),
+    ...rosterPassengers.filter(p => exclusions?.passengerIds.includes(p.id)),
+  ].map(p => p.name);
   const byDriver = new Map<string, Assignment[]>();
+  const driverByPassenger = new Map<string, string>();
   for (const assignment of assignments) {
+    driverByPassenger.set(assignment.passengerId, assignment.driverId);
     const group = byDriver.get(assignment.driverId);
     if (group) group.push(assignment);
     else byDriver.set(assignment.driverId, [assignment]);
   }
   const people = new Map(passengers.map(passenger => [passenger.id, passenger]));
-  return (
-    <div className="plan-grid" data-testid={saved ? "saved-assignments" : "preview-assignments"}>
-      {drivers.length === 0 && <p className="empty-state">No active drivers.</p>}
-      {drivers.map(driver => {
-        const riders = byDriver.get(driver.id) ?? [];
-        const stops = stopCharges?.filter(charge => charge.driverId === driver.id);
-        return (
-          <article key={driver.id} className="driver-plan" aria-label={driver.name}>
-            <header>
-              <h3>{driver.name}</h3>
-              <p>{riders.length} of {driver.seatCapacity} seats filled</p>
-            </header>
-            {riders.length ? (
-              <ul>
-                {stops ? stops.map(({ stopId, cost, passengerIds }) => (
-                  <li key={stopId} className="pickup-stop" data-testid="pickup-stop">
-                    <ul aria-label="Passengers">
-                      {passengerIds.map(id => <li key={id} className="plan-passenger-name">{people.get(id)?.name ?? id}</li>)}
-                    </ul>
-                    <span className="pickup-address">{people.get(passengerIds[0])?.location?.label ?? "Pickup stop"}</span>
-                    <span className="pickup-cost">{formatSeconds(cost)} estimated detour</span>
-                  </li>
-                )) : riders.map(({ passengerId, cost }) => (
-                  <li key={passengerId}>
-                    <span className="plan-passenger-name">{people.get(passengerId)?.name ?? passengerId}</span>
-                    <span className="pickup-cost">{formatCost(unit, cost)}</span>
-                  </li>
-                ))}
-              </ul>
-            ) : <p className="empty-state">No passengers assigned.</p>}
-          </article>
-        );
-      })}
-    </div>
-  );
-}
+  const capacity = new Map(drivers.map(driver => [driver.id, driver.seatCapacity]));
+  const unassigned = passengers.filter(passenger => !driverByPassenger.has(passenger.id));
+  const editable = !!onEdit && !disabled;
+  const selected = selectedId ? people.get(selectedId) : undefined;
 
-function UnassignedPassengers({ names, saved = false }: { names: string[]; saved?: boolean }) {
+  function canMove(passengerId: string | null, driverId: string | null) {
+    return editable && !!passengerId && people.has(passengerId)
+      && (driverByPassenger.get(passengerId) ?? null) !== driverId
+      && (driverId === null || (byDriver.get(driverId)?.length ?? 0) < (capacity.get(driverId) ?? 0));
+  }
+
+  function resetSelection() {
+    setDraggedId(null);
+    setSelectedId(null);
+    setHoveredDriverId(undefined);
+  }
+
+  function move(passengerId: string | null, driverId: string | null) {
+    if (!passengerId || !canMove(passengerId, driverId)) return;
+    resetSelection();
+    onEdit?.(passengerId, driverId);
+  }
+
+  function dropTarget(driverId: string | null) {
+    if (!onEdit) return undefined;
+    return {
+      "data-move-target": canMove(selectedId, driverId) || undefined,
+      "data-drop-active": hoveredDriverId === driverId || undefined,
+      onDragOver(event: DragEvent<HTMLElement>) {
+        if (!canMove(draggedId, driverId)) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "move";
+        setHoveredDriverId(driverId);
+      },
+      onDragLeave(event: DragEvent<HTMLElement>) {
+        if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+        setHoveredDriverId(current => current === driverId ? undefined : current);
+      },
+      onDrop(event: DragEvent<HTMLElement>) {
+        if (!canMove(draggedId, driverId)) return;
+        event.preventDefault();
+        move(draggedId, driverId);
+      },
+    };
+  }
+
+  function passengerRow(passengerId: string, cost?: number) {
+    const content = <>
+      <span className="plan-passenger-name">{people.get(passengerId)?.name ?? passengerId}</span>
+      {cost !== undefined && <span className="pickup-cost">{formatCost(unit, cost)}</span>}
+    </>;
+    if (!onEdit) return content;
+    return (
+      <button type="button" className="plan-passenger-row" draggable={editable} disabled={!editable}
+        aria-pressed={selectedId === passengerId}
+        onClick={() => setSelectedId(current => current === passengerId ? null : passengerId)}
+        onDragStart={event => {
+          setDraggedId(passengerId);
+          setSelectedId(passengerId);
+          event.dataTransfer.effectAllowed = "move";
+          event.dataTransfer.setData("text/plain", passengerId);
+        }}
+        onDragEnd={resetSelection}>
+        {content}
+      </button>
+    );
+  }
+
   return (
-    <p data-testid={saved ? "saved-unassigned" : "preview-unassigned"}>
-      Unassigned:{" "}
-      {names.length ? <span className="plan-passenger-name">{names.join(", ")}</span> : "none"}
-    </p>
+    <div className="plan-cards" onKeyDown={onEdit ? event => {
+      if (event.key === "Escape") resetSelection();
+    } : undefined}>
+      {onEdit && passengers.length > 0 && (
+        <p className="plan-move-hint" aria-live="polite">
+          {selected ? `Choose a destination for ${selected.name}.` : "Drag a passenger, or select one and choose a driver or Unassigned."}
+        </p>
+      )}
+      <div className="plan-grid" data-testid={saved ? "saved-assignments" : "preview-assignments"}>
+        {drivers.length === 0 && <p className="empty-state">
+          {rosterDrivers.length ? "No drivers included in this plan." : "No active drivers."}
+        </p>}
+        {drivers.map(driver => {
+          const riders = byDriver.get(driver.id) ?? [];
+          const stops = stopCharges?.filter(charge => charge.driverId === driver.id);
+          return (
+            <article key={driver.id} className="driver-plan" aria-label={driver.name} {...dropTarget(driver.id)}>
+              <header>
+                <h3>{onEdit ? <button type="button" className="plan-destination-button" disabled={!canMove(selectedId, driver.id)}
+                  aria-label={selected ? `Move ${selected.name} to ${driver.name}` : undefined}
+                  onClick={() => move(selectedId, driver.id)}>{driver.name}</button> : driver.name}</h3>
+                <p>{riders.length} of {driver.seatCapacity} seats filled</p>
+              </header>
+              {riders.length ? (
+                <ul>
+                  {stops ? stops.map(({ stopId, cost, passengerIds }) => (
+                    <li key={stopId} className="pickup-stop" data-testid="pickup-stop">
+                      <ul aria-label="Passengers">
+                        {passengerIds.map(id => <li key={id}>{passengerRow(id)}</li>)}
+                      </ul>
+                      <span className="pickup-address">{people.get(passengerIds[0])?.location?.label ?? "Pickup stop"}</span>
+                      <span className="pickup-cost">{formatSeconds(cost)} estimated detour</span>
+                    </li>
+                  )) : riders.map(({ passengerId, cost }) => (
+                    <li key={passengerId}>{passengerRow(passengerId, cost)}</li>
+                  ))}
+                </ul>
+              ) : <p className="empty-state">No passengers assigned.</p>}
+            </article>
+          );
+        })}
+      </div>
+      <p className="plan-unassigned" data-testid={saved ? "saved-unassigned" : "preview-unassigned"} {...dropTarget(null)}>
+        {onEdit ? <button type="button" className="plan-destination-button" disabled={!canMove(selectedId, null)}
+          aria-label={selected ? `Move ${selected.name} to Unassigned` : undefined}
+          onClick={() => move(selectedId, null)}>Unassigned:</button> : "Unassigned:"}{" "}
+        {unassigned.length ? unassigned.map((passenger, index) => (
+          <Fragment key={passenger.id}>{index > 0 && ", "}{passengerRow(passenger.id)}</Fragment>
+        )) : "none"}
+      </p>
+      {excludedNames.length > 0 && <p className="plan-move-hint" data-testid={saved ? "saved-excluded" : "preview-excluded"}>
+        Excluded: {excludedNames.join(", ")}
+      </p>}
+      {error && <p role="alert">{error}</p>}
+    </div>
   );
 }
 
@@ -240,6 +342,8 @@ function TripDashboard({ tripId }: { tripId: string }) {
   const [storageBlocked, setStorageBlocked] = useState(() => !storageWritable());
   const [state, dispatch] = useReducer(tripReducer, tripId, initialState);
   const [message, setMessage] = useState<string | null>(null);
+  const [planEditError, setPlanEditError] = useState<{ previewId: string; participantId?: string; message: string }>();
+  const [reopenError, setReopenError] = useState<{ version: number; message: string }>();
   const [readError, setReadError] = useState(false);
   const [editing, setEditing] = useState<{ participant: Driver | Passenger; baseVersion: number } | null>(null);
   const snapshot = state.snapshot as Snapshot | null;
@@ -253,6 +357,12 @@ function TripDashboard({ tripId }: { tripId: string }) {
   // and the committable reference are the same object (ISSUE-023). When the
   // reducer clears/rejects a preview, there is nothing to render.
   const previewDetail = state.preview as PreviewPayload | null;
+  const previewStatusRef = useRef<HTMLParagraphElement>(null);
+  const interactivePreviewId = (previewDetail?.manual || previewDetail?.reopened) && !previewDetail.participantChange
+    ? previewDetail.previewId : undefined;
+  useEffect(() => {
+    if (interactivePreviewId) previewStatusRef.current?.focus();
+  }, [interactivePreviewId]);
 
   // Allocate once per read, alongside the reducer's get/start. A render or
   // effect replay can still see an older reducer value while starts are queued.
@@ -413,38 +523,69 @@ function TripDashboard({ tripId }: { tripId: string }) {
     }
   }, [state.previewGeneration]);
 
-  async function preview(): Promise<void> {
+  async function preview(request?: { path: "edit"; body: PlanEdit } | { path: "participants"; body: PlanParticipantChange }
+    | { path: "reopen"; body: { baseVersion: number } }): Promise<void> {
     if (inFlight.current || state.pendingOperation) return;
     const generation = state.previewGeneration + 1;
     const controller = new AbortController();
     inFlight.current = { generation, controller };
     setMessage(null);
-    dispatch({ type: "preview/start" });
+    setPlanEditError(undefined);
+    setReopenError(undefined);
+    dispatch({ type: "preview/start", keepCurrent: !!request });
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]);
+
+    function failed(message?: string, version?: number) {
+      if (request && !controller.signal.aborted) {
+        if (version !== undefined && version !== request.body.baseVersion) {
+          setMessage(message ?? "The trip changed. Refresh and retry.");
+        } else if (request.path !== "reopen") {
+          setPlanEditError({
+            previewId: request.body.previewId,
+            participantId: request.path === "participants" ? request.body.participantId : undefined,
+            message: message ?? "Could not update the preview. Try again.",
+          });
+        } else {
+          setReopenError({ version: request.body.baseVersion, message: message ?? "Could not open the saved plan. Try again." });
+        }
+      }
+      dispatch({ type: "preview/failed", generation, currentVersion: version, keepCurrent: !!request });
+    }
+
     try {
-      const res = await fetch(`/api/trips/${tripId}/match/preview`, { method: "POST", cache: "no-store", signal });
+      const res = await fetch(`/api/trips/${tripId}/match/${request?.path ?? "preview"}`, {
+        method: "POST", cache: "no-store", signal,
+        ...(request && { headers: { "Content-Type": "application/json" }, body: JSON.stringify(request.body) }),
+      });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         const version = body?.error?.currentVersion;
-        dispatch({ type: "preview/failed", generation, currentVersion: Number.isSafeInteger(version) ? version : undefined });
+        failed(typeof body?.error?.message === "string" ? body.error.message : undefined,
+          Number.isSafeInteger(version) ? version : undefined);
         return;
       }
       const body = (await res.json()) as PreviewPayload;
-      dispatch({ type: "preview/received", generation, preview: body });
+      dispatch({ type: "preview/received", generation,
+        preview: request?.path === "participants" ? { ...body, participantChange: true } : body });
     } catch {
-      dispatch({ type: "preview/failed", generation });
+      failed();
     } finally {
       if (inFlight.current?.controller === controller) inFlight.current = null;
     }
   }
 
   function commit(): void {
-    if (!canCommit(state) || !state.preview) return;
+    if (inFlight.current || !canCommit(state) || !state.preview) return;
     void sendMutation({
       method: "POST",
       canonicalRoute: `/api/trips/${tripId}/match/commit`,
       normalizedBody: { previewId: state.preview.previewId },
     });
+  }
+
+  function editPlan(previewId: string, passengerId: string, driverId: string | null): void {
+    if (!snapshot) return;
+    void preview({ path: "edit", body: { previewId, baseVersion: snapshot.version, passengerId, driverId } });
   }
 
   function clearSavedPlan(): void {
@@ -493,8 +634,8 @@ function TripDashboard({ tripId }: { tripId: string }) {
   const activeDrivers = snapshot?.drivers.filter(driver => driver.active) ?? [];
   const activePassengers = snapshot?.requests.filter(passenger => passenger.active) ?? [];
   const commitEnabled = canCommit(state);
-  const nameOf = (members: Array<{ id: string; name: string }>, id: string) =>
-    members.find((m) => m.id === id)?.name ?? id;
+  const planEditingDisabled = !!pending || storageBlocked || state.previewStatus === "pending";
+  const planExclusions = previewDetail ? previewDetail.exclusions : snapshot?.planExclusions;
 
   function participantRoute(participant: Driver | Passenger) {
     const collection = "seatCapacity" in participant ? "drivers" : "requests";
@@ -508,6 +649,7 @@ function TripDashboard({ tripId }: { tripId: string }) {
     const disabled = !!pending || storageBlocked;
     const isEditing = editRoute === participantRoute(participant);
     const location = participant.location?.label ?? participant.zoneId;
+    const excluded = planExclusions?.[driver ? "driverIds" : "passengerIds"].includes(participant.id) ?? false;
     return (
       <li key={participant.id}>
         <div className="roster-row">
@@ -520,6 +662,18 @@ function TripDashboard({ tripId }: { tripId: string }) {
             </span>
           </p>
           <div className="row-actions">
+            <button type="button" role="switch" className="participation-switch" disabled={!previewDetail || disabled}
+              aria-label={`Include ${label} ${participant.name} in preview`} aria-checked={!excluded}
+              aria-disabled={state.previewStatus === "pending" || undefined}
+              onClick={() => {
+                if (!previewDetail || planEditingDisabled) return;
+                void preview({ path: "participants", body: {
+                  baseVersion: snapshot.version, previewId: previewDetail.previewId, role: label, participantId: participant.id, excluded: !excluded,
+                } });
+              }}>
+              <span className="participation-track" aria-hidden="true" />
+              Include
+            </button>
             {!isEditing && (
               <button type="button" disabled={disabled} aria-label={`Edit ${label} ${participant.name}`} onClick={() => {
                 setMessage(null);
@@ -537,6 +691,9 @@ function TripDashboard({ tripId }: { tripId: string }) {
             </button>
           </div>
         </div>
+        {planEditError?.participantId === participant.id && planEditError.previewId === previewDetail?.previewId && (
+          <p role="alert">{planEditError.message}</p>
+        )}
       </li>
     );
   }
@@ -634,6 +791,11 @@ function TripDashboard({ tripId }: { tripId: string }) {
           </section>
 
           <div className="roster-grid">
+            {(activeDrivers.length > 0 || activePassengers.length > 0) && (
+              <p className="plan-move-hint">
+                {previewDetail ? "Switch participants on or off to rematch the preview." : "Open a preview to change who’s included."}
+              </p>
+            )}
             <section className="card roster roster-drivers" aria-labelledby="roster-drivers">
               <h2 id="roster-drivers">Drivers</h2>
               {activeDrivers.length === 0 ? <p className="empty-state">No active drivers.</p> : null}
@@ -663,25 +825,32 @@ function TripDashboard({ tripId }: { tripId: string }) {
             </div>
             {previewDetail ? (
               <div data-testid="preview-ready" data-version={previewDetail.baseVersion}>
-                <p role="status">Preview ready to review.</p>
+                <p role="status" tabIndex={-1} ref={previewStatusRef}>
+                  {state.previewStatus === "pending" ? "Updating preview…" : previewDetail.reopened
+                    ? "Saved arrangement ready to edit." : previewDetail.manual ? "Edited preview ready. Save plan to apply it." : "Preview ready to review."}
+                </p>
                 <p>
-                  Optimal: {previewDetail.optimal.matchedCount} matched,{" "}
+                  {previewDetail.reopened ? "Saved arrangement" : previewDetail.manual ? "Edited plan" : "Optimal"}: {previewDetail.optimal.matchedCount} matched,{" "}
                   {previewDetail.costUnit === "detour_seconds"
                     ? `sum of pickup-stop detours ${formatSeconds(previewDetail.optimal.totalCost)}`
                     : `cost ${previewDetail.optimal.totalCost}`}
-                  . Greedy: {previewDetail.greedy.matchedCount} matched,{" "}
-                  {previewDetail.costUnit === "detour_seconds"
-                    ? formatSeconds(previewDetail.greedy.totalCost)
-                    : `cost ${previewDetail.greedy.totalCost}`}
+                  {!previewDetail.manual && !previewDetail.reopened && <>
+                    . Greedy: {previewDetail.greedy.matchedCount} matched,{" "}
+                    {previewDetail.costUnit === "detour_seconds"
+                      ? formatSeconds(previewDetail.greedy.totalCost)
+                      : `cost ${previewDetail.greedy.totalCost}`}
+                  </>}
                   .
                 </p>
                 {previewDetail.costUnit === "detour_seconds" ? (
                   <EstimateDetails estimate={previewDetail.estimate} snapshot={snapshot} />
                 ) : null}
-                <PlanCards assignments={previewDetail.optimal.assignments} stopCharges={previewDetail.optimal.charges} drivers={activeDrivers}
-                  passengers={activePassengers} unit={previewDetail.costUnit ?? snapshot.costUnit} />
-                <UnassignedPassengers names={previewDetail.optimal.unassignedPassengerIds
-                  .map(id => nameOf(snapshot.requests, id))} />
+                <PlanCards key={previewDetail.previewId} assignments={previewDetail.optimal.assignments}
+                  stopCharges={previewDetail.optimal.charges} drivers={activeDrivers} passengers={activePassengers}
+                  exclusions={previewDetail.exclusions}
+                  unit={previewDetail.costUnit ?? snapshot.costUnit} disabled={planEditingDisabled}
+                  error={planEditError?.previewId === previewDetail.previewId && !planEditError.participantId ? planEditError.message : undefined}
+                  onEdit={(passengerId, driverId) => editPlan(previewDetail.previewId, passengerId, driverId)} />
               </div>
             ) : (
               <p role="status" data-testid="preview-none">
@@ -696,15 +865,22 @@ function TripDashboard({ tripId }: { tripId: string }) {
             <section className="card saved-plan">
               <div className="plan-heading">
                 <h2>Saved plan</h2>
-                <button type="button" disabled={!!pending || storageBlocked} onClick={clearSavedPlan}>Clear plan</button>
+                <div className="row-actions">
+                  <button type="button" disabled={planEditingDisabled}
+                    onClick={() => void preview({ path: "reopen", body: { baseVersion: snapshot.version } })}>Edit saved plan</button>
+                  <button type="button" disabled={!!pending || storageBlocked} onClick={clearSavedPlan}>Clear plan</button>
+                </div>
               </div>
+              <p className="plan-origin" data-testid="saved-plan-origin">
+                {snapshot.planManuallyEdited ? "Manually edited" : "Automatically generated"}
+              </p>
+              {reopenError?.version === snapshot.version && <p role="alert">{reopenError.message}</p>}
               {snapshot.locationMode === "address" && <EstimateDetails estimate={snapshot.estimate} snapshot={snapshot} saved />}
-              <PlanCards assignments={snapshot.assignments.map(({ requestId, driverId, pickupCost }) =>
-                ({ passengerId: requestId, driverId, cost: pickupCost }))}
-                stopCharges={snapshot.stopCharges} drivers={activeDrivers} passengers={activePassengers} unit={snapshot.costUnit} saved />
-              <UnassignedPassengers names={activePassengers
-                .filter(r => !snapshot.assignments.some(a => a.requestId === r.id))
-                .map(r => r.name)} saved />
+              <PlanCards saved
+                assignments={snapshot.assignments.map(({ requestId, driverId, pickupCost }) =>
+                  ({ passengerId: requestId, driverId, cost: pickupCost }))}
+                stopCharges={snapshot.stopCharges} drivers={activeDrivers} passengers={activePassengers}
+                unit={snapshot.costUnit} exclusions={snapshot.planExclusions} />
             </section>
           ) : null}
         </>

@@ -64,9 +64,9 @@ export function initialState(tripId: string): TripState {
 export type TripAction =
   // A GET read returned for a specific read generation.
   | { type: "get/received"; generation: number; snapshot: TripSnapshotView }
-  | { type: "preview/start" }
+  | { type: "preview/start"; keepCurrent?: boolean }
   | { type: "preview/discard" }
-  | { type: "preview/failed"; generation: number; currentVersion?: number }
+  | { type: "preview/failed"; generation: number; currentVersion?: number; keepCurrent?: boolean }
   // A preview returned for a specific preview generation.
   | { type: "preview/received"; generation: number; preview: PreviewView }
   // Start a new GET: bump the read generation (older GETs become obsolete).
@@ -136,7 +136,7 @@ function visiblePreview(snapshot: TripSnapshotView | null, preview: PreviewView 
 function reduceTrip(state: TripState, action: TripAction): TripState {
   switch (action.type) {
     case "preview/start":
-      return { ...state, preview: null, previewStatus: "pending", previewGeneration: state.previewGeneration + 1 };
+      return { ...state, preview: action.keepCurrent ? state.preview : null, previewStatus: "pending", previewGeneration: state.previewGeneration + 1 };
 
     case "preview/discard":
       return { ...state, preview: null, previewStatus: "idle", previewGeneration: state.previewGeneration + 1 };
@@ -145,7 +145,8 @@ function reduceTrip(state: TripState, action: TripAction): TripState {
       const floor = raiseFloor(state, action.currentVersion);
       const visible = reconcile(floor, state.snapshot, state.preview);
       const current = action.generation === state.previewGeneration && state.previewStatus === "pending";
-      return { ...state, ...visible, highestObservedVersion: floor, previewStatus: current ? "retry" : state.previewStatus };
+      return { ...state, ...visible, highestObservedVersion: floor,
+        previewStatus: current ? (action.keepCurrent ? "idle" : "retry") : state.previewStatus };
     }
 
     case "get/start":
@@ -270,6 +271,7 @@ function reduceTrip(state: TripState, action: TripAction): TripState {
 export function canCommit(state: TripState): boolean {
   return (
     state.pendingOperation === null &&
+    state.previewStatus !== "pending" &&
     state.snapshot !== null &&
     state.preview !== null &&
     state.preview.baseVersion === state.snapshot.version &&
