@@ -39,6 +39,18 @@ Review blobs on `d6f9b8a` are `e5bb2bd1a076` (readiness), `288d58604082` (route 
 
 On Node v24.22.3 and the designated `groupride_test` database, the full `npm run test:concurrency` passed all 289 cases in 12 files. `npm run test:e2e` built production and passed all 35 Chromium cases, including the 64-second invitation rematch. The repaired `npm run test:readiness` observed 200 in production, 503 `DATASET_MISMATCH` with fixture drift, and 200 in development after reset. Lint, typecheck, setup (2), matching (71), and unit (469) passed. The existing `pg` warning about overlapping queries on one client still appeared. Verification used fixture data and loopback stubs. Live provider and timing measurements were outside this rerun.
 
+## Pickup card display order
+
+The student asked for name, address, and time in that order. This episode applies the requested sequence to the address pickup cards in plan previews and saved plans, where time is the estimated detour. Student review is pending.
+
+The working diff over `20255ef` renders the passenger list, pickup address, and estimated detour as successive rows. A shared stop still shows one address and one detour below all its passenger names. Review blobs are `c995355149c4` for the dashboard and `c0b738d0da1d` for the stylesheet.
+
+Lint, typecheck, and `git diff --check` passed. An isolated Chromium component check rendered the actual preview and saved card variants with the app stylesheet at 390 and 1440 pixels. Both showed Alex and Casey above Pickup Alpha, followed by a single 3 min 50 s estimated detour, with no overlap. Chromium needed approval to launch outside the workspace sandbox. The check used no database and did not rebuild or restart the running app.
+
+Before committing the UI work, the student asked Codex to include the plan typography and pickup-card ordering on `main`. The existing address workflow assertions still expected the detour before the passenger name. This episode updates those assertions for Preview, Save, and reload. Student inspection is pending.
+
+Lint, typecheck, and `git diff --check` passed. Chromium on the production build with fictional API responses verified the pickup-card order, font sizes, no horizontal overflow, and the saved card after reload at 320px and 1024px. The database-backed address workflow was not rerun in this episode.
+
 ## Organizer interface refresh
 
 The student asked to make GroupRide look like a production application. This episode covers the trip creation form, organizer workspace, address picker, and their responsive layout and interaction states on the working diff over `7dc163f`. Verify existing browser workflows and inspect the layout at desktop and mobile widths. Student inspection is pending.
@@ -1408,6 +1420,22 @@ The student requested a correction to the slide 1 link. In the PDF diff over `b6
 GitHub’s default branch was readable without a credential helper at `2b0f674`. A clean export of that revision passed the offline lockfile install, 2 setup tests, 80 matching tests, 486 unit tests, the before-and-after check’s final-version run, lint, Compose configuration validation, and the production build with its TypeScript check. The exported PDF contained six pages, the corrected Callaway House link, and 21 resolvable repository links at its cited revision. The application, database, test, and dependency files match the matcher revision `51019b7`. The earlier [submission audit](#submission-readiness-audit) records the browser and PostgreSQL runs.
 
 The student asked Codex to address the audit findings. The [offline fixture walkthrough](../README.md#address-trips-with-the-offline-fixture-checkpoint-a-verified) now describes one detour per driver and distinct pickup coordinate and uses two riders to show one 230-second charge. Verification checked the wording against the UI label, recalculated the fixture detour, checked the linked browser assertions for one charge and two riders through Save and reload, reran the contribution check, and passed `git diff --check`. The documentation correction is local. Independent student review, live rehearsal, and Canvas confirmation remain pending.
+
+#### Generated preview typography
+
+The student asked Codex to enlarge participant names and reduce address text in the generated preview. The bounded request covers the trip dashboard’s preview typography on the working tree over `20255ef`. Student inspection is pending.
+
+The initial diff used 1.25rem driver names, 1.125rem passenger names and .875rem pickup addresses. Assigned and unassigned passenger names used the same preview style. The stylesheet scoped these sizes to the generated preview. [Plan markup](../src/app/trips/%5BtripId%5D/page.tsx) · [Styles](../src/app/globals.css)
+
+On Node 24.22.3, `npm run lint`, `npm run typecheck` and `git diff --check` passed. An isolated Chromium check rendered the actual plan-card component with fictional shared-stop, zone and saved-plan data at 320px and 1024px. It verified the computed sizes, saved-plan styling and absence of horizontal page overflow. The database-backed workflow was outside this check.
+
+The student reported that the typography looked unchanged after rebuilding and restarting. Codex checked the production app already running on port 3000 in Chromium, using fictional trip and preview responses. The preview displayed 20px driver names, 18px passenger names and 14px pickup addresses. The saved plan still displayed 16px driver names, 14px passenger names and 16px pickup addresses. The follow-up request covers making the size difference more visible and applying it to both versions of the plan.
+
+The follow-up over `20255ef` uses shared styles for Preview and Saved plan. The stylesheet blob `920be92` sets 1.5rem driver names, 1.25rem passenger names and .875rem pickup addresses. The trip page blob `14be057` uses the same markup for unassigned names in both views. Lint, `git diff --check`, and an isolated `npm run build` with its TypeScript check passed. Chromium loaded the new production server, clicked Preview with fictional API responses, and verified 24px driver names, 20px assigned and unassigned passenger names, 14px pickup addresses and no horizontal page overflow in both plan views at 320px and 1024px. The student's port 3000 process was left running with its earlier build. Student inspection is pending.
+
+The student asked to reduce the font size in both Preview and Saved plan after seeing the larger type. This follow-up adjusts the shared name sizes and retains the smaller address text. Student inspection is pending.
+
+Stylesheet blob `878fbfc` uses 1.125rem driver names, 1rem passenger names and .875rem pickup addresses. Lint, `git diff --check`, and an isolated production build with its TypeScript check passed. Chromium verified the resulting 18px, 16px and 14px sizes in both plan views, including unassigned passenger names, with fictional API responses at 320px and 1024px. The existing port 3000 server was left running.
 
 ## Checkpoint D pilot preparation
 

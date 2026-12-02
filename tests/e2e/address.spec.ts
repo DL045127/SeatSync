@@ -140,10 +140,11 @@ test("L-03: keyboard search, confirm, register, preview, save and reload, with f
   await expect(page.getByText(/Pending operation/)).toHaveCount(0);
 
   // Preview shows the named pairing, its unit and the fixture provenance BEFORE saving.
+  const pickupCardText = /Pat.*GROUPRIDE FIXTURE — Pickup Alpha.*3 min 50 s estimated detour/;
   await page.getByRole("button", { name: "Preview" }).click();
   await expect(page.getByTestId("preview-ready")).toBeVisible();
   await expect(page.getByTestId("preview-assignments").getByRole("article", { name: "Dana" }).getByTestId("pickup-stop"))
-    .toHaveText(/3 min 50 s estimated detour.*Pat/);
+    .toHaveText(pickupCardText);
   await expect(page.getByTestId("preview-ready")).toContainText("sum of pickup-stop detours 3 min 50 s");
   await expect(page.getByTestId("preview-estimate")).toContainText("Fixture estimate: fictional driving times.");
   await expect(page.getByTestId("preview-estimate")).toContainText("3 fetched");
@@ -153,13 +154,13 @@ test("L-03: keyboard search, confirm, register, preview, save and reload, with f
   await expect(page.getByTestId("trip-status")).toContainText("Matched: 1");
   await expect(page.getByTestId("trip-status")).toContainText("Sum of pickup-stop detours: 3 min 50 s");
   await expect(page.getByTestId("saved-assignments").getByRole("article", { name: "Dana" }).getByTestId("pickup-stop"))
-    .toHaveText(/3 min 50 s estimated detour.*Pat/);
+    .toHaveText(pickupCardText);
 
   // Reload reproduces the reviewed assignment and its estimate.
   await page.reload();
   await expect(page.getByTestId("trip-status")).toContainText("Plan saved");
   await expect(page.getByTestId("saved-assignments").getByRole("article", { name: "Dana" }).getByTestId("pickup-stop"))
-    .toHaveText(/3 min 50 s estimated detour.*Pat/);
+    .toHaveText(pickupCardText);
   await expect(page.getByTestId("trip-venue")).toContainText("Fixture data");
   await expect(page.getByTestId("saved-estimate")).toContainText("0 predicted base credits");
   const visitor = await browser.newPage();

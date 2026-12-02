@@ -198,15 +198,15 @@ function PlanCards({ assignments, stopCharges, drivers, passengers, unit, saved 
               <ul>
                 {stops ? stops.map(({ stopId, cost, passengerIds }) => (
                   <li key={stopId} className="pickup-stop" data-testid="pickup-stop">
-                    <span>{people.get(passengerIds[0])?.location?.label ?? "Pickup stop"}</span>
-                    <span className="pickup-cost">{formatSeconds(cost)} estimated detour</span>
                     <ul aria-label="Passengers">
-                      {passengerIds.map(id => <li key={id}>{people.get(id)?.name ?? id}</li>)}
+                      {passengerIds.map(id => <li key={id} className="plan-passenger-name">{people.get(id)?.name ?? id}</li>)}
                     </ul>
+                    <span className="pickup-address">{people.get(passengerIds[0])?.location?.label ?? "Pickup stop"}</span>
+                    <span className="pickup-cost">{formatSeconds(cost)} estimated detour</span>
                   </li>
                 )) : riders.map(({ passengerId, cost }) => (
                   <li key={passengerId}>
-                    <span>{people.get(passengerId)?.name ?? passengerId}</span>
+                    <span className="plan-passenger-name">{people.get(passengerId)?.name ?? passengerId}</span>
                     <span className="pickup-cost">{formatCost(unit, cost)}</span>
                   </li>
                 ))}
@@ -216,6 +216,15 @@ function PlanCards({ assignments, stopCharges, drivers, passengers, unit, saved 
         );
       })}
     </div>
+  );
+}
+
+function UnassignedPassengers({ names, saved = false }: { names: string[]; saved?: boolean }) {
+  return (
+    <p data-testid={saved ? "saved-unassigned" : "preview-unassigned"}>
+      Unassigned:{" "}
+      {names.length ? <span className="plan-passenger-name">{names.join(", ")}</span> : "none"}
+    </p>
   );
 }
 
@@ -671,16 +680,8 @@ function TripDashboard({ tripId }: { tripId: string }) {
                 ) : null}
                 <PlanCards assignments={previewDetail.optimal.assignments} stopCharges={previewDetail.optimal.charges} drivers={activeDrivers}
                   passengers={activePassengers} unit={previewDetail.costUnit ?? snapshot.costUnit} />
-                {previewDetail.optimal.unassignedPassengerIds.length > 0 ? (
-                  <p data-testid="preview-unassigned">
-                    Unassigned:{" "}
-                    {previewDetail.optimal.unassignedPassengerIds
-                      .map((id) => nameOf(snapshot.requests, id))
-                      .join(", ")}
-                  </p>
-                ) : (
-                  <p data-testid="preview-unassigned">Unassigned: none</p>
-                )}
+                <UnassignedPassengers names={previewDetail.optimal.unassignedPassengerIds
+                  .map(id => nameOf(snapshot.requests, id))} />
               </div>
             ) : (
               <p role="status" data-testid="preview-none">
@@ -701,13 +702,9 @@ function TripDashboard({ tripId }: { tripId: string }) {
               <PlanCards assignments={snapshot.assignments.map(({ requestId, driverId, pickupCost }) =>
                 ({ passengerId: requestId, driverId, cost: pickupCost }))}
                 stopCharges={snapshot.stopCharges} drivers={activeDrivers} passengers={activePassengers} unit={snapshot.costUnit} saved />
-              <p data-testid="saved-unassigned">
-                Unassigned:{" "}
-                {snapshot.requests
-                  .filter((r) => r.active && !snapshot.assignments.some((a) => a.requestId === r.id))
-                  .map((r) => r.name)
-                  .join(", ") || "none"}
-              </p>
+              <UnassignedPassengers names={activePassengers
+                .filter(r => !snapshot.assignments.some(a => a.requestId === r.id))
+                .map(r => r.name)} saved />
             </section>
           ) : null}
         </>

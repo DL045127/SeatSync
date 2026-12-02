@@ -172,6 +172,7 @@ button:disabled { background: #e8eee8; border-color: #d9e2d9; color: #53675a; cu
 }
 .driver-plan { min-width: 0; border: 1px solid var(--line); border-radius: .8rem; background: var(--surface); }
 .driver-plan header { padding: .55rem .75rem; border-radius: .75rem .75rem 0 0; background: var(--driver-tint); }
+.driver-plan h3 { font-size: 1.125rem; }
 .driver-plan header p { margin-top: .25rem; color: var(--muted); font-size: .82rem; }
 .driver-plan > ul > li {
   display: flex;
@@ -184,9 +185,14 @@ button:disabled { background: #e8eee8; border-color: #d9e2d9; color: #53675a; cu
 }
 .driver-plan > ul > li:last-child { border-radius: 0 0 .75rem .75rem; }
 .driver-plan > ul > li > span { min-width: 0; }
-.pickup-stop > ul { flex-basis: 100%; }
-.pickup-stop > ul > li { font-size: .875rem; }
+.driver-plan > ul > .pickup-stop {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
 .driver-plan > .empty-state { padding: .4rem .75rem; }
+.plan-passenger-name { font-size: 1rem; font-weight: 650; }
+.pickup-address,
 .pickup-cost { color: var(--muted); font-size: .875rem; }
 .empty-state, [data-testid=preview-none] { color: var(--muted); }
 .roster .empty-state { margin-top: .7rem; }
