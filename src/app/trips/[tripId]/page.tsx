@@ -9,9 +9,11 @@ import {
 } from "../reducer.ts";
 import { LIMITS, normalizeTripDetails, type PlanEdit, type PlanExclusions, type PlanParticipantChange, type PlanParticipantSelection } from "../../../contracts/index.ts";
 import { normalizeLabel } from "../../../contracts/normalize.ts";
+import { GEOAPIFY_QUOTA_MESSAGE } from "../../../contracts/geoapify-quota.ts";
 import type { StopCharge } from "../../../matching/types.ts";
 import { Attribution } from "../../locations/Attribution.tsx";
 import { LocationPicker, type Selection } from "../../locations/LocationPicker.tsx";
+import { observeGeoapifyPause } from "../../locations/geoapifyPause.ts";
 import { type CostUnit, formatCost, formatSeconds, formatTotal } from "../format.ts";
 import { DepartureFields } from "../DepartureFields.tsx";
 import {
@@ -559,7 +561,9 @@ function TripDashboard({ tripId }: { tripId: string }) {
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         const version = body?.error?.currentVersion;
-        failed(typeof body?.error?.message === "string" ? body.error.message : undefined,
+        const quota = observeGeoapifyPause(res, body?.error?.code);
+        if (quota && !request && !controller.signal.aborted) setMessage(GEOAPIFY_QUOTA_MESSAGE);
+        failed(quota ? GEOAPIFY_QUOTA_MESSAGE : typeof body?.error?.message === "string" ? body.error.message : undefined,
           Number.isSafeInteger(version) ? version : undefined);
         return;
       }

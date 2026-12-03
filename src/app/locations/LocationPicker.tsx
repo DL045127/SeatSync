@@ -1,7 +1,9 @@
 "use client";
 
 import { NormalizationError } from "../../contracts/normalize.ts";
+import { GEOAPIFY_QUOTA_MESSAGE } from "../../contracts/geoapify-quota.ts";
 import { Attribution } from "./Attribution.tsx";
+import { isGeoapifyPaused, observeGeoapifyPause } from "./geoapifyPause.ts";
 import { useEffect, useId, useRef, useState } from "react";
 
 // Address search combobox (docs/ARCHITECTURE-v2.md section 3). The client
@@ -104,6 +106,12 @@ export function LocationPicker({
   }, [resetSignal]);
 
   async function search(text: string, mine: number): Promise<void> {
+    if (mine !== generation.current) return;
+    if (isGeoapifyPaused()) {
+      setStatus("error");
+      setErrorText(GEOAPIFY_QUOTA_MESSAGE);
+      return;
+    }
     controller.current?.abort();
     const abort = new AbortController();
     controller.current = abort;
@@ -116,11 +124,12 @@ export function LocationPicker({
         signal: abort.signal,
       });
       const body = (await res.json().catch(() => ({}))) as SearchBody;
+      const quota = !res.ok && observeGeoapifyPause(res, body.error?.code);
       if (mine !== generation.current) return; // superseded: discard
       if (!res.ok) {
         setSuggestions([]);
         setStatus("error");
-        setErrorText(body.error?.message ?? `Search failed (${res.status}).`);
+        setErrorText(quota ? GEOAPIFY_QUOTA_MESSAGE : body.error?.message ?? `Search failed (${res.status}).`);
         return;
       }
       const found = body.suggestions ?? [];

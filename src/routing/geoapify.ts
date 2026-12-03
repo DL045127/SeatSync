@@ -1,7 +1,7 @@
 // Server-side Route Matrix v1 transport. Endpoint and credentials never come
 // from the trip, browser request or stored selection.
 import { requestProviderJson } from "../geoapify/transport.ts";
-import { processLimit, quota, retrySeconds, type GeoapifyRateLimit } from "../geoapify/quota.ts";
+import { processLimit, retrySeconds, type GeoapifyRateLimit } from "../geoapify/quota.ts";
 export { GeoapifyRateLimit } from "../geoapify/quota.ts";
 import { TransientFailure } from "../contracts/errors.ts";
 import { RoutingResultError, RoutingUnavailable, validateCells, type ObservedCell, type RoutingAdapter } from "./adapter.ts";
@@ -55,10 +55,8 @@ export function geoapifyRoutingAdapter(options: AdapterOptions = {}): RoutingAda
             targets: batch.targets.map((location) => ({ location })),
           }));
           if (response.status < 200 || response.status >= 300) {
-            const retry = retrySeconds(response.retryAfter);
-            if (response.status === 429) limit.backoff(retry ?? 1);
-            if (response.status === 429) throw quota(retry);
-            throw new RoutingUnavailable(undefined, response.status >= 500 ? retry : undefined);
+            if (response.status === 429) throw limit.quotaResponse(response.retryAfter);
+            throw new RoutingUnavailable(undefined, response.status >= 500 ? retrySeconds(response.retryAfter) : undefined);
           }
           const rows = decode(response.data, batch);
           const observed: ObservedCell[] = [];

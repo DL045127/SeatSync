@@ -527,7 +527,7 @@ test.each<[string | undefined, string | null, number?]>([
   expect((await pool.query("SELECT id FROM match_previews WHERE trip_id=$1", [tripId])).rowCount).toBe(0);
 });
 
-test("ISSUE-081: a five-digit IMF year on a 429 uses only the fallback cooldown", async () => {
+test("ISSUE-081: a malformed Retry-After pauses routing for 15 minutes", async () => {
   stub.respondWith((res, body) => {
     if (stub.calls.length === 1) res.writeHead(429, { "retry-after": "Sat, 01 Jan 10000 00:00:07 GMT" }).end();
     else res.end(JSON.stringify(matrix(body)));
@@ -537,13 +537,13 @@ test("ISSUE-081: a five-digit IMF year on a 429 uses only the fallback cooldown"
     const failed = await preview();
     expect(failed.status).toBe(503);
     expect(await failed.json()).toMatchObject({ error: { code: "ROUTING_QUOTA" } });
-    expect(failed.headers.get("retry-after")).toBeNull();
-    now.mockReturnValue(1999);
+    expect(failed.headers.get("retry-after")).toBe("900");
+    now.mockReturnValue(900_999);
     const cooling = await preview();
     expect(cooling.status).toBe(503);
     expect(cooling.headers.get("retry-after")).toBe("1");
     expect(stub.calls).toHaveLength(1);
-    now.mockReturnValue(2000);
+    now.mockReturnValue(901_000);
     expect((await preview()).status).toBe(200);
     expect(stub.calls).toHaveLength(3);
   } finally { now.mockRestore(); }

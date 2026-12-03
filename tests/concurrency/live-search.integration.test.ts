@@ -710,11 +710,22 @@ test("D pilot rehearsal: signed US search, venue bias, matrix, disconnected rema
 
     vi.stubEnv("GROUPRIDE_ADDRESS_PROVIDER", "geoapify");
     await expect(searchLocations(pool, { purpose: "venue", query: "Quota test" })).rejects.toMatchObject({
-      code: "ADDRESS_PROVIDER_UNAVAILABLE", retryAfterSeconds: 7,
+      code: "ADDRESS_QUOTA", retryAfterSeconds: 7,
     });
     const { geoapifyRoutingAdapter } = await import("../../src/routing/geoapify.ts");
     const a = { id: "a", providerRef: "a", lon: 0, lat: 1 }, b = { id: "b", providerRef: "b", lon: 2, lat: 3 };
     await expect(geoapifyRoutingAdapter().fetchLegs([{ from: a, to: b }], { venueId: "b" })).rejects.toMatchObject({ code: "ROUTING_QUOTA" });
+    const { inviteId } = (await getTripSnapshot(pool, trip))!;
+    await expect(searchLocations(pool, { purpose: "driver_start", query: "10 Depot Way", tripId: trip }))
+      .rejects.toMatchObject({ code: "ADDRESS_QUOTA" });
+    await expect(searchLocations(pool, { purpose: "pickup", query: "10 Park Lane", tripId: trip }))
+      .rejects.toMatchObject({ code: "ADDRESS_QUOTA" });
+    await expect(searchLocations(pool, { purpose: "pickup", query: "10 Park Lane" }, undefined, undefined, inviteId))
+      .rejects.toMatchObject({ code: "ADDRESS_QUOTA" });
+    const covered = (await publishPreview(pool, trip)).body;
+    expect(covered.optimal).toEqual(next.optimal);
+    expect(covered.estimate?.legs).toMatchObject({ fetched: 0, reused: 3 });
+    expect(queries).toHaveLength(4);
     expect(matrices).toBe(2);
   } finally {
     redirect.mockRestore();

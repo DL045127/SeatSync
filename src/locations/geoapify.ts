@@ -68,11 +68,9 @@ export async function geoapifySearch(input: SearchInput, signal: AbortSignal): P
     signal.throwIfAborted();
     const response = await requestProviderJson(url, signal);
     if (response.status < 200 || response.status >= 300) {
-      const retry = retrySeconds(response.retryAfter);
-      if (response.status === 429) processLimit.backoff(retry ?? 1);
-      throw new TransientFailure("ADDRESS_PROVIDER_UNAVAILABLE",
-        response.status === 429 ? "Address search is rate limited. Retry shortly." : "Address search is unavailable.",
-        undefined, response.status === 429 || response.status >= 500 ? retry : undefined);
+      if (response.status === 429) throw processLimit.quotaResponse(response.retryAfter);
+      throw new TransientFailure("ADDRESS_PROVIDER_UNAVAILABLE", "Address search is unavailable.",
+        undefined, response.status >= 500 ? retrySeconds(response.retryAfter) : undefined);
     }
     const { results } = z.object({ results: z.array(z.unknown()) }).parse(response.data);
     const places = results.slice(0, input.limit).flatMap(row => {
@@ -95,8 +93,8 @@ export async function geoapifySearch(input: SearchInput, signal: AbortSignal): P
   } catch (error) {
     if (error instanceof NormalizationError) throw error;
     if (error instanceof TransientFailure) {
-      if (error.code === "ROUTING_QUOTA") throw new TransientFailure("ADDRESS_PROVIDER_UNAVAILABLE",
-        "Address search is rate limited. Retry shortly.", undefined, error.retryAfterSeconds);
+      if (error.code === "ROUTING_QUOTA") throw new TransientFailure("ADDRESS_QUOTA",
+        error.message, undefined, error.retryAfterSeconds);
       throw error;
     }
     throw new TransientFailure("ADDRESS_PROVIDER_UNAVAILABLE", "Address search is unavailable. Retry shortly.");

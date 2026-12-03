@@ -52,6 +52,6 @@ test("five dispatches share one rolling window and a canceled waiter takes no sl
   await expect(waiting).rejects.toMatchObject({ name: "AbortError" });
   await limit.acquire(signal);
   expect(performance.now() - start).toBeGreaterThanOrEqual(1000);
-  limit.backoff(7);
+  limit.quotaResponse("7");
   await expect(limit.acquire(signal)).rejects.toMatchObject({ code: "ROUTING_QUOTA", retryAfterSeconds: 7 });
 });

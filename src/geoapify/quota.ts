@@ -1,5 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { TransientFailure } from "../contracts/errors.ts";
+import { GEOAPIFY_QUOTA_FALLBACK_SECONDS, GEOAPIFY_QUOTA_MESSAGE } from "../contracts/geoapify-quota.ts";
 
 // Normalize the legacy wire layouts to IMF-fixdate before checking the
 // calendar date and weekday. Never give JavaScript a two-digit year to parse.
@@ -38,8 +39,8 @@ export function retrySeconds(header: string | null): number | undefined {
   return Math.max(0, Math.ceil((date.getTime() - now) / 1000));
 }
 
-export function quota(seconds?: number) {
-  return new TransientFailure("ROUTING_QUOTA", "The driving-time provider is rate limited.", undefined, seconds);
+function quota(seconds: number) {
+  return new TransientFailure("ROUTING_QUOTA", GEOAPIFY_QUOTA_MESSAGE, undefined, seconds);
 }
 
 /** One rolling five-request window per server process, including simultaneous trips. */
@@ -47,8 +48,11 @@ export class GeoapifyRateLimit {
   private starts: number[] = [];
   private blockedUntil = 0;
 
-  backoff(seconds: number) {
-    this.blockedUntil = Math.max(this.blockedUntil, performance.now() + seconds * 1000);
+  quotaResponse(retryAfter: string | null): TransientFailure {
+    const seconds = Math.max(1, retrySeconds(retryAfter) ?? GEOAPIFY_QUOTA_FALLBACK_SECONDS);
+    const now = performance.now();
+    this.blockedUntil = Math.max(this.blockedUntil, now + seconds * 1000);
+    return quota(Math.ceil((this.blockedUntil - now) / 1000));
   }
 
   async acquire(signal: AbortSignal) {

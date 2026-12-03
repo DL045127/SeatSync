@@ -55,6 +55,53 @@ async function createAddressTrip(page: Page, name: string): Promise<string> {
   return page.url().slice(page.url().lastIndexOf("/") + 1);
 }
 
+test("a quota reply explains the pause and suppresses further autocomplete until it ends", async ({ page }) => {
+  let searches = 0;
+  await page.route("**/api/locations/search", async route => {
+    if (++searches > 1) return route.continue();
+    await route.fulfill({ status: 503, headers: { "Retry-After": "8" }, json: { error: { code: "ADDRESS_QUOTA" } } });
+  });
+  await page.clock.install();
+  await page.goto("/");
+  await page.getByLabel("Trip type").selectOption("address");
+  const box = page.getByRole("combobox", { name: "Venue" });
+  const message = page.getByTestId("picker-venue").getByRole("alert");
+  await box.fill("event hal");
+  await page.clock.runFor(350);
+  await expect(message).toContainText("Try again later");
+
+  await box.fill("event hall");
+  await page.clock.runFor(350);
+  await expect(message).toContainText("Try again later");
+  expect(searches).toBe(1);
+
+  await page.clock.fastForward(8_000);
+  expect(searches).toBe(1);
+  await box.fill("event hall ");
+  await page.clock.runFor(350);
+  await expect(suggestions(page).first()).toBeVisible();
+  expect(searches).toBe(2);
+});
+
+test("a routing quota reply explains why the preview is unavailable and pauses address searches", async ({ page }) => {
+  await page.clock.install();
+  const tripId = await createAddressTrip(page, "Routing quota");
+  await page.route(`**/api/trips/${tripId}/match/preview`, route => route.fulfill({
+    status: 503, headers: { "Retry-After": "900" }, json: { error: { code: "ROUTING_QUOTA" } },
+  }));
+  let searches = 0;
+  await page.route("**/api/locations/search", route => {
+    searches += 1;
+    return route.continue();
+  });
+  await page.getByRole("button", { name: "Preview", exact: true }).click();
+  await expect(page.getByText("Geoapify has temporarily limited live address requests. Try again later.")).toBeVisible();
+  await page.getByRole("combobox", { name: "Driver start address" }).fill("Driver Start Delta");
+  await page.clock.runFor(350);
+  await expect(page.getByTestId("picker-driver_start").getByRole("alert")).toContainText("Try again later");
+  expect(searches).toBe(0);
+});
+
 test.describe("phone layout", () => {
   test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
 
