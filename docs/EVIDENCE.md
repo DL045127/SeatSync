@@ -1675,6 +1675,18 @@ The student clarified that the driver’s detour limit applies per passenger. Sl
 
 The student supplied a new Austin demo roster with two drivers, four passengers, and two shared pickup addresses. Slide 1 and the README rehearsal instructions now use that roster. Chromium checked the slide layout, and PDFKit verified its text, six links, and the other nine pages against the previous export. The revised PDF has blob `569d0e1af118`. The new arrangement has not been rehearsed with live Geoapify responses.
 
+#### Long Center demo roster on slide 1
+
+The student asked to update slide 1 to the agreed Long Center roster with Howson and Carver as driver starts, one shared Deep Eddy pickup, and separate pickups at Pan American and Mendez. Scope covers the cover slide and its linked rehearsal instructions. Student review is pending.
+
+The [cover export](../deliverables/final-project-writeup.pdf) has Git blob `c78ab92c3d9e`. Chromium checked the layout and PDFKit verified the cover text, slide number, and nine link targets. The other nine slides matched in rendered thumbnails, text, and links. An offline enumeration using the previously returned Geoapify detours confirmed four riders at 440 seconds, three riders at 151 seconds with Sam unassigned at Eli’s four-minute limit, four riders again at five minutes, and three riders at 440 seconds after Casey leaves. The export check used no new routing calls or database writes. [Rehearsal steps](../README.md#rehearse-the-live-austin-presentation)
+
+#### John and Jill on slide 1
+
+The student asked Claude Code to add John, a driver with two seats starting at the Perry-Castañeda Library (101 E 21st St), and Jill, a passenger at the Austin Central Library (710 W Cesar Chavez St), to the slide 1 roster. The scope is the cover slide only. Student review is pending.
+
+The cover lists John with the same 15-minute limit as the other drivers. Its demo line adds a step to register John and Jill and preview again. The 7:20 four-rider result still describes the original five-person roster. The [cover export](../deliverables/final-project-writeup.pdf) has Git blob `355ea06933d9`. Chromium confirmed the slide fits its bounds, and the rendered slide was inspected. pypdf confirmed ten pages, the new cover text and eleven link targets. Both new library links returned HTTP 200. The other nine pages kept identical extracted text and link targets. No routing calls ran, so the plan for the seven-person roster is unmeasured. The README rehearsal instructions are unchanged.
+
 #### Retire organizer workspace authentication
 
 The student asked to retire the organizer workspace after reviewing its role in the live-address workflow. The scope is link-based trip creation and management, removal of workspace controls and organizer cross-trip features, and preservation of existing trips, guest links, remembered pickups and same-trip estimates. The starting revision is `a75a9c7` with pre-existing document and lockfile edits. Student review is pending.
