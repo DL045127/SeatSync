@@ -1687,6 +1687,53 @@ The student asked Claude Code to add John, a driver with two seats starting at t
 
 The cover lists John with the same 15-minute limit as the other drivers. Its demo line adds a step to register John and Jill and preview again. The 7:20 four-rider result still describes the original five-person roster. The [cover export](../deliverables/final-project-writeup.pdf) has Git blob `355ea06933d9`. Chromium confirmed the slide fits its bounds, and the rendered slide was inspected. pypdf confirmed ten pages, the new cover text and eleven link targets. Both new library links returned HTTP 200. The other nine pages kept identical extracted text and link targets. No routing calls ran, so the plan for the seven-person roster is unmeasured. The README rehearsal instructions are unchanged.
 
+#### Debugging slide narrative
+
+The student asked Claude Code to make slide 9 tell the full debugging story. The scope is that slide only. The student supplied the observation and narrowing step. They saw two riders at one address split between cars while previewing a roster. They then asked the agent whether same-location riders were double counted, and confirmed they were. Student review is pending.
+
+Slide 9 of the [writeup](../deliverables/final-project-writeup.pdf) now has Symptom, Narrowing it down, and What changed sections. What changed covers stop grouping, the once-per-car charge, the HiGHS step after flow, and Save re-pricing, and states that Codex implemented the change. The before-and-after cards and the existing three links are retained. A fourth link to the shared-stop solver at `58c9a61` returned HTTP 200. Chromium confirmed the slide fits its bounds, and the rendered slide was inspected. pypdf confirmed ten pages and the new slide text. The other nine pages kept identical extracted text, link targets and PDFKit-rendered thumbnails. On `79ffa13` with Node 26.14.0, `node --import tsx scripts/shared-pickup/check-contribution.ts` exited 0 with both riders in Dana’s car and one 230-second charge. The export has Git blob `9a8b09252e2a`.
+
+#### What remains slide
+
+The student found slide 10 unclear and asked Claude Code to rewrite it against the template’s three prompts: a specific limitation, what the checks do not establish, and what to try next. The scope is that slide only. Student review is pending.
+
+The [revised slide](../deliverables/final-project-writeup.pdf) names the per-passenger detour limit as the unsupported case. A driver with a 15-minute limit can receive two 10-minute stops because each pickup is checked alone and the multi-stop route is never measured. The check is at `src/matching/address.ts:238` at `58c9a61`. The slide states that the 700 seeded rosters at `51019b7` verify coverage and cost for the matcher’s estimates against independent answers, not real driving. The next step is a per-driver total detour cap, as reviewed in this session. The footer links that check, the checkpoint 4 independent seed objectives and the whole-route proposal. It replaces the earlier plan-editing link. All three targets exist at `58c9a61`. Chromium confirmed the slide fits its bounds, and the rendered slide was inspected. pypdf and PDFKit confirmed ten pages and that the other nine pages are unchanged in text, link targets and rendered thumbnails. The export has Git blob `66ead7a16b35`.
+
+#### Matcher evaluation appendix
+
+The student asked Claude Code to add the matcher comparisons as an appendix to the final writeup. The scope is one appendix slide after slide 10. Student review is pending.
+
+Appendix A in the [writeup](../deliverables/final-project-writeup.pdf) is page 11. It is labeled as an appendix so slides 1–10 keep their numbering. It summarizes results from saved artifacts, with no new runs:
+- D-1 at `8f3187a`: M-01 and M-08, 100/100 brute-force agreement, and the 5/15/30/50-rider greedy comparison (`eval/d1-matching.json`).
+- Checkpoint 4 at `51019b7`: all 700 previews matched OR-Tools, with response p95 for each roster family (`eval/shared-pickup-checkpoint-4-independent.jsonl`).
+- Three planted defects: the greedy substitution, the residual-edge mutant with 97/100 mismatches, and the no-route control.
+
+The slide notes that optimality is relative to GroupRide's detour estimates. All five footer links at `58c9a61` returned HTTP 200. Chromium confirmed the slide fits its bounds, and the rendered slide was inspected. pypdf confirmed 11 pages, the appendix text, and unchanged text and links on pages 1–10. PDFKit thumbnails of pages 1–10 are identical. The export has Git blob `87efc0de8e50`.
+
+The student then asked for an easier-to-follow version. The revised appendix replaces the three tables with three question cards, each with one headline number:
+- "Never worse than greedy": 109 vs 116 riders seated at 15 riders, and greedy costlier on 24 of 32 equal-coverage rosters (summed from the D-1 size classes).
+- "800 / 800 matched an independent answer": 100 brute-force cases at `8f3187a` plus 700 OR-Tools previews at `51019b7`.
+- "97 / 100 caught a broken Bellman–Ford": 3,552 s vs 3,007 s, which is 18% more.
+
+A speed line and the estimates caveat follow. The footer names both revisions and links four artifacts. The hand-worked fixtures, the per-family table and the greedy and no-route controls are omitted from the slide but remain in the linked results and above. Chromium confirmed the slide fits its bounds, and the rendered slide was inspected. pypdf confirmed 11 pages and that pages 1–10 are unchanged in text and links. PDFKit thumbnails of pages 1–10 are identical. The export has Git blob `d615fb04ea25`.
+
+The student pointed out that "109 riders" could be misread as a single roster, since no roster exceeds 50 riders. The first card now reads "Across ten 15-rider rosters (150 riders), greedy seated 109 and mine seated 116." Layout, pages 1–10 and all links were re-verified as above. The export has Git blob `741257b0ed33`.
+
+The student then asked to return to tables that a first-time viewer can read. The appendix now has three numbered tables, each with a question title and a one-line explanation:
+1. **Greedy comparison.** Riders per roster, total riders across the 10 rosters, seated by each matcher, riders greedy left behind (0/7/3/1), and greedy costlier among equal-coverage rosters. A note explains why some riders go unseated in both.
+2. **Optimality checks.** Rows for 100 brute-force rosters and 700 OR-Tools rosters, each with its source of the right answer, plus a note defining “matched”.
+3. **Planted bugs.** What each broken matcher did and whether the checks caught it: greedy swap, residual-edge mutant at 97/100, and the no-route control at 100/100.
+
+The footer names the source revision of each result and links five artifacts. Chromium confirmed the slide fits its bounds, and the rendered slide was inspected. pypdf confirmed 11 pages and that pages 1–10 are unchanged in text and links. PDFKit thumbnails of pages 1–10 are identical. The export has Git blob `71216665282d`.
+
+#### Final writeup review corrections
+
+The student asked Codex to correct the appendix’s greedy coverage label and its attribution of the 700 reference objectives, make John and Jill an optional follow-up to the tested Austin demo, and commit the writeup changes. Student review is pending.
+
+The appendix labels `0`, `7`, `3`, and `1` as the number of fewer riders seated by greedy, which matches exact coverage minus greedy coverage in the four D-1 size classes. The 700-case row credits OR-Tools and the separate exact calculation for the shared-origin family. Slide 1 and the README put the John and Jill registrations after the detour-limit and guest departure cases and give no expected total for the optional extension. [D-1 results](../eval/d1-matching.json) · [Reference generator](../scripts/shared-pickup/reference-objectives.py) · [Live walkthrough](../README.md#rehearse-the-live-austin-presentation)
+
+Chromium checked the bounds of the revised cover and appendix. PDFKit verified all 11 pages and retained link targets, and pages 2–10 matched in extracted text and rendered thumbnails. The writeup export has Git blob `0224f0000c63`. No application tests or live routing ran for this documentation change.
+
 #### Retire organizer workspace authentication
 
 The student asked to retire the organizer workspace after reviewing its role in the live-address workflow. The scope is link-based trip creation and management, removal of workspace controls and organizer cross-trip features, and preservation of existing trips, guest links, remembered pickups and same-trip estimates. The starting revision is `a75a9c7` with pre-existing document and lockfile edits. Student review is pending.
@@ -3368,7 +3415,7 @@ Capture one substantive, real incident; hypothetical bugs or deliberately broken
 
 Link the incident to its ID in the [WORKPLAN issue register](../WORKPLAN.md#bugs-and-open-issues). Keep active issue status there; retain investigation details and fix verification here. Other issue fixes can link to the validation records above without becoming separate course case studies.
 
-The student selected the shared-pickup pricing regression for the final deck. The old scorer valued Dana’s single shared stop at 460 seconds for two riders, so it chose the 248-second split across two cars. The shared-stop solver counts one charge per car and exact pickup location. The same fixture failed at `5897bed` and passed at `51019b7` with both riders in Dana’s car and one 230-second charge. [Before-and-after check](#before-and-after-contribution-check)
+The student selected the shared-pickup pricing regression for the final deck. The student reported on 2026-12-03 that they first observed it while generating a preview. Two passengers at the same location were split between cars rather than placed together. The old scorer valued Dana’s single shared stop at 460 seconds for two riders, so it chose the 248-second split across two cars. The shared-stop solver counts one charge per car and exact pickup location. The same fixture failed at `5897bed` and passed at `51019b7` with both riders in Dana’s car and one 230-second charge. [Before-and-after check](#before-and-after-contribution-check)
 
 The earlier writeup used ISSUE-160. Six tight-capacity inputs timed out both in the integrated Preview and in an initialized offline HiGHS solver. The model now makes minimum car and stop activations explicit when full coverage requires them, preserving feasible assignments. The original six inputs then proved optimal. The integrated tight-capacity family went from 94/100 to 100/100 verified optima and from 3.03 to 1.39 seconds end-to-end p95. The investigation, model, and raw results are retained at `51019b7`. [Investigation and verification](#shared-pickup-checkpoint-4-integrated-verification)
 

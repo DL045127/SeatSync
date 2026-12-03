@@ -163,6 +163,8 @@ Use the same confirmed Deep Eddy result for Alex and Casey. Preview and save the
 
 Lower Eli’s per-passenger detour limit to four minutes and preview again. Sam’s 4 min 49 s detour leaves Sam waiting while Eli has a spare seat. Raise Eli’s limit to five minutes to seat all four again, then save. Open the plan for editing in a second organizer window. Have Casey leave from the private registration link, then show the old draft clear and preview again. Dana still stops at Deep Eddy for Alex, so the same estimates yield three riders at the same total pickup detour.
 
+After those cases, optionally register John as a driver with two seats and a 15-minute limit at Perry-Castañeda Library, **101 E 21st St**, and Jill as a passenger at Austin Central Library, **710 W Cesar Chavez St**. Preview the updated roster and discuss the assignments and estimates it returns. The 7 min 20 s result above applies to the original roster.
+
 The earlier Austin and Seattle pilot records live in the original demo database. If that database is still intact, start the production server with `GROUPRIDE_ADDRESS_PROVIDER=off npm start` and open the trip URLs from the pilot evidence. A demo reset removes those trips. [Live pilot evidence](docs/EVIDENCE.md#austin-and-seattle-live-pilot)
 
 ## Demonstration (W3 workflow)
@@ -255,6 +257,6 @@ GroupRide is a solo final project by Derick Lee. The [contribution record](docs/
 
 The final assignments require a runnable GitHub repository accessible to staff, a final slide deck PDF, and a live demonstration. Submit the repository URL to [Demo & Code](deliverables/DEMO-AND-CODE.md) and the final slide PDF to [Writeup](deliverables/WRITEUP.md) by the shared Canvas due date. Reserve one slot per team on the demo sign-up sheet. The final deck serves as the writeup.
 
-The [ten-slide writeup PDF](deliverables/final-project-writeup.pdf) presents the Austin shared-pickup demo at revision `534cf7e`, illustrates how the app handles stale saves and retries, and walks through address matching before the Bellman–Ford example. Its decisions cover Preview locking and trip-local driving-time reuse. Its debugging story shows the earlier duplicate pickup charge and the regression check. The [W6 checklist](WORKPLAN.md#w6--clean-reproduction-and-submission) tracks the remaining course actions.
+The [writeup PDF with a matcher-evaluation appendix](deliverables/final-project-writeup.pdf) presents the Austin shared-pickup demo at revision `534cf7e`, illustrates how the app handles stale saves and retries, and walks through address matching before the Bellman–Ford example. Its decisions cover Preview locking and trip-local driving-time reuse. Its debugging story shows the earlier duplicate pickup charge and the regression check. The [W6 checklist](WORKPLAN.md#w6--clean-reproduction-and-submission) tracks the remaining course actions.
 
 The [presentation draft and technical reference](deliverables/presentation-draft.pdf) walks through the app at `58c9a61` with diagrams for the trip lifecycle, matching, and concurrent requests.

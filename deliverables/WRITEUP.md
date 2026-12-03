@@ -1,6 +1,6 @@
 # Final Project — Writeup
 
-**GroupRide is a solo project by Derick Lee (UT EID `dl37642`).** The [ten-slide PDF](final-project-writeup.pdf) presents a [live Austin shared-pickup demo](../README.md#rehearse-the-live-austin-presentation) at `534cf7e`. It includes a component diagram, a stale-save and retry example, and a walkthrough of address matching followed by a Bellman–Ford graph. It identifies the earlier revisions used for the [before-and-after matching check](../docs/EVIDENCE.md#before-and-after-contribution-check). Review the exported slides before submitting.
+**GroupRide is a solo project by Derick Lee (UT EID `dl37642`).** The [ten-slide PDF with a matcher-evaluation appendix](final-project-writeup.pdf) presents a [live Austin shared-pickup demo](../README.md#rehearse-the-live-austin-presentation) at `534cf7e`. It includes a component diagram, a stale-save and retry example, and a walkthrough of address matching followed by a Bellman–Ford graph. It identifies the earlier revisions used for the [before-and-after matching check](../docs/EVIDENCE.md#before-and-after-contribution-check). Review the exported slides before submitting.
 
 Submit a short slide deck as a **PDF** to the Canvas **Writeup** assignment. Use the same slides to support the [live demo](DEMO-AND-CODE.md). For a pair, one partner submits and both names appear on the slides. The deck is the writeup. There is no separate written or Markdown report to submit.
 
