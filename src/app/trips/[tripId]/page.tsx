@@ -769,7 +769,7 @@ function TripDashboard({ tripId }: { tripId: string }) {
         </form>
       ))}
       {snapshot?.expiresAt && (
-        <p className="trip-context">
+        <p className="trip-context trip-expiry">
           <span>Trip data expires <time dateTime={snapshot.expiresAt}>{departureFormat.format(new Date(snapshot.expiresAt))} UTC</time></span>
           <button type="button" disabled={!!pending || storageBlocked} onClick={() => void sendMutation({
             method: "POST",

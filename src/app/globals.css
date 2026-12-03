@@ -261,6 +261,10 @@ button:disabled { background: #e8eee8; border-color: #d9e2d9; color: #53675a; cu
   max-width: none;
 }
 
+.dashboard .trip-expiry {
+  align-items: center;
+}
+
 .departure-fields {
   display: grid;
   gap: .75rem;
