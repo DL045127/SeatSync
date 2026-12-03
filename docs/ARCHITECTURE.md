@@ -2,7 +2,7 @@
 
 **Status:** Initial implementation baseline selected on 2026-11-19 at the user's request to finalize a combination of designs. This specifies what to build; it is not evidence of implemented correctness, performance, or independent human acceptance. Record actual results and subsequent decisions in [EVIDENCE.md](EVIDENCE.md). [PROJECT_SPEC.md](../PROJECT_SPEC.md) remains the course requirements reference.
 
-The [searchable U.S. pickups design](ARCHITECTURE-v2.md) extends this baseline with address selection, road-time estimates and versioned evidence for address-based previews. It describes the implemented address workflow and later proposals. For current organizer access, preview behavior and address pricing, use its [current contract](ARCHITECTURE-v2.md#current-organizer-access-and-reuse).
+The [searchable U.S. pickups design](ARCHITECTURE-v2.md) extends this baseline with address selection, road-time estimates and versioned evidence for address-based previews. Its [current contract](ARCHITECTURE-v2.md#current-organizer-access-and-reuse) describes organizer access, address eligibility, shared-stop pricing and later proposals. [README](../README.md) describes current operation, and [EVIDENCE](EVIDENCE.md) preserves the earlier experiments with their revisions.
 
 ## 1. Selected components and rationale
 
@@ -194,7 +194,7 @@ If a successful registration reply arrives while a different link is open, the b
 
 ### Browser recovery and response ordering
 
-Use `/` for trip creation and `/trips/:id` for the roster, preview comparison, and saved plan. Keep one fetched trip snapshot, local forms, and separate preview state. All trip fetches/responses use `no-store`; no framework database-result cache. The visible dashboard reads the current snapshot every two seconds and when it becomes visible, pausing while a keyed operation is pending or a read is in flight.
+Use `/` for trip creation and `/trips/:id` for the roster, preview comparison, and saved plan. Keep one fetched trip snapshot, local forms, and separate preview state. All trip fetches/responses use `no-store`; no framework database-result cache. The visible dashboard reads the current snapshot every two seconds and when it becomes visible, pausing while a keyed operation is pending or a read is in flight. The read-only snapshot uses ordinary reads of the trip and roster. The dashboard read uses the shared dataset advisory lock for reset coordination. A Save arriving before the browser applies a newer snapshot still checks the matching version under the trip row lock.
 
 The organizer editor keeps its draft independently of the snapshot. When a newer version arrives, saving is disabled until the organizer reviews the latest participant details and chooses **Keep draft**. The next save sends that reviewed version to the existing server-side version check. A stale save preserves the draft and requires another review. If the participant is inactive, the organizer can still read or cancel the draft.
 

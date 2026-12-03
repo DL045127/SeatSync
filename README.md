@@ -13,7 +13,7 @@ Carpool coordination for organization events: create a trip, register drivers an
 - [Project evidence](docs/EVIDENCE.md): validation results, agent and human work records, design decisions, the debugging case and attribution.
 - [Course specification](PROJECT_SPEC.md): supplied requirements and final acceptance checklist.
 
-GroupRide uses Next.js and PostgreSQL with explicit SQL transactions. Automatic previews maximize passenger coverage, then minimize cost. Zone trips use min-cost flow. Address trips charge each driver once per distinct pickup coordinate served and use a bounded HiGHS worker when shared stops require it. Organizers can register participants, preview and edit plans, save against the reviewed trip version, and retry uncertain writes with the original request key.
+GroupRide uses Next.js and PostgreSQL with explicit SQL transactions. Automatic previews maximize passenger coverage, then minimize cost. Min-cost flow supplies the maximum rider count and the lowest-cost assignment under per-rider pricing. When an address trip lets one car serve multiple riders at a stop, a bounded HiGHS worker starts from that assignment and minimizes one charge per car and distinct pickup coordinate at the same rider count. Organizers can register participants, preview and edit plans, save against the reviewed matching version, and retry uncertain writes with the original request key.
 
 ## Setup and demonstration
 
@@ -67,7 +67,7 @@ API callers can post directly to `/api/trips` with an `Idempotency-Key` UUID. If
 
 ### Share a trip invitation
 
-Run `npm run db:migrate` before starting an updated build against an existing local database. On the trip dashboard select **Copy invite link** and share that link with participants. Guests open it, choose **Passenger** or **Driver**, and submit their details. A driver also enters available seats and, for an address trip, a detour limit per passenger. The limit is the maximum estimated extra drive to pick up that rider on the way to the venue. An open, visible organizer dashboard refreshes automatically to show new registrations and departures.
+Run `npm run db:migrate` before starting an updated build against an existing local database. On the trip dashboard select **Copy invite link** and share that link with participants. Guests open it, choose **Passenger** or **Driver**, and submit their details. A driver also enters available seats and, for an address trip, a detour limit per passenger. The limit is the maximum estimated extra drive to pick up that rider on the way to the venue. The visible organizer dashboard polls every two seconds when idle and checks again when the tab becomes visible. A newer matching version updates the roster and clears an older draft. [Polling and version guards](docs/ARCHITECTURE.md#5-public-api-request-identity-and-browser-state)
 
 After registering through an invite, save the **Private registration link** on the confirmation screen. Open that link to check whether you are waiting for a plan, assigned, or have already left. Click **Leave trip** to remove your own active registration. Guests who joined before this link was added can ask the organizer to remove them.
 
@@ -149,9 +149,16 @@ If Geoapify rejects a live request with HTTP 429, GroupRide pauses live autocomp
 
 #### Rehearse the live Austin presentation
 
-Start the local app in Geoapify mode after applying migrations. Create an address trip to the Long Center, **701 W Riverside Dr, Austin, TX 78704**. Register Dana with two seats from **2400 Nueces St, Austin, TX 78705**. From the invite, register Alex and Casey at the same **505 W 22nd St, Austin, TX 78705** building result. Use the published building addresses and example participant names. [Austin scenario and sources](docs/ARCHITECTURE-v2.md#austin-live-demo-west-campus-apartments-to-one-event)
+Start the local app in Geoapify mode after applying migrations. Create an address trip to the Long Center, **701 W Riverside Dr, Austin, TX 78704**. Share the invite and register this roster. All addresses are in Austin, TX.
 
-Check that the live pickup estimate falls within Dana’s detour limit. The pickup detour is the driving time via the pickup minus the direct drive time, floored at zero. With two seats, expect two assignments and one pickup-stop charge. Save and reload. Reduce Dana to one seat and confirm the saved plan clears. Preview and save again to show one assignment, one unassigned rider, and one charge for the same stop. Use the estimate returned by Geoapify in the rehearsal. The earlier pilot used one rider. [Prior live pilot](docs/EVIDENCE.md#austin-and-seattle-live-pilot)
+| Person | Role | Address |
+| --- | --- | --- |
+| Dana | Driver, 2 seats | 2400 Nueces St, 78705 |
+| Eli | Driver, 2 seats | 2323 San Antonio St, 78705 |
+| Alex and Casey | Passengers | 505 W 22nd St, 78705 |
+| Jordan and Sam | Passengers | 2323 San Antonio St, 78705 |
+
+Use the same confirmed address result for each shared pickup, including Eli’s start and Jordan and Sam’s pickup. Generate a preview and review who is assigned, which pickup stops each car serves, and the live detour estimates. Check each proposed pairing against that driver’s per-passenger detour limit. Save and reload to confirm that the reviewed plan persists. [Prior live pilot](docs/EVIDENCE.md#austin-and-seattle-live-pilot)
 
 The earlier Austin and Seattle pilot records live in the original demo database. If that database is still intact, start the production server with `GROUPRIDE_ADDRESS_PROVIDER=off npm start` and open the trip URLs from the pilot evidence. A demo reset removes those trips. [Live pilot evidence](docs/EVIDENCE.md#austin-and-seattle-live-pilot)
 
@@ -245,4 +252,6 @@ GroupRide is a solo final project by Derick Lee. The [contribution record](docs/
 
 The final assignments require a runnable GitHub repository accessible to staff, a final slide deck PDF, and a live demonstration. Submit the repository URL to [Demo & Code](deliverables/DEMO-AND-CODE.md) and the final slide PDF to [Writeup](deliverables/WRITEUP.md) by the shared Canvas due date. Reserve one slot per team on the demo sign-up sheet. The final deck serves as the writeup.
 
-The [writeup PDF](deliverables/final-project-writeup.pdf) presents the Austin shared-pickup demo and matcher evidence at revision `6549eae`. See the [slide refresh checklist](deliverables/WRITEUP.md#refresh-the-slide-exports) before presenting the current app. The [W6 checklist](WORKPLAN.md#w6--clean-reproduction-and-submission) tracks the remaining course actions.
+The [ten-slide writeup PDF](deliverables/final-project-writeup.pdf) presents the Austin shared-pickup demo at revision `534cf7e`, illustrates how the app handles stale saves and retries, and walks through address matching before the Bellman–Ford example. Its decisions cover Preview locking and trip-local driving-time reuse. Its debugging story shows the earlier duplicate pickup charge and the regression check. The [W6 checklist](WORKPLAN.md#w6--clean-reproduction-and-submission) tracks the remaining course actions.
+
+The [presentation draft and technical reference](deliverables/presentation-draft.pdf) walks through the app at `58c9a61` with diagrams for the trip lifecycle, matching, and concurrent requests.

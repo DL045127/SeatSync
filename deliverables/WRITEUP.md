@@ -1,6 +1,6 @@
 # Final Project — Writeup
 
-**GroupRide is a solo project by Derick Lee (UT EID `dl37642`).** The [writeup PDF](final-project-writeup.pdf) presents a [live Austin shared-pickup demo](../README.md#rehearse-the-live-austin-presentation) and describes revision `6549eae`, including the [before-and-after matching check](../docs/EVIDENCE.md#before-and-after-contribution-check). Review the exported slides before submitting.
+**GroupRide is a solo project by Derick Lee (UT EID `dl37642`).** The [ten-slide PDF](final-project-writeup.pdf) presents a [live Austin shared-pickup demo](../README.md#rehearse-the-live-austin-presentation) at `534cf7e`. It includes a component diagram, a stale-save and retry example, and a walkthrough of address matching followed by a Bellman–Ford graph. It identifies the earlier revisions used for the [before-and-after matching check](../docs/EVIDENCE.md#before-and-after-contribution-check). Review the exported slides before submitting.
 
 Submit a short slide deck as a **PDF** to the Canvas **Writeup** assignment. Use the same slides to support the [live demo](DEMO-AND-CODE.md). For a pair, one partner submits and both names appear on the slides. The deck is the writeup. There is no separate written or Markdown report to submit.
 
@@ -21,11 +21,9 @@ Submit a short slide deck as a **PDF** to the Canvas **Writeup** assignment. Use
 
 ## Refresh the slide exports
 
-The writeup PDF and the [presentation draft](presentation-draft.pdf) are revision-specific exports. Check the revision stated on the slides. If presenting the current app, update the editable deck and re-export it after reviewing these differences:
+The [16-slide technical reference](presentation-draft.pdf) uses the documented application snapshot at `58c9a61`. It covers the organizer and guest flows, data model, matcher, draft edits, concurrency, and expiry. The driver form labels were clarified in `534cf7e`; the eligibility rule already applied per passenger at both revisions.
 
-- The contribution slides name Node 24. The current runtime is [Node 26.14.0](../README.md#setup-and-demonstration).
-- The draft’s database slide describes organizer workspaces. Current organizer access uses [private trip links](../docs/ARCHITECTURE-v2.md#current-organizer-access-and-reuse). Compatible previews reuse driving times within one trip. The guest pickup pass remains available.
-- The final slide calls manual moves future work. Organizers can now move riders, reopen saved plans in Preview, and toggle participants. A whole-route itinerary is still proposed. [Plan editing](../README.md#edit-plan-assignments) · [Whole-route proposal](../docs/ARCHITECTURE-v2.md#12-proposed-route-based-pickup-cost)
+The final writeup describes `534cf7e` and names [Node 26.14.0](../README.md#setup-and-demonstration). Decision 1 compares a short publication lock with holding the lock through computation and publication. Decision 2 covers trip-local driving-time reuse. The debugging story shows the duplicate pickup charge and its regression check. The deck also describes current [plan editing](../README.md#edit-plan-assignments) and the scope of the [whole-route proposal](../docs/ARCHITECTURE-v2.md#12-proposed-route-based-pickup-cost).
 
 Keep historical benchmark results tied to their tested revision and runtime. If the deck describes a newer checkout, update its revision citation and verify the linked evidence after re-export.
 

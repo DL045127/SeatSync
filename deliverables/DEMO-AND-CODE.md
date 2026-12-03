@@ -19,6 +19,8 @@
 
 ## Live demonstration
 
+The [final writeup](final-project-writeup.pdf) opens with the two-driver, four-passenger Austin scenario. The [live rehearsal guide](../README.md#rehearse-the-live-austin-presentation) lists the addresses and the Preview, Save, and reload steps. The [offline invitation demo](../README.md#run-the-invitation-demo) exercises the core workflow with fictional addresses and works without a provider key.
+
 - [x] Book **one slot per team**, about **20 minutes**, on the demo sign-up sheet. Include every teammate’s full name. The instructor and TA attend all demos. Derick Lee confirmed the solo booking.
 - [ ] Run the core workflow from known data and show its result.
 - [ ] Show a test that could catch a wrong result. Explain how you established the expected result.
