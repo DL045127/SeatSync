@@ -107,6 +107,16 @@ Before committing the UI work, the student asked Codex to include the plan typog
 
 Lint, typecheck, and `git diff --check` passed. Chromium on the production build with fictional API responses verified the pickup-card order, font sizes, no horizontal overflow, and the saved card after reload at 320px and 1024px. The database-backed address workflow was not rerun in this episode.
 
+## cross-spawn security update
+
+The student asked Codex to fix the critical finding reported by `npm ci`. The scope is updating ESLint’s transitive `cross-spawn` lockfile entry to the patched 7.x release and verifying the install, audit and lint. Student review is pending. [Upstream advisory](https://github.com/advisories/GHSA-ghv9-86vm-4v8m)
+
+Before the fix, `npm audit` reported one critical finding (CVE-2026-137199), and `npm explain cross-spawn` traced the locked `7.0.6` to ESLint. The targeted npm update selected `7.1.2`, within ESLint’s existing dependency range. The working diff over `20255ef` changes only that package’s version, tarball URL and integrity in the lockfile (blob `f51565bffeb6`). [Lockfile](../package-lock.json#L3534)
+
+On Node `24.22.3`, `npm ci` installed 405 packages and reported zero vulnerabilities, a separate `npm audit` exited 0 with zero vulnerabilities, `npm run lint` exited 0, and both `npm run test:setup` checks passed. The ESLint deprecation and two install-script notices still appeared. The checks covered installation and lint on macOS. Windows execution, the production build, and browser and database suites were outside this dependency check.
+
+Before committing on Node `26.14.0` over `b7d1392`, `npm ls cross-spawn --all` showed ESLint using `7.1.2`. The npm registry audit found zero vulnerabilities, lint passed, and both setup checks passed.
+
 ## Organizer interface refresh
 
 The student asked to make GroupRide look like a production application. This episode covers the trip creation form, organizer workspace, address picker, and their responsive layout and interaction states on the working diff over `7dc163f`. Verify existing browser workflows and inspect the layout at desktop and mobile widths. Student inspection is pending.
