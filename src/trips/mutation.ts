@@ -43,6 +43,7 @@ interface ReceiptRow {
 export interface AppliedResult {
   httpStatus: number;
   body: unknown;
+  createdTripId?: string;
 }
 
 export interface MutationRequest {
@@ -131,7 +132,7 @@ export interface KeyedMutationOptions<L> {
  * receipt and COMMIT. `makeRequestId` produces the per-attempt request id used
  * only in error bodies (never in the fingerprint).
  */
-export async function runKeyedMutation<L = undefined>(
+export async function runKeyedMutation<L extends { id: string } | undefined = undefined>(
   options: KeyedMutationOptions<L>,
 ): Promise<MutationResponse> {
   const { pool, request, lockTrip, work, makeRequestId } = options;
@@ -232,6 +233,7 @@ export async function runKeyedMutation<L = undefined>(
         outcome: "not_applied",
         httpStatus: terminal.httpStatus,
         responseJson: body,
+        tripId: locked?.id,
       });
       await fault("before-failure-commit", client);
       await commitOrClassify(client);
@@ -252,6 +254,7 @@ export async function runKeyedMutation<L = undefined>(
       outcome: "applied",
       httpStatus: applied.httpStatus,
       responseJson: applied.body,
+      tripId: locked?.id ?? applied.createdTripId,
     });
     await fault("before-success-commit", client);
     await commitOrClassify(client);
@@ -398,8 +401,10 @@ async function readReceipt(
   requestKey: string,
 ): Promise<ReceiptRow | undefined> {
   const result = await client.query<ReceiptRow>(
-    `SELECT request_key, request_fingerprint, outcome, http_status, response_json
-       FROM mutation_receipts WHERE request_key = $1`,
+    `SELECT request_key, request_fingerprint, outcome, http_status,
+            CASE WHEN trips.expires_at <= statement_timestamp() THEN NULL ELSE response_json END AS response_json
+       FROM mutation_receipts LEFT JOIN trips ON trips.id = mutation_receipts.trip_id
+       WHERE request_key = $1`,
     [requestKey],
   );
   return result.rows[0];
@@ -413,13 +418,14 @@ async function insertReceipt(
     outcome: "applied" | "not_applied";
     httpStatus: number;
     responseJson: unknown;
+    tripId?: string;
   },
 ): Promise<void> {
   await client.query(
     `INSERT INTO mutation_receipts
-       (request_key, request_fingerprint, outcome, http_status, response_json)
-     VALUES ($1, $2, $3, $4, $5::jsonb)`,
-    [r.requestKey, r.fingerprint, r.outcome, r.httpStatus, JSON.stringify(r.responseJson)],
+       (request_key, request_fingerprint, outcome, http_status, response_json, trip_id)
+     VALUES ($1, $2, $3, $4, $5::jsonb, $6)`,
+    [r.requestKey, r.fingerprint, r.outcome, r.httpStatus, JSON.stringify(r.responseJson), r.tripId ?? null],
   );
 }
 
@@ -446,6 +452,13 @@ function resolveReplay(
       },
     };
     return { httpStatus: 409, body, replayed: false };
+  }
+  if (existing.response_json === null) {
+    const body: ApiErrorBody = {
+      error: { code: "TRIP_EXPIRED", message: "This trip has expired.", requestId: makeRequestId() },
+      operation: { key: requestKey, outcome: "expired" },
+    };
+    return { httpStatus: 410, body, replayed: true };
   }
   return { httpStatus: existing.http_status, body: existing.response_json, replayed: true };
 }

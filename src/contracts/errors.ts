@@ -4,6 +4,7 @@
 export type ErrorCode =
   | "INVALID_INPUT"
   | "NOT_FOUND"
+  | "TRIP_EXPIRED"
   | "STALE_VERSION"
   | "IDEMPOTENCY_KEY_REUSED"
   | "ALGORITHM_CHANGED"
@@ -27,7 +28,7 @@ export type ErrorCode =
   | "INTERNAL_ERROR";
 
 /** The committed outcome of a keyed mutation, as reported to the client. */
-export type Outcome = "applied" | "not_applied" | "unknown";
+export type Outcome = "applied" | "not_applied" | "expired" | "unknown";
 
 export interface ApiErrorBody {
   error: {

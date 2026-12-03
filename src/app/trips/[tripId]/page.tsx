@@ -1,18 +1,19 @@
 "use client";
 
-import { Fragment, use, useCallback, useEffect, useReducer, useRef, useState, type DragEvent } from "react";
+import { Fragment, use, useCallback, useEffect, useReducer, useRef, useState, type DragEvent, type FormEvent } from "react";
 import {
   type PendingOperation,
   canCommit,
   initialState,
   tripReducer,
 } from "../reducer.ts";
-import { LIMITS, type PlanEdit, type PlanExclusions, type PlanParticipantChange, type PlanParticipantSelection } from "../../../contracts/index.ts";
+import { LIMITS, normalizeTripDetails, type PlanEdit, type PlanExclusions, type PlanParticipantChange, type PlanParticipantSelection } from "../../../contracts/index.ts";
 import { normalizeLabel } from "../../../contracts/normalize.ts";
 import type { StopCharge } from "../../../matching/types.ts";
 import { Attribution } from "../../locations/Attribution.tsx";
 import { LocationPicker, type Selection } from "../../locations/LocationPicker.tsx";
 import { type CostUnit, formatCost, formatSeconds, formatTotal } from "../format.ts";
+import { DepartureFields } from "../DepartureFields.tsx";
 import {
   type OperationResponse,
   claimSlot,
@@ -72,6 +73,8 @@ interface Snapshot {
   name: string;
   destinationLabel: string;
   departAt: string;
+  detailsVersion: number;
+  expiresAt?: string | null;
   version: number;
   status: "open" | "assigned" | "needs_rematch";
   planManuallyEdited?: boolean;
@@ -331,8 +334,10 @@ function TripDashboard({ tripId }: { tripId: string }) {
   const [planEditError, setPlanEditError] = useState<{ previewId: string; participantId?: string; message: string }>();
   const [reopenError, setReopenError] = useState<{ version: number; message: string }>();
   const [readError, setReadError] = useState(false);
+  const [tripUnavailable, setTripUnavailable] = useState(false);
+  const [editingTripVersion, setEditingTripVersion] = useState<number | null>(null);
   const [editing, setEditing] = useState<{ participant: Driver | Passenger; baseVersion: number } | null>(null);
-  const snapshot = state.snapshot as Snapshot | null;
+  const snapshot = tripUnavailable ? null : state.snapshot as Snapshot | null;
   const editParticipant = editing?.participant;
   const currentParticipant = editParticipant && snapshot
     ? ("seatCapacity" in editParticipant ? snapshot.drivers : snapshot.requests)
@@ -361,9 +366,13 @@ function TripDashboard({ tripId }: { tripId: string }) {
     dispatch({ type: "get/start" });
     try {
       const res = await fetch(`/api/trips/${tripId}`, { cache: "no-store", signal: AbortSignal.timeout(10_000) });
+      if (res.status === 404 && generation === readGenRef.current) setTripUnavailable(true);
       if (!res.ok) throw new Error("Trip read failed.");
       const body = (await res.json()) as Snapshot;
-      if (generation === readGenRef.current) setReadError(false);
+      if (generation === readGenRef.current) {
+        setReadError(false);
+        setTripUnavailable(false);
+      }
       dispatch({ type: "get/received", generation, snapshot: body });
     } catch {
       // ISSUE-023: a failed read must be visible and offer retry, not loop on
@@ -464,6 +473,9 @@ function TripDashboard({ tripId }: { tripId: string }) {
         clearPendingIfOwner(key); // release only a slot this key still owns
         if (res.ok) {
           dispatch({ type: "mutation/applied", key, mutationVersion: body.mutationVersion ?? 0 });
+          if (pending.method === "PATCH" && pending.canonicalRoute === `/api/trips/${tripId}`) {
+            setEditingTripVersion(null);
+          }
         } else if (res.status === 409 && body.error?.code === "ALGORITHM_CHANGED") {
           dispatch({ type: "mutation/notApplied", key });
           setMessage("This preview is out of date. Click Preview to create a fresh preview, then review it before saving.");
@@ -583,6 +595,25 @@ function TripDashboard({ tripId }: { tripId: string }) {
       canonicalRoute: `/api/trips/${tripId}/match/clear`,
       normalizedBody: { baseVersion: snapshot.version },
     });
+  }
+
+  async function saveTripDetails(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!snapshot || editingTripVersion !== snapshot.detailsVersion || state.pendingOperation) return;
+    const fields = new FormData(event.currentTarget);
+    let normalizedBody: ReturnType<typeof normalizeTripDetails>;
+    try {
+      normalizedBody = normalizeTripDetails({
+        baseDetailsVersion: editingTripVersion,
+        name: fields.get("name"),
+        departAt: fields.get("departAt"),
+      });
+    } catch {
+      setMessage("Enter a trip name and a valid departure time.");
+      return;
+    }
+    setMessage(null);
+    await sendMutation({ method: "PATCH", canonicalRoute: `/api/trips/${tripId}`, normalizedBody });
   }
 
   function registerDriver(name: string, zoneId: string, seatCapacity: number): void {
@@ -710,6 +741,39 @@ function TripDashboard({ tripId }: { tripId: string }) {
           </p>
         ) : null}
       </header>
+      {snapshot && (editingTripVersion === null ? (
+        <div><button type="button" disabled={!!pending || storageBlocked} onClick={() => {
+          setMessage(null);
+          setEditingTripVersion(snapshot.detailsVersion);
+        }}>Edit trip details</button></div>
+      ) : (
+        <form key={editingTripVersion} className="card create-form" onSubmit={saveTripDetails}>
+          <h2>Edit trip details</h2>
+          <label>Trip name<input name="name" required defaultValue={snapshot.name} /></label>
+          <DepartureFields initialDeparture={snapshot.departAt} />
+          {editingTripVersion !== snapshot.detailsVersion && (
+            <p role="status">Trip details changed in another session. Reload the details before editing again.</p>
+          )}
+          <div className="actions">
+            {editingTripVersion === snapshot.detailsVersion ? (
+              <button className="primary" type="submit" disabled={!!pending || storageBlocked}>Save trip details</button>
+            ) : (
+              <button type="button" disabled={!!pending} onClick={() => setEditingTripVersion(snapshot.detailsVersion)}>Reload trip details</button>
+            )}
+            <button type="button" disabled={!!pending} onClick={() => setEditingTripVersion(null)}>Cancel</button>
+          </div>
+        </form>
+      ))}
+      {snapshot?.expiresAt && (
+        <p className="trip-context">
+          <span>Trip data expires <time dateTime={snapshot.expiresAt}>{departureFormat.format(new Date(snapshot.expiresAt))} UTC</time></span>
+          <button type="button" disabled={!!pending || storageBlocked} onClick={() => void sendMutation({
+            method: "POST",
+            canonicalRoute: `/api/trips/${tripId}/expiry`,
+            normalizedBody: {},
+          })}>Extend by 24 hours</button>
+        </p>
+      )}
       {storageBlocked ? <p role="alert">Session storage unavailable: mutations are blocked.</p> : null}
       {readError ? (
         <section className="notice">

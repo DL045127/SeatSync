@@ -57,6 +57,12 @@ To open the app against your demo database, run `npm start` after building or us
 
 Create a trip from the home page and bookmark its private organizer URL. You can use it in a fresh browser on the same reachable server. New trips use the same link-based organizer access as existing trips, and the browser needs no organizer account or session cookie.
 
+Select **Edit trip details** on the organizer dashboard to change the name or departure. The existing invite shows the new details when reopened, and saved rides stay assigned. A later departure extends the deletion deadline to at least 24 hours after the new departure. Earlier departures leave the deadline in place, and any longer extension is preserved.
+
+New trips expire 24 hours after departure. If the departure has already passed at creation, the trip gets 24 hours from creation. The organizer dashboard shows the deletion time in UTC and offers **Extend by 24 hours** while the trip is active. Existing trips and the seeded starter trip keep their prior retention.
+
+At expiry, the organizer and invite links stop serving trip data. The running app sweeps expired trips at startup and about once a minute. It deletes the roster, locations, previews, routing evidence and saved assignments. Same-key retries receive an expiry response. An optional remembered pickup has its own retention period, and any separately managed backups follow their own policy. Apply `npm run db:migrate` to the existing local database before starting this build.
+
 API callers can post directly to `/api/trips` with an `Idempotency-Key` UUID. If creation's outcome is uncertain, retry with the original key and body.
 
 ### Share a trip invitation

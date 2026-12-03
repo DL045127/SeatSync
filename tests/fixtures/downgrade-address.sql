@@ -1,6 +1,9 @@
--- Test-only: undo migrations 002 through 012 so the upgrade test can re-apply the
+-- Test-only: undo migrations 002 through 014 so the upgrade test can re-apply the
 -- migrations over retained W6-shaped rows.
 -- Never run by the application.
+DROP FUNCTION public.purge_expired_trips();
+ALTER TABLE mutation_receipts DROP COLUMN trip_id;
+ALTER TABLE trips DROP COLUMN expires_at, DROP COLUMN details_version;
 ALTER TABLE match_previews
   DROP COLUMN selection_key,
   ADD CONSTRAINT match_previews_trip_id_base_version_algorithm_version_key

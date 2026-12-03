@@ -53,7 +53,11 @@ function statusMessage(status: GuestTripStatus, role: Registration["role"]): str
     : `The saved plan assigns you ${status.assignedCount} passengers.`;
 }
 
-export function JoinForm({ inviteId, mode }: { inviteId: string; mode: "zone" | "address" }) {
+export function JoinForm({ inviteId, mode, unavailable = false }: {
+  inviteId: string;
+  mode: "zone" | "address";
+  unavailable?: boolean;
+}) {
   const [role, setRole] = useState<"drivers" | "requests">("requests");
   const [address, setAddress] = useState<Selection | null>(null);
   const [guestPass, setGuestPass] = useState<GuestPass | null>(null);
@@ -92,7 +96,7 @@ export function JoinForm({ inviteId, mode }: { inviteId: string; mode: "zone" | 
   }, [route]);
 
   useEffect(() => {
-    if (!joined) return;
+    if (!joined || unavailable) return;
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]);
     void (async () => {
@@ -112,7 +116,7 @@ export function JoinForm({ inviteId, mode }: { inviteId: string; mode: "zone" | 
       }
     })();
     return () => controller.abort();
-  }, [joined, route, statusAttempt, visiblePending]);
+  }, [joined, route, statusAttempt, unavailable, visiblePending]);
 
   useEffect(() => {
     if (mode !== "address") return;
@@ -379,6 +383,8 @@ export function JoinForm({ inviteId, mode }: { inviteId: string; mode: "zone" | 
       </section>
     );
   }
+
+  if (unavailable) return error ? <p role="alert">{error}</p> : null;
 
   if (joined && typeof status === "object" && status?.state === "left") {
     return <section className="card notice"><h2>You left the trip</h2>{passControls}{passNotice && <p role="status">{passNotice}</p>}</section>;

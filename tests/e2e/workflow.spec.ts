@@ -31,6 +31,28 @@ test("a newly created trip replaces the loading screen after its initial read", 
   expect(reads).toBe(1);
 });
 
+test("the organizer can see and extend the trip deletion time", async ({ page }) => {
+  await createTrip(page, "Trip retention");
+  const expiry = page.getByText("Trip data expires").locator("time");
+  const original = await expiry.getAttribute("datetime");
+  expect(original).toBeTruthy();
+  await page.getByRole("button", { name: "Extend by 24 hours" }).click();
+  await expect(expiry).toHaveAttribute("datetime", new Date(Date.parse(original!) + 86_400_000).toISOString());
+  await expect(page.getByTestId("trip-status")).toHaveAttribute("data-version", "0");
+});
+
+test("the organizer can rename and reschedule a trip", async ({ page }) => {
+  await createTrip(page, "Original departure");
+  await page.getByRole("button", { name: "Edit trip details" }).click();
+  await expect(page.getByLabel("Trip name")).toHaveValue("Original departure");
+  await page.getByLabel("Trip name").fill("Later departure");
+  await fillDeparture(page, "2030-04-03", "10:15", "UTC");
+  await page.getByRole("button", { name: "Save trip details" }).click();
+  await expect(page.getByRole("heading", { name: "Later departure" })).toBeVisible();
+  await expect(page.locator(".page-heading time")).toHaveAttribute("datetime", "2030-04-03T10:15:00.000Z");
+  await expect(page.getByText("Trip data expires").locator("time")).toHaveAttribute("datetime", "2030-04-04T10:15:00.000Z");
+});
+
 test("a private organizer link works in a fresh browser without a workspace", async ({ page, browser }) => {
   const workspaceRequests: string[] = [];
   page.on("request", request => {
@@ -629,7 +651,7 @@ test("departure handles daylight-saving gaps and sends the selected UTC instant"
   await page.getByRole("button", { name: "Create trip" }).click();
   await page.waitForURL(/\/trips\/[0-9a-f-]+$/);
   expect(departures).toEqual(["2026-11-01T07:30:00.000Z"]);
-  await expect(page.locator("time")).toHaveAttribute("datetime", "2026-11-01T07:30:00.000Z");
+  await expect(page.locator(".page-heading time")).toHaveAttribute("datetime", "2026-11-01T07:30:00.000Z");
 });
 
 test("WF-2: editing available seats clears the plan and rematch saves a valid replacement", async ({ page }) => {

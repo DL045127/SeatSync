@@ -248,7 +248,8 @@ export async function searchLocations(
       const generation = await readGeneration(client);
       if (request.tripId === null) return { generation, bias: undefined };
       const trip = (await client.query<{ location_mode: string; venue_location: unknown }>(
-        `SELECT location_mode, venue_location FROM trips WHERE ${inviteId === undefined ? "id" : "invite_id"} = $1`,
+        `SELECT location_mode, venue_location FROM trips WHERE ${inviteId === undefined ? "id" : "invite_id"} = $1
+         AND (expires_at IS NULL OR expires_at > statement_timestamp())`,
         [request.tripId],
       )).rows[0];
       if (!trip) throw new TerminalBusinessError(404, "NOT_FOUND", "Trip not found.");

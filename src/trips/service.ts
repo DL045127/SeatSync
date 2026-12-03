@@ -14,6 +14,7 @@ import {
   normalizeAddDriver,
   normalizeAddRequest,
   normalizePlanVersion,
+  normalizeTripDetails,
   normalizeCreateTrip,
   normalizeEditDriver,
   normalizeEditRequest,
@@ -69,6 +70,8 @@ export interface TripSnapshot {
   name: string;
   destinationLabel: string;
   departAt: string;
+  expiresAt: string | null;
+  detailsVersion: number;
   locationMode: "zone" | "address";
   /** Unit of every cost on this dashboard: zone cost, or estimated extra driving seconds. */
   costUnit: "zone_cost" | "detour_seconds";
@@ -227,6 +230,8 @@ function toSnapshot(
     name: trip.name,
     destinationLabel: trip.destination_label,
     departAt: trip.depart_at,
+    expiresAt: trip.expires_at?.toISOString() ?? null,
+    detailsVersion: trip.details_version,
     locationMode: trip.location_mode,
     costUnit: trip.location_mode === "address" ? "detour_seconds" : "zone_cost",
     venue: trip.location_mode === "address" ? viewOf(trip.venue_location) : null,
@@ -301,6 +306,7 @@ export function createTrip(
       }
       return {
         httpStatus: 201,
+        createdTripId: trip.id,
         body: {
           id: trip.id,
           mutationVersion: trip.version,
@@ -603,6 +609,45 @@ export async function editRequest(
 }
 
 export { editRequest as withdrawRequest };
+
+export function editTripDetails(pool: Pool, tripIdRaw: string, requestKey: string, rawBody: unknown): Promise<MutationResponse> {
+  const tripId = normalizeUuid(tripIdRaw);
+  const key = normalizeUuid(requestKey);
+  const body = normalizeTripDetails(rawBody);
+  return runKeyedMutation({
+    pool,
+    request: { requestKey: key, method: "PATCH", canonicalRoute: `/api/trips/${tripId}`, normalizedBody: body },
+    lockTrip: client => lockTripOr404(client, tripId),
+    work: async ({ client, locked: trip }) => {
+      if (trip.details_version !== body.baseDetailsVersion) {
+        throw new TerminalBusinessError(409, "STALE_VERSION", "Trip details changed. Review the latest details before saving.",
+          { currentVersion: trip.version });
+      }
+      if (trip.name !== body.name || new Date(trip.depart_at).toISOString() !== body.departAt) {
+        await repo.updateTripDetails(client, trip.id, body.name, body.departAt);
+      }
+      return appliedRoster(key, 200, { mutationVersion: trip.version });
+    },
+    makeRequestId: requestId,
+  });
+}
+
+export function extendTripExpiry(pool: Pool, tripIdRaw: string, requestKey: string): Promise<MutationResponse> {
+  const tripId = normalizeUuid(tripIdRaw);
+  const key = normalizeUuid(requestKey);
+  return runKeyedMutation({
+    pool,
+    request: { requestKey: key, method: "POST", canonicalRoute: `/api/trips/${tripId}/expiry`, normalizedBody: {} },
+    lockTrip: client => lockTripOr404(client, tripId),
+    work: async ({ client, locked: trip }) => {
+      if (!trip.expires_at || !await repo.extendTripExpiry(client, trip.id)) {
+        throw new TerminalBusinessError(404, "NOT_FOUND", "This trip has no expiry to extend.");
+      }
+      return appliedRoster(key, 200, { mutationVersion: trip.version });
+    },
+    makeRequestId: requestId,
+  });
+}
 
 export function clearPlan(pool: Pool, tripIdRaw: string, requestKey: string, rawBody: unknown): Promise<MutationResponse> {
   const tripId = normalizeUuid(tripIdRaw);

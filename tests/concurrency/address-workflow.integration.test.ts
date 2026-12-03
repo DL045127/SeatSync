@@ -1,5 +1,5 @@
 import { publishPlanEdit, publishPlanParticipantChange, publishSavedPlanPreview, publishPreview } from "../../src/trips/preview.ts";
-import { getTripSnapshot, addRequest, editDriver } from "../../src/trips/service.ts";
+import { getTripSnapshot, getTripInvitation, addRequest, createTrip, editDriver, editTripDetails, extendTripExpiry } from "../../src/trips/service.ts";
 // Address workflow through real PostgreSQL (L-02/L-03 backend): create → register
 // → preview → commit → reload, with expected answers derived BY HAND from the
 // catalog's directed seconds in data/fixture-places.json:
@@ -15,6 +15,7 @@ import type { Pool } from "pg";
 import { createPool } from "../../src/db/pool.ts";
 import { searchLocations } from "../../src/locations/selection-service.ts";
 import { commitPreview } from "../../src/trips/commit.ts";
+import { purgeExpiredTrips } from "../../src/trips/expiry.ts";
 import { __setFaultHook } from "../../src/trips/mutation.ts";
 import {
   APP,
@@ -24,6 +25,7 @@ import {
   registerDriver,
   registerPassenger,
   resetTestDatabase,
+  tokenFor,
   useFixtureEnvironment,
   type FixtureEnv,
 } from "./helpers/address.ts";
@@ -47,6 +49,82 @@ afterEach(async () => {
 
 const nameOf = (snapshot: NonNullable<Awaited<ReturnType<typeof getTripSnapshot>>>, id: string) =>
   [...snapshot.drivers, ...snapshot.requests].find((m) => m.id === id)?.name;
+
+test("rescheduling updates the invite and expiry and preserves the original saved address plan", async () => {
+  const tripId = await createAddressTrip(pool);
+  await registerDriver(pool, tripId, "Dana", "Driver Start Delta", 1);
+  await registerPassenger(pool, tripId, "Alex", "Pickup Alpha");
+  const { body: { previewId } } = await publishPreview(pool, tripId);
+  expect((await commitPreview(pool, tripId, key(), { previewId })).httpStatus).toBe(200);
+  const before = (await getTripSnapshot(pool, tripId))!;
+  const departAt = new Date(Date.parse(before.expiresAt!) + 86_400_000).toISOString();
+  const edit = { baseDetailsVersion: before.detailsVersion, name: "Rescheduled carpool", departAt };
+  const editKey = key();
+  const edited = await editTripDetails(pool, tripId, editKey, edit);
+  expect(edited.httpStatus).toBe(200);
+  expect((await editTripDetails(pool, tripId, editKey, edit)).body).toEqual(edited.body);
+  expect((await editTripDetails(pool, tripId, key(), { ...edit, name: "Stale overwrite" })).httpStatus).toBe(409);
+  const after = (await getTripSnapshot(pool, tripId))!;
+  expect(after).toMatchObject({ name: edit.name, detailsVersion: 1, expiresAt: new Date(Date.parse(departAt) + 86_400_000).toISOString(),
+    version: before.version, planVersion: before.planVersion, assignments: before.assignments, committedPreviewId: previewId });
+  expect(await getTripInvitation(pool, before.inviteId)).toMatchObject({ name: edit.name, departAt });
+  expect((await publishSavedPlanPreview(pool, tripId, { baseVersion: after.version })).body.reopened).toBe(true);
+
+  await extendTripExpiry(pool, tripId, key());
+  const extended = (await getTripSnapshot(pool, tripId))!;
+  const later = new Date(Date.parse(departAt) + 3_600_000).toISOString();
+  expect((await editTripDetails(pool, tripId, key(), { ...edit, baseDetailsVersion: 1, departAt: later })).httpStatus).toBe(200);
+  expect((await getTripSnapshot(pool, tripId))?.expiresAt).toBe(extended.expiresAt);
+  expect(await purgeExpiredTrips(pool)).toBe(0);
+});
+
+test("trip expiry hides data at the deadline, purges related rows and redacts retry receipts", async () => {
+  const departAt = new Date(Date.now() + 3_600_000).toISOString();
+  const creation = { name: "Expiry trip", departAt, locationMode: "address",
+    venueSelectionToken: await tokenFor(pool, "Event Hall", "venue") };
+  const createKey = key();
+  const created = await createTrip(pool, createKey, creation);
+  const tripId = (created.body as { id: string }).id;
+  const initial = (await getTripSnapshot(pool, tripId))!;
+  const expiry = Date.parse(departAt) + 86_400_000;
+  expect(initial.expiresAt).toBe(new Date(expiry).toISOString());
+  await registerDriver(pool, tripId, "Dana", "Driver Start Delta", 1);
+  const { body: { suggestions } } = await searchLocations(
+    pool, { query: "Pickup Alpha", purpose: "pickup" }, undefined, undefined, initial.inviteId,
+  );
+  const pickupSelectionToken = suggestions.find(item => item.label === "GROUPRIDE FIXTURE — Pickup Alpha")?.token;
+  expect(pickupSelectionToken).toBeTruthy();
+  const guestKey = key();
+  const guest = { name: "Guest", pickupSelectionToken };
+  expect((await addRequest(pool, initial.inviteId, guestKey, guest, true)).body).toMatchObject({ leaveToken: expect.any(String) });
+  const { body: { previewId } } = await publishPreview(pool, tripId);
+  expect((await commitPreview(pool, tripId, key(), { previewId })).httpStatus).toBe(200);
+  const extensionKey = key();
+  const extended = await extendTripExpiry(pool, tripId, extensionKey);
+  expect(extended.httpStatus).toBe(200);
+  expect((await extendTripExpiry(pool, tripId, extensionKey)).body).toEqual(extended.body);
+  expect(await getTripSnapshot(pool, tripId)).toMatchObject({ status: "assigned", expiresAt: new Date(expiry + 86_400_000).toISOString() });
+
+  await admin.query("UPDATE trips SET expires_at = now() - interval '1 second' WHERE id = $1", [tripId]);
+  expect(await getTripSnapshot(pool, tripId)).toBeUndefined();
+  expect(await getTripInvitation(pool, initial.inviteId)).toBeUndefined();
+  expect((await extendTripExpiry(pool, tripId, key())).httpStatus).toBe(404);
+  expect(await addRequest(pool, initial.inviteId, guestKey, guest, true)).toMatchObject({
+    httpStatus: 410, body: { operation: { key: guestKey, outcome: "expired" } },
+  });
+  expect(await purgeExpiredTrips(pool)).toBe(1);
+  expect(await purgeExpiredTrips(pool)).toBe(0);
+  for (const table of ["drivers", "ride_requests", "assignments", "match_previews", "participant_location_history"]) {
+    expect((await admin.query(`SELECT 1 FROM ${table} WHERE trip_id = $1`, [tripId])).rowCount).toBe(0);
+  }
+  expect((await admin.query("SELECT id FROM trips")).rows).toHaveLength(1); // Legacy demo seed survives.
+  expect((await admin.query("SELECT trip_id, response_json FROM mutation_receipts WHERE request_key = ANY($1)",
+    [[createKey, guestKey]])).rows).toEqual([{ trip_id: null, response_json: null }, { trip_id: null, response_json: null }]);
+  expect(await createTrip(pool, createKey, creation)).toMatchObject({
+    httpStatus: 410, body: { error: { code: "TRIP_EXPIRED" }, operation: { key: createKey, outcome: "expired" } },
+  });
+  expect((await createTrip(pool, createKey, { ...creation, name: "Different request" })).httpStatus).toBe(409);
+});
 
 test("participant toggles rematch shared pickups offline and saved exclusions survive edits and reopening", async () => {
   const tripId = await createAddressTrip(pool);

@@ -24,6 +24,7 @@ export interface PendingOperation {
 export interface TripSnapshotView {
   id: string;
   version: number;
+  detailsVersion?: number;
   status: "open" | "assigned" | "needs_rematch";
   // The component carries the full snapshot.
   [key: string]: unknown;
@@ -162,7 +163,8 @@ function reduceTrip(state: TripState, action: TripAction): TripState {
       const floor = raiseFloor(state, action.snapshot.version);
       const dataAcceptable =
         action.generation === state.readGeneration &&
-        action.snapshot.version >= state.highestObservedVersion;
+        action.snapshot.version >= state.highestObservedVersion &&
+        (action.snapshot.detailsVersion ?? 0) >= (state.snapshot?.detailsVersion ?? 0);
       const nextSnapshot = dataAcceptable ? action.snapshot : state.snapshot;
       const { snapshot, preview } = reconcile(floor, nextSnapshot, state.preview);
       return {

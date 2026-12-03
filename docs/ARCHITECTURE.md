@@ -85,7 +85,15 @@ This is the contract for future migrations. Fields are required unless marked nu
 | `assignments` | `trip_id`, `request_id`, `driver_id`, integer `pickup_cost` checked 0–10,000, `committed_version`; PK `(trip_id, request_id)`; composite FKs to requests/drivers using `(trip_id, entity_id)` |
 | `mutation_receipts` | UUID `request_key` PK globally; `request_fingerprint`; `outcome` checked to `applied` / `not_applied`; original `http_status`, `response_json`, `created_at`; no trip FK, so a failed creation can have a receipt without creating a trip |
 
-Add `(trip_id, active)` roster indexes and `(trip_id, driver_id)` for assignments. Composite FKs prevent cross-trip assignments. Add the same-trip FK from `(trips.id, committed_preview_id)` to `(match_previews.trip_id, id)` after creating both tables. Trip deletion is maintenance-only; migrations specify cascading cleanup of trip-owned rows. No runtime preview deletion/expiry job is needed: retain immutable previews and receipts until offline demo reset, which explicitly clears the global receipt table too. [PostgreSQL constraints](https://www.postgresql.org/docs/18/ddl-constraints.html)
+Add `(trip_id, active)` roster indexes and `(trip_id, driver_id)` for assignments. Composite FKs prevent cross-trip assignments. Add the same-trip FK from `(trips.id, committed_preview_id)` to `(match_previews.trip_id, id)` after creating both tables. Trip-owned rows cascade on deletion. [PostgreSQL constraints](https://www.postgresql.org/docs/18/ddl-constraints.html)
+
+### Trip expiry
+
+Migration 013 adds a nullable expiry timestamp. New trips created by the application default to 24 hours after departure, or 24 hours after creation if the departure has passed. Existing and seeded trips retain a null expiry. The organizer can extend a live deadline by 24 hours using the same keyed mutation protocol. Extension holds the trip lock and preserves plan validity and the roster version.
+
+Migration 014 adds a trip details revision independent of the matching version. A name or departure edit compares this revision under the trip lock and increments it for an effective change. Moving departure later raises any existing deletion deadline to at least 24 hours after the new departure. Earlier departures preserve the deadline, and legacy null deadlines remain null. This edit preserves the committed preview, assignments, roster version and invite ID.
+
+Organizer, invite and scoped search reads reject expired trips. The application sweeps on startup and at one-minute intervals while it runs. The sweep holds the shared dataset lock, uses the migration's narrowly scoped database function, and claims up to 100 expired trip rows using `FOR UPDATE SKIP LOCKED`. It removes trip-owned rows and clears associated receipt bodies and trip IDs in the same transaction. A receipt keeps its key and fingerprint to prevent replay from recreating a deleted trip. A matching key receives `410 TRIP_EXPIRED` with the terminal `expired` outcome. A different fingerprint still conflicts. Separately opted-in guest pickup passes retain their own lifecycle.
 
 ### Seeded data lifetime
 
@@ -121,12 +129,13 @@ An empty optimal plan may be committed: `assigned` means a computation was saved
 
 ### API contract
 
-Use JSON route handlers. Creation, roster mutations, and commit require `Idempotency-Key: <UUID>`; preview does not because it has a natural cache key. Success returns resource IDs, `mutationVersion`, and `operation: { key, outcome: "applied" }`; creation/registration use `201`, other mutations `200`. Preview returns `200` without mutation metadata.
+Use JSON route handlers. Creation, trip-detail and roster mutations, and commit require `Idempotency-Key: <UUID>`; preview does not because it has a natural cache key. Success returns resource IDs where applicable, `mutationVersion`, and `operation: { key, outcome: "applied" }`; creation/registration use `201`, other mutations `200`. Preview returns `200` without mutation metadata.
 
 | Method and route | Body | Behavior |
 |---|---|---|
 | `POST /api/trips` | `{ name, destinationLabel, departAt }` | Create trip; identical create-key replay returns original trip ID and mutation version 0 |
 | `GET /api/trips/:id` | None | Consistent trip/version/status, active/inactive roster, committed assignments and derived totals |
+| `PATCH /api/trips/:id` | `{ baseDetailsVersion, name, departAt }` | Update organizer-editable details and any required expiry extension in a keyed transaction |
 | `POST /api/trips/:id/drivers` | `{ name, zoneId, seatCapacity }` | Append driver within record limit |
 | `POST /api/trips/:id/requests` | `{ name, zoneId }` | Append passenger within record limit |
 | `PATCH /api/trips/:id/drivers/:driverId` | `{ baseVersion, details: { name, zoneId, seatCapacity } }`, `{ baseVersion, seatCapacity }` or `{ baseVersion, active: false }` | Edit or cancel a driver at the current version |
@@ -137,6 +146,7 @@ Use JSON route handlers. Creation, roster mutations, and commit require `Idempot
 | `POST /api/trips/:id/match/participants` | `{ baseVersion, exclusions: { driverIds, passengerIds } }` or `{ baseVersion, previewId, role, participantId, excluded }` | Create a filtered first preview or rematch the current draft with one change |
 | `POST /api/trips/:id/match/commit` | `{ previewId }` | Commit that stored preview if its version and algorithm remain current |
 | `POST /api/trips/:id/match/clear` | `{ baseVersion }` | Clear the saved assignment plan at the current version |
+| `POST /api/trips/:id/expiry` | `{}` | Extend a live deletion deadline by 24 hours |
 
 Details edits update an active registration in place under the trip lock and use the same receipts and whole-plan invalidation as other roster changes. A details submission equal to the stored registration succeeds without changing its version or invalidating its saved plan.
 
@@ -144,7 +154,7 @@ The app reads the fixed zone catalog locally from [data/zones.json](../data/zone
 
 A zone `MatchingResult` is `{ assignments: [{ passengerId, driverId, cost }], unassignedPassengerIds, matchedCount, totalCost }`. Commit uses the reviewed result stored in the `optimal` field. Commit accepts only the immutable preview ID.
 
-Errors use `{ error: { code, message, requestId, currentVersion?, fields? }, operation?: { key, outcome: "not_applied" | "unknown" } }`. A matching `not_applied` outcome is returned only after its terminal receipt is durably committed. HTTP status alone does not establish whether a logical operation is finished.
+Errors use `{ error: { code, message, requestId, currentVersion?, fields? }, operation?: { key, outcome: "not_applied" | "expired" | "unknown" } }`. A matching `not_applied` outcome is returned only after its terminal receipt is durably committed. The `expired` outcome resolves the key without disclosing its earlier result. HTTP status alone does not establish whether a logical operation is finished.
 
 | Status/code | Contract |
 |---|---|
@@ -153,6 +163,7 @@ Errors use `{ error: { code, message, requestId, currentVersion?, fields? }, ope
 | `409 STALE_VERSION` | Input version changed; refresh and review a new preview/edit |
 | `409 IDEMPOTENCY_KEY_REUSED` | Existing terminal receipt has a different normalized request; do not overwrite it or claim that the original operation was not applied |
 | `409 ALGORITHM_CHANGED` | Preview generated by a superseded algorithm; create a new preview |
+| `410 TRIP_EXPIRED` | Same-key retry targets an expired trip; the earlier receipt payload is unavailable |
 | `422 ROSTER_LIMIT` / `RESOURCE_INACTIVE` | Record cap reached or capacity edit targets a canceled driver |
 | `503 DATABASE_BUSY` / `DATABASE_UNAVAILABLE` | Database timeout/outage; retry the same operation key |
 | `503 OUTCOME_UNKNOWN` | Connection failed while commit outcome was uncertain; same-key replay resolves it |

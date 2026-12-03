@@ -168,6 +168,21 @@ export function normalizePlanVersion(raw: unknown): { baseVersion: number } {
   return planVersionSchema.parse(raw);
 }
 
+const tripDetailsSchema = z.object({
+  baseDetailsVersion: versionInt,
+  name: z.string(),
+  departAt: z.string(),
+}).strict();
+
+export function normalizeTripDetails(raw: unknown) {
+  const parsed = tripDetailsSchema.parse(raw);
+  return {
+    baseDetailsVersion: parsed.baseDetailsVersion,
+    name: normalizeLabel(parsed.name, LIMITS.tripNameCodePoints),
+    departAt: normalizeTimestamp(parsed.departAt),
+  };
+}
+
 export interface NormalizedZoneCreateTrip {
   name: string;
   destinationLabel: string;

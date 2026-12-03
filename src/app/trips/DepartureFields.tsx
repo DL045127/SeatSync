@@ -18,11 +18,12 @@ const otherZones = (Intl.supportedValuesOf?.("timeZone") ?? [])
 const emptyZones: string[] = [];
 const subscribe = () => () => {};
 
-export function DepartureFields() {
+export function DepartureFields({ initialDeparture = "" }: { initialDeparture?: string } = {}) {
   const zones = useSyncExternalStore(subscribe, () => otherZones, () => emptyZones);
-  const [date, setDate] = useState("");
-  const [time, setTime] = useState("");
-  const [zone, setZone] = useState("");
+  const [original, setOriginal] = useState(initialDeparture);
+  const [date, setDate] = useState(() => initialDeparture.slice(0, 10));
+  const [time, setTime] = useState(() => initialDeparture.slice(11, 16));
+  const [zone, setZone] = useState(() => initialDeparture ? "UTC" : "");
   const [choice, setChoice] = useState("");
   const instants = useMemo(() => {
     try {
@@ -32,10 +33,10 @@ export function DepartureFields() {
     }
   }, [date, time, zone]);
   const complete = !!date && !!time && !!zone;
-  const resolved = instants.length === 1 ? instants[0] : choice;
+  const resolved = original || (instants.length === 1 ? instants[0] : choice);
 
   return (
-    <fieldset className="departure-fields">
+    <fieldset className="departure-fields" onChange={() => setOriginal("")}>
       <legend>Departure</legend>
       <div className="departure-clock">
         <label>Date<input type="date" value={date} required onChange={e => { setDate(e.target.value); setChoice(""); }} /></label>

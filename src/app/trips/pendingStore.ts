@@ -72,7 +72,7 @@ export interface OperationResponse {
  * The single receipt check used by BOTH pages (ISSUE-022). A pending operation
  * is resolved (and its storage slot cleared) ONLY when the response carries a
  * receipt-backed terminal outcome for the SAME key: `operation.key === sentKey`
- * and `operation.outcome` is `applied` or `not_applied`. Everything else —
+ * and `operation.outcome` is `applied`, `not_applied` or `expired`. Everything else —
  * a 503, an `unknown` outcome, missing metadata (incl. a bare 500 or a
  * key-reuse 409), a mismatched key, or a network error — retains the exact
  * operation for same-key retry.
@@ -81,7 +81,7 @@ export function isTerminalForKey(sentKey: string, body: OperationResponse): bool
   const op = body.operation;
   if (!op || op.key === undefined) return false;
   if (op.key.toLowerCase() !== sentKey.toLowerCase()) return false;
-  return op.outcome === "applied" || op.outcome === "not_applied";
+  return op.outcome === "applied" || op.outcome === "not_applied" || op.outcome === "expired";
 }
 
 /** Whether sessionStorage can be written at all (SSR returns true optimistically). */

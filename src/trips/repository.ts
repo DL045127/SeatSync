@@ -22,6 +22,8 @@ export interface TripRow {
   name: string;
   destination_label: string;
   depart_at: string;
+  expires_at: Date | null;
+  details_version: number;
   status: "open" | "assigned" | "needs_rematch";
   version: number;
   plan_version: number | null;
@@ -57,7 +59,7 @@ export interface RequestRow {
   location_history_since: number;
 }
 
-const TRIP_COLUMNS = `id, invite_id, name, destination_label, depart_at, status, version,
+const TRIP_COLUMNS = `id, invite_id, name, destination_label, depart_at, expires_at, details_version, status, version,
             plan_version, committed_preview_id, algorithm_version, committed_at,
             location_mode, venue_location`;
 const DRIVER_COLUMNS = `id, trip_id, zone_id, name, seat_capacity, active,
@@ -71,7 +73,9 @@ export async function lockTrip(
   byInvite = false,
 ): Promise<TripRow | undefined> {
   const result = await client.query<TripRow>(
-    `SELECT ${TRIP_COLUMNS} FROM trips WHERE ${byInvite ? "invite_id" : "id"} = $1 FOR UPDATE`,
+    `WITH locked AS MATERIALIZED (
+       SELECT ${TRIP_COLUMNS} FROM trips WHERE ${byInvite ? "invite_id" : "id"} = $1 FOR UPDATE
+     ) SELECT * FROM locked WHERE expires_at IS NULL OR expires_at > clock_timestamp()`,
     [tripId],
   );
   return result.rows[0];
@@ -84,7 +88,8 @@ export async function readTrip(
   byInvite = false,
 ): Promise<TripRow | undefined> {
   const result = await client.query<TripRow>(
-    `SELECT ${TRIP_COLUMNS} FROM trips WHERE ${byInvite ? "invite_id" : "id"} = $1`,
+    `SELECT ${TRIP_COLUMNS} FROM trips WHERE ${byInvite ? "invite_id" : "id"} = $1
+     AND (expires_at IS NULL OR expires_at > statement_timestamp())`,
     [tripId],
   );
   return result.rows[0];
@@ -102,8 +107,8 @@ export async function insertTrip(
 ): Promise<TripRow> {
   const address = trip.venueLocation !== undefined;
   const result = await client.query<TripRow>(
-    `INSERT INTO trips (name, destination_label, depart_at, location_mode, venue_location)
-     VALUES ($1, $2, $3, $4, $5::jsonb)
+    `INSERT INTO trips (name, destination_label, depart_at, location_mode, venue_location, expires_at)
+     VALUES ($1, $2, $3, $4, $5::jsonb, GREATEST($3::timestamptz, statement_timestamp()) + interval '24 hours')
      RETURNING ${TRIP_COLUMNS}`,
     [
       trip.name,
@@ -114,6 +119,24 @@ export async function insertTrip(
     ],
   );
   return result.rows[0];
+}
+
+export async function extendTripExpiry(client: PoolClient, tripId: string): Promise<boolean> {
+  const result = await client.query(
+    `UPDATE trips SET expires_at = expires_at + interval '24 hours'
+     WHERE id = $1 AND expires_at > clock_timestamp()`, [tripId],
+  );
+  return result.rowCount === 1;
+}
+
+export async function updateTripDetails(client: PoolClient, tripId: string, name: string, departAt: string): Promise<void> {
+  await client.query(
+    `UPDATE trips SET name = $2, depart_at = $3,
+       expires_at = CASE WHEN expires_at IS NOT NULL AND $3::timestamptz > depart_at
+         THEN GREATEST(expires_at, $3::timestamptz + interval '24 hours') ELSE expires_at END,
+       details_version = details_version + 1
+     WHERE id = $1`, [tripId, name, departAt],
+  );
 }
 
 export async function countDrivers(client: PoolClient, tripId: string): Promise<number> {
