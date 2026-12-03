@@ -492,7 +492,7 @@ export function JoinForm({ inviteId, mode, unavailable = false }: {
         </label>
       )}
       {driver && mode === "address" && (
-        <label>Detour limit (minutes)
+        <label>Detour limit per passenger (minutes)
           <input name="detour" type="number" min={LIMITS.detourMinutesMin} max={LIMITS.detourMinutesMax}
             defaultValue={15} required />
         </label>

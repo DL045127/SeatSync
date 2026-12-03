@@ -67,7 +67,7 @@ API callers can post directly to `/api/trips` with an `Idempotency-Key` UUID. If
 
 ### Share a trip invitation
 
-Run `npm run db:migrate` before starting an updated build against an existing local database. On the trip dashboard select **Copy invite link** and share that link with participants. Guests open it, choose **Passenger** or **Driver**, and submit their details. A driver also enters available seats and, for an address trip, a detour limit. An open, visible organizer dashboard refreshes automatically to show new registrations and departures.
+Run `npm run db:migrate` before starting an updated build against an existing local database. On the trip dashboard select **Copy invite link** and share that link with participants. Guests open it, choose **Passenger** or **Driver**, and submit their details. A driver also enters available seats and, for an address trip, a detour limit per passenger. The limit is the maximum estimated extra drive to pick up that rider on the way to the venue. An open, visible organizer dashboard refreshes automatically to show new registrations and departures.
 
 After registering through an invite, save the **Private registration link** on the confirmation screen. Open that link to check whether you are waiting for a plan, assigned, or have already left. Click **Leave trip** to remove your own active registration. Guests who joined before this link was added can ask the organizer to remove them.
 

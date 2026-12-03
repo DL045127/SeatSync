@@ -692,7 +692,7 @@ function TripDashboard({ tripId }: { tripId: string }) {
             <span>
               ({location})
               {driver && ` seats ${participant.seatCapacity}`}
-              {driver && participant.maxDetourMinutes !== null && ` · limit ${participant.maxDetourMinutes} min`}
+              {driver && participant.maxDetourMinutes !== null && ` · ${participant.maxDetourMinutes} min detour limit per passenger`}
             </span>
           </p>
           <div className="row-actions">
@@ -1020,7 +1020,7 @@ function ParticipantEditForm({
             Current registration for {currentParticipant.name} at {currentParticipant.location?.detail ?? currentParticipant.zoneId}
             {"seatCapacity" in currentParticipant && ` · ${currentParticipant.seatCapacity} seats`}
             {"seatCapacity" in currentParticipant && currentParticipant.maxDetourMinutes !== null &&
-              ` · ${currentParticipant.maxDetourMinutes} min detour limit`}
+              ` · ${currentParticipant.maxDetourMinutes} min detour limit per passenger`}
           </p>
           <button type="button" disabled={disabled} onClick={() => onReview(currentVersion)}>Keep draft</button>
         </section>
@@ -1054,7 +1054,7 @@ function ParticipantEditForm({
         </label>
       )}
       {driver && address && (
-        <label>Detour limit (minutes)
+        <label>Detour limit per passenger (minutes)
           <input name="detour" type="number" min={LIMITS.detourMinutesMin} max={LIMITS.detourMinutesMax}
             defaultValue={participant.maxDetourMinutes ?? undefined} disabled={disabled} required />
         </label>
@@ -1182,7 +1182,7 @@ function AddressDriverForm({
           return;
         }
         if (!Number.isInteger(maxDetour) || maxDetour < 0 || maxDetour > 120) {
-          setFieldError("The detour limit is a whole number of minutes from 0 to 120.");
+          setFieldError("The per-passenger detour limit is a whole number of minutes from 0 to 120.");
           return;
         }
         setFieldError(null);
@@ -1210,8 +1210,7 @@ function AddressDriverForm({
         value={seatCapacity}
         onChange={(e) => setSeatCapacity(Number(e.target.value))}
       /></label>
-      <label>Detour limit (minutes)<input
-        aria-label="driver detour limit (minutes)"
+      <label>Detour limit per passenger (minutes)<input
         type="number"
         min={0}
         max={120}

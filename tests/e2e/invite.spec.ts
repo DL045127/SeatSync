@@ -77,6 +77,7 @@ test("address invite selections are scoped to the invite and a late guest trigge
   const invite = new URL(page.url()).pathname.split("/").pop()!;
   await page.getByRole("combobox", { name: "Join as" }).selectOption("drivers");
   await page.getByLabel("Name", { exact: true }).fill("Dana");
+  await expect(page.getByLabel("Detour limit per passenger (minutes)")).toBeVisible();
   const hit = page.waitForResponse(r => r.url().endsWith("/api/invites/" + invite + "/search"));
   await page.getByRole("combobox", { name: "Starting address" }).fill("delta");
   const reply = await (await hit).json();

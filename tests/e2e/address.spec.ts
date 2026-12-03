@@ -142,9 +142,9 @@ test("edit address participants with a confirmed replacement or retain the curre
   const saveDriver = driver.getByRole("button", { name: "Save changes" });
   await expect(saveDriver).toBeDisabled();
   await chooseByKeyboard(page, "New driver start address", "echo", "GROUPRIDE FIXTURE — Driver Start Echo");
-  await driver.getByLabel("Detour limit (minutes)").fill("7");
+  await driver.getByLabel("Detour limit per passenger (minutes)").fill("7");
   await saveDriver.click();
-  await expect(page.getByText(/Dana \(GROUPRIDE FIXTURE — Driver Start Echo\) seats 1 · limit 7 min/)).toBeVisible();
+  await expect(page.getByText(/Dana \(GROUPRIDE FIXTURE — Driver Start Echo\) seats 1 · 7 min detour limit per passenger/)).toBeVisible();
 
   const passenger = page.getByRole("form", { name: "Edit passenger details" });
   await page.getByRole("button", { name: "Edit passenger Alex" }).click();
@@ -157,7 +157,7 @@ test("edit address participants with a confirmed replacement or retain the curre
   await passenger.getByRole("button", { name: "Save changes" }).click();
   await expect(page.getByText(/Avery \(GROUPRIDE FIXTURE — Pickup Bravo\)/)).toBeVisible();
   await page.reload();
-  await expect(page.getByText(/Dana \(GROUPRIDE FIXTURE — Driver Start Echo\) seats 1 · limit 7 min/)).toBeVisible();
+  await expect(page.getByText(/Dana \(GROUPRIDE FIXTURE — Driver Start Echo\) seats 1 · 7 min detour limit per passenger/)).toBeVisible();
   await expect(page.getByText(/Avery \(GROUPRIDE FIXTURE — Pickup Bravo\)/)).toBeVisible();
   expect(external).toEqual([]);
 });
@@ -172,10 +172,10 @@ test("L-03: keyboard search, confirm, register, preview, save and reload, with f
   await page.getByLabel("driver name").fill("Dana");
   await chooseByKeyboard(page, "Driver start address", "delta", "GROUPRIDE FIXTURE — Driver Start Delta");
   await page.getByLabel("driver seats").fill("1");
-  await expect(page.getByLabel("driver detour limit (minutes)")).toHaveValue("15"); // the proposed default
+  await expect(page.getByLabel("Detour limit per passenger (minutes)")).toHaveValue("15"); // the proposed default
   await page.getByTestId("driver-form").getByRole("button", { name: "Add driver" }).click();
   await expect(page.getByTestId("trip-status")).toHaveAttribute("data-version", String(before + 1));
-  await expect(page.getByText(/Dana \(GROUPRIDE FIXTURE — Driver Start Delta\) seats 1 · limit 15 min/)).toBeVisible();
+  await expect(page.getByText(/Dana \(GROUPRIDE FIXTURE — Driver Start Delta\) seats 1 · 15 min detour limit per passenger/)).toBeVisible();
 
   before = await version(page);
   await page.getByLabel("passenger name").fill("Pat");
@@ -219,9 +219,9 @@ test("L-03: keyboard search, confirm, register, preview, save and reload, with f
   }
   await page.getByRole("button", { name: "Edit driver Dana" }).click();
   const edit = page.getByRole("form", { name: "Edit driver details" });
-  await edit.getByLabel("Detour limit (minutes)").fill("14");
+  await edit.getByLabel("Detour limit per passenger (minutes)").fill("14");
   await edit.getByRole("button", { name: "Save changes" }).click();
-  await expect(page.getByText(/Dana.*limit 14 min/)).toBeVisible();
+  await expect(page.getByText(/Dana.*14 min detour limit per passenger/)).toBeVisible();
   await page.getByRole("button", { name: "Preview", exact: true }).click();
   await expect(page.getByTestId("preview-estimate")).toContainText("Fixture estimate: fictional driving times.");
   await page.getByRole("button", { name: "Save plan" }).click();

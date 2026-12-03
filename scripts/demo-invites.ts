@@ -41,7 +41,7 @@ async function joinFromInvite(browser: Browser, invite: URL, guest: Guest) {
     await selectFixture(page, guest.role === "driver" ? "Starting address" : "Pickup address", guest.location);
     if (guest.role === "driver") {
       await page.getByLabel("Seats available").fill(String(guest.seats));
-      await page.getByLabel("Detour limit (minutes)").fill(String(guest.detourMinutes));
+      await page.getByLabel("Detour limit per passenger (minutes)").fill(String(guest.detourMinutes));
     }
     await page.getByRole("button", { name: `Join as ${guest.role}` }).click();
     await expect(page.getByRole("heading", { name: "You’re registered" })).toBeVisible({ timeout: 15_000 });
