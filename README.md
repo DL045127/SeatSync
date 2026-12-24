@@ -41,7 +41,7 @@ npm run build
 npm run test:readiness
 ```
 
-`npm run test:readiness` launches production and development servers on temporary loopback ports. It uses the designated disposable test database. Expect a working landing page and HTTP 200 readiness in production, HTTP 503 `DATASET_MISMATCH` after one cost changes, and HTTP 200 readiness in development after an offline reset. The check clears the test database and seeds a fresh starter trip. Stop any app using the test database first. If interrupted during the drift check, stop its app process and use `npm run demo:reset -- test` to restore the test fixture.
+`npm run test:readiness` launches production and development servers on loopback port 3102. It uses the designated disposable test database. Expect a working landing page and HTTP 200 readiness in production, HTTP 503 `DATASET_MISMATCH` after one cost changes, and HTTP 200 readiness in development after an offline reset. The check clears the test database and seeds a fresh starter trip. Stop any app using the test database first. If interrupted during the drift check, stop its app process and use `npm run demo:reset -- test` to restore the test fixture.
 
 Stop any app using `groupride_test`, then run `npm run test:unit` and `npm run test:concurrency -- --reporter=verbose`. The concurrency suite uses the two test URLs in `.env` and resets the designated test database before each case. It covers shared transaction and receipt behavior, routing races, and a guest registration that invalidates a competing organizer save. [Concurrency verification](docs/EVIDENCE.md#regression-audit-follow-up)
 
@@ -67,7 +67,7 @@ npm run test:auth-http
 npm run test:readiness
 ```
 
-The HTTP check creates temporary fictional fixture identities and sends no live mail. It rejects a mismatched SMTP launch and uses browser-generated requests, inter-tab Web Locks and persistent Chromium profile recovery. An authenticated browser request creates and lists an owned trip. An old protocol request and an uncredentialed legacy request cannot read that trip. Both enabled email modes currently require an explicit direct HTTP loopback bind on 127.0.0.1 and matching configured origin/port. It resets only the designated test database. SMTP configuration and live delivery remain unverified.
+The HTTP check creates temporary fictional fixture identities and sends no live mail. It rejects a mismatched SMTP launch and uses browser-generated requests, inter-tab Web Locks and persistent Chromium profile recovery. An authenticated browser request creates and lists an owned trip. An old protocol request and an uncredentialed legacy request cannot read that trip. Both enabled email modes currently require an explicit direct HTTP loopback bind on 127.0.0.1 and matching configured origin/port. It resets only the designated test database. One authorized recipient received a Resend verification code and signed in on the local production build. [Live sign-in evidence](docs/EVIDENCE.md#auth-4-resend-delivery-check) covers that recipient only. Public HTTPS and proxy ingress are outside the verified configuration.
 
 To run the populated legacy upgrade and rollback rehearsal, install the lockfile dependencies and run from the repository root:
 
@@ -75,7 +75,11 @@ To run the populated legacy upgrade and rollback rehearsal, install the lockfile
 bash scripts/check-auth-upgrade.sh
 ```
 
-The script uses disposable PostgreSQL 18.7 and Node 26 containers sharing a network-isolated loopback. It restores a pre-auth saved plan, applies the guarded application migrations, claims the trip, checks recovery of its existing Save receipt and compares the persisted plan, roster and assignments. It restores the original backup separately to check rollback.
+The script requires Docker and the pre-auth Git revision `72e9373` locally. It uses disposable PostgreSQL 18.7 and Node 26 containers on a network-isolated loopback. The prior trip service reads the saved assignment and invitation from a separate restore at migration 014. The rehearsal rotates the isolated writer password, verifies old and new credentials, rejects startup at 015, completes migrations through 018, claims the trip and replays its existing Save receipt. It compares the persisted plan, roster and assignments.
+
+For cutover, stop all writers and automatic restarts, drain connections and retain a matching backup and application revision. Verify migration checksums, replacement credentials, protocol 2 access, guest invitations and owner recovery before admitting writes. Restore the matched backup and prior version only before accepting writes. After that point keep maintenance active and repair forward with an ownership-aware version. See the [rollout contract](docs/ARCHITECTURE-v2.md#operating-limits-and-rollout).
+
+The local listener shares a source limit across users. Forwarded headers cannot grant separate allowances. Anyone controlling the mailbox can regain access. Keep fixture identities separate from real mail and restrict access to local audit output. The pilot retention limit is seven days.
 
 ### Create and reopen a trip
 
