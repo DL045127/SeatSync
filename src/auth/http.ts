@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { audit } from "./audit.ts";
 import { appPool } from "../db/pool.ts";
 import { readJsonBody, rejectCrossSite } from "../app/api/http.ts";
 import { expectedSessionSchema, instanceSchema } from "../contracts/auth.ts";
@@ -23,9 +24,7 @@ function fail(status: number, code: string, message: string, retryAfter?: number
 export async function authRoute(request: Request, action: Action): Promise<Response> {
   const response = await handleAuthRoute(request, action);
   if (action !== "session" && action !== "activity") {
-    console.info(JSON.stringify({ timestamp: new Date().toISOString(), eventId: randomUUID(),
-      event: action, route: `/api/auth/${action}`, result: response.status,
-      reason: response.status === 503 ? "unavailable-or-uncertain" : response.ok ? "confirmed" : "rejected" }));
+    audit(action, response.status);
   }
   return response;
 }
@@ -57,7 +56,11 @@ async function handleAuthRoute(request: Request, action: Action): Promise<Respon
     if (action === "email/request" || action === "email/verify") {
       if (config.mode === "off") return fail(503, "MAIL_UNAVAILABLE", "Email sign-in is unavailable.");
       const result = action === "email/request"
-        ? await requestCode(pool, config, mailTransport(config), token, raw)
+        ? await requestCode(pool, config, async mail => {
+          try { await mailTransport(config)(mail); }
+          catch (error) { audit("delivery", 503); throw error; }
+          audit("delivery", 202);
+        }, token, raw)
         : await verifyCode(pool, config, token, raw);
       const headers = new Headers();
       if (result.retryAfter) headers.set("Retry-After", String(result.retryAfter));

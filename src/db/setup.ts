@@ -7,10 +7,11 @@ import { appRole, assertLocalTarget, datasetLock, type LocalDatabase, setupRole 
 import { createPool } from "./pool.ts";
 import { withTransaction } from "./transaction.ts";
 import { assertBoundAuthConfig, authConfig, keyFingerprint, type BoundAuthConfig } from "../auth/config.ts";
+import { audit } from "../auth/audit.ts";
 
 const migrationDirectory = new URL("../../db/migrations/", import.meta.url);
 
-async function migrate(client: PoolClient): Promise<boolean> {
+async function migrate(client: PoolClient) {
   await client.query(`
     CREATE TABLE IF NOT EXISTS schema_migrations (
       name text PRIMARY KEY,
@@ -36,7 +37,7 @@ async function migrate(client: PoolClient): Promise<boolean> {
     await client.query(sql);
     await client.query("INSERT INTO schema_migrations (name, checksum) VALUES ($1, $2)", [name, checksum]);
   }
-  return checksums.size === 0;
+  return { fresh: checksums.size === 0, applied: files.length - checksums.size };
 }
 
 async function seed(client: PoolClient): Promise<void> {
@@ -59,7 +60,8 @@ export async function runSetup(
   assertLocalTarget(url, database, setupRole);
   const pool = createPool(url, 1);
   try {
-    return await withTransaction(pool, "write", async (client) => {
+    let applied = 0;
+    const result = await withTransaction(pool, "write", async (client) => {
       const identity = await client.query<{ valid: boolean }>(`
         SELECT EXISTS (
           SELECT 1 FROM groupride_local.designation
@@ -80,7 +82,9 @@ export async function runSetup(
       `, [appRole]);
       if (sessions.rows[0]?.present) throw new Error("Stop the app and disconnect app clients before setup.");
 
-      const fresh = await migrate(client);
+      const migration = await migrate(client);
+      const { fresh } = migration;
+      applied = migration.applied;
       if (action === "migrate" || action === "rotate-auth") {
         if (fresh) await seed(client);
         if (!sameDataset(await readDataset(client), canonicalDataset)) throw new DatasetMismatch();
@@ -147,6 +151,8 @@ export async function runSetup(
       await client.query("UPDATE dataset_generation SET generation = gen_random_uuid()");
       return trip.rows[0].id;
     });
+    if (action === "migrate" || applied) audit("migration", 200, applied);
+    return result;
   } finally {
     await pool.end();
   }

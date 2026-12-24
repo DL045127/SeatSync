@@ -1,4 +1,5 @@
 import { AuthDenial } from "../../auth/session.ts";
+import { audit } from "../../auth/audit.ts";
 import { authConfig } from "../../auth/config.ts";
 import { tripCaller } from "../../auth/authorization.ts";
 import type { RequestDeadline } from "../../db/deadline.ts";
@@ -359,7 +360,10 @@ export async function runPreview(op: () => Promise<{ httpStatus: number; body: u
 }
 
 function mapError(error: unknown, requestKey: string): Response {
-  if (error instanceof AuthDenial) return errorResponse(error.status,{error:{code:error.code as ApiErrorBody["error"]["code"],message:error.message,requestId:randomUUID()}});
+  if (error instanceof AuthDenial) {
+    audit("authorization", error.status);
+    return errorResponse(error.status,{error:{code:error.code as ApiErrorBody["error"]["code"],message:error.message,requestId:randomUUID()}});
+  }
   if (error instanceof NormalizationError || error instanceof ZodError) {
     return invalidInput(
       error instanceof ZodError ? "Request failed validation." : error.message,
