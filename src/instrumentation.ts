@@ -5,6 +5,8 @@ export async function register() {
   const { appDatabaseUrl, createPool } = await import("./db/pool.ts");
   const { startTripExpiry } = await import("./trips/expiry.ts");
   const databaseUrl = appDatabaseUrl();
+  const { startAuth } = await import("./auth/startup.ts");
+  await startAuth(databaseUrl);
   await startTripExpiry(databaseUrl);
   if (process.env.GROUPRIDE_ADDRESS_PROVIDER !== "fixture") return;
   const { purgeGuestPasses } = await import("./locations/place-passes.ts");

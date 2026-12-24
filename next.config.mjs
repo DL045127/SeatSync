@@ -1,5 +1,15 @@
 /** @type {import("next").NextConfig} */
 const config = {
+  async headers() {
+    return ["/", "/sign-in", "/my-trips", "/trips/:tripId"].map(source => ({
+      source,
+      headers: [
+        { key: "Cache-Control", value: "private, no-store" },
+        { key: "Referrer-Policy", value: "no-referrer" },
+      ],
+    }));
+  },
+  logging: { incomingRequests: false },
   outputFileTracingExcludes: {
     "/*": ["./.groupride-local/**/*"],
   },

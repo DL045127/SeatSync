@@ -10,17 +10,20 @@ import { runSetup } from "../src/db/setup.ts";
 
 const nextBin = createRequire(import.meta.url).resolve("next/dist/bin/next");
 const host = "127.0.0.1";
+const readinessPort = 3102;
 
 async function withServer(
   mode: "start" | "dev",
   appUrl: string,
   verify: (origin: string) => Promise<void>,
 ) {
-  const server = spawn(process.execPath, [nextBin, mode, "--hostname", host, "--port", "0"], {
+  const server = spawn(process.execPath, [nextBin, mode, "--hostname", host, "--port", String(readinessPort)], {
     env: {
       ...process.env,
       DATABASE_URL: appUrl,
       GROUPRIDE_USE_TEST_DATABASE: "1",
+      GROUPRIDE_EMAIL_MODE: "off",
+      GROUPRIDE_AUTH_ORIGIN: `http://${host}:${readinessPort}`,
       NEXT_TELEMETRY_DISABLED: "1",
     },
     stdio: ["ignore", "pipe", "inherit"],
