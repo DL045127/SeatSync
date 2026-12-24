@@ -72,7 +72,7 @@ export function CreateTrip({ onDismiss }: { onDismiss?: () => void }) {
         if (deliberate && response.ok && response.headers.get("idempotency-replayed") !== "true") view.renewActivity();
         clearPendingIfOwner(op.key);
         setSlot(null);
-        if (response.ok && result.id) { navigateAfterMutation(`/trips/${result.id}`); return; }
+        if (response.ok && result.id) { navigateAfterMutation(`/trips/${result.id}`, !!onDismiss); return; }
         setError(result.receiptRedacted ? "The earlier request was finalized. Its original response is unavailable." :
           result.error?.message ?? "Creation rejected.");
         if (result.error?.code === "LOCATION_SELECTION_INVALID") {

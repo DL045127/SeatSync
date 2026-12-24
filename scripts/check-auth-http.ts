@@ -354,6 +354,12 @@ async function checkOrganizerBrowser(context: BrowserContext, page: Page, localD
   await page.getByRole("button", { name: "Retry", exact: true }).waitFor({ state: "hidden" });
   await page.getByText("Recovery driver", { exact: true }).waitFor();
   assert.equal(await page.evaluate(key => sessionStorage.getItem(key), pendingKey), null);
+  await page.goBack();
+  await page.waitForURL(origin + "/my-trips");
+  await page.getByRole("link", { name: "Manage Browser-owned trip" }).waitFor();
+  await page.goForward();
+  await page.waitForURL(origin + ownedPath);
+  await page.getByText("Recovery driver", { exact: true }).waitFor();
 
   await page.goto(origin + "/trips/" + legacyTrip);
   await page.getByRole("button", { name: "Claim trip", exact: true }).waitFor();
@@ -969,7 +975,7 @@ async function main() {
       await page.getByRole("button", { name: "View profile" }).click();
       await page.waitForURL(origin + "/sign-in?view=profile");
       await page.getByRole("button", { name: "Sign out all browsers" }).waitFor();
-      const backToTrips = page.getByRole("link", { name: "Back to My Trips", includeHidden: true });
+      const backToTrips = page.getByRole("button", { name: "Back", exact: true, includeHidden: true });
       await backToTrips.waitFor();
       async function checkSignedOutPage() {
         await page.waitForURL(origin + "/sign-in");

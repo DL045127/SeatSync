@@ -1096,12 +1096,42 @@ test("home separates sign-in from organizer actions and recovers a lost deletion
   await expect(confirmed).toHaveCount(0);
 });
 
+test("profile arrow and browser Back return to the same organizer page", async ({ page }) => {
+  await page.goto("/my-trips");
+  const openProfile = async () => {
+    await page.getByRole("button", { name: "Organizer account" }).click();
+    await page.getByRole("button", { name: "View profile" }).click();
+    await expect(page.getByRole("heading", { name: "Organizer profile" })).toBeVisible();
+  };
+  const myTrips = page.getByRole("heading", { name: "My Trips" });
+  await openProfile();
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(myTrips).toBeVisible();
+  await openProfile();
+  await page.goBack();
+  await expect(myTrips).toBeVisible();
+  await page.goForward();
+  await expect(page.getByRole("heading", { name: "Organizer profile" })).toBeVisible();
+  await page.goBack();
+  await expect(myTrips).toBeVisible();
+  await openProfile();
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(page).toHaveURL("/my-trips");
+  await expect(myTrips).toBeVisible();
+});
+
+test("a directly opened profile falls back to My Trips", async ({ page }) => {
+  await page.goto("/sign-in?view=profile");
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(page).toHaveURL("/my-trips");
+});
+
 test("My Trips opens a creation dialog and provides header navigation on phone screens", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 720 });
   await page.goto("/my-trips");
   const header = page.getByRole("banner");
   const profile = header.getByRole("button", { name: "Organizer account" });
-  const back = header.getByRole("link", { name: "Back to My Trips" });
+  const back = header.getByRole("button", { name: "Back", exact: true });
   await profile.click();
   const viewProfile = header.getByRole("button", { name: "View profile" });
   await expect(viewProfile).toBeVisible();
@@ -1136,9 +1166,24 @@ test("My Trips opens a creation dialog and provides header navigation on phone s
   await expect(page.getByRole("heading", { name: "Navigation check" })).toBeVisible();
   await expect(profile).toBeVisible();
   await profile.click();
-  await expect(viewProfile).toBeVisible();
+  await viewProfile.click();
+  await expect(page.getByRole("heading", { name: "Organizer profile" })).toBeVisible();
+  await back.click();
+  await expect(page.getByRole("heading", { name: "Navigation check" })).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL("/my-trips");
+  await page.goForward();
+  await expect(page.getByRole("heading", { name: "Navigation check" })).toBeVisible();
   await back.click();
   await page.getByRole("link", { name: "Manage Navigation check" }).click();
+  await expect(page.getByRole("heading", { name: "Navigation check" })).toBeVisible();
   await back.click();
   await expect(page.getByRole("heading", { name: "My Trips" })).toBeVisible();
+  await page.goForward();
+  await expect(page.getByRole("heading", { name: "Navigation check" })).toBeVisible();
+  await page.goBack();
+  await page.getByRole("link", { name: "Manage Navigation check" }).click();
+  await expect(page.getByRole("heading", { name: "Navigation check" })).toBeVisible();
+  await back.click();
+  await expect(page).toHaveURL("/my-trips");
 });

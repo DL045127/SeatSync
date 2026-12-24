@@ -4,6 +4,7 @@ const markerKey = "groupride.organizer";
 const lockName = "groupride.authentication";
 const changedEvent = "groupride:organizer";
 const returnKey = "groupride.organizer.return";
+const profilePath = "/sign-in?view=profile";
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 export const legacyHeaders = { "X-GroupRide-Protocol": "2", "X-GroupRide-Scope": "legacy" };
@@ -180,9 +181,11 @@ export function safeOrganizerPath(path: string | null) {
 
 const automaticNavigationKey = "groupride.organizer.automaticNavigation";
 
-export function navigateAfterMutation(path: string) {
+export function navigateAfterMutation(path: string, fromDialog: boolean) {
   try { sessionStorage.setItem(automaticNavigationKey, path); } catch { /* Storage can fail after a committed mutation. */ }
-  location.replace(path);
+  // The dialog lives on the trip list. Only the standalone creation page should be replaced.
+  if (fromDialog) location.assign(path);
+  else location.replace(path);
 }
 
 export function deliberateNavigation() {
@@ -195,15 +198,34 @@ export function deliberateNavigation() {
 
 export function openSignIn(returnPath: string, view: "sign-in" | "profile" = "sign-in") {
   try { sessionStorage.setItem(returnKey, safeOrganizerPath(returnPath)); } catch { /* default to My Trips */ }
-  // Replace the document to drop private router and component state.
-  location.replace(view === "profile" ? "/sign-in?view=profile" : "/sign-in");
+  // Profile visits preserve the originating page. Authentication replaces the current entry.
+  if (view === "profile") location.assign(new URL(profilePath, location.origin));
+  else location.replace("/sign-in");
+}
+
+function canGoBack() {
+  // A browser can hide the previous URL while still allowing traversal.
+  const navigation = (window as Window & { navigation?: { canGoBack: boolean } }).navigation;
+  return navigation?.canGoBack ?? history.length > 1;
+}
+
+export function backFromOrganizerPage() {
+  if (canGoBack()) history.back();
+  else location.replace("/my-trips");
 }
 
 export function finishSignIn() {
   let target = "/my-trips";
+  let returnPath: string | null = null;
   try {
-    target = safeOrganizerPath(sessionStorage.getItem(returnKey));
+    returnPath = sessionStorage.getItem(returnKey);
+    target = safeOrganizerPath(returnPath);
     sessionStorage.removeItem(returnKey);
   } catch { /* default to My Trips */ }
+  // Reauthenticating from a profile must not duplicate its originating trip in history.
+  if (location.pathname + location.search === profilePath && returnPath === target && canGoBack()) {
+    history.back();
+    return;
+  }
   location.replace(target);
 }

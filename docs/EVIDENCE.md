@@ -1,5 +1,17 @@
 # Project evidence
 
+## Organizer back navigation
+
+Follow-up on the working diff over `20188f7`. The student asked to verify browser Back first, then reopening the page and using its arrow. Scope covers the profile and managed trip browser checks. Student review pending.
+
+The student reported that browser Back stayed on the profile after opening the profile, using its arrow to return to My Trips and opening the profile again. Scope over `20188f7` covers the shared arrow, profile and trip history, and regression checks. Student review pending.
+
+The three focused Chromium tests passed again with both orders. From My Trips, browser Back followed by reopening the profile or a managed trip and pressing its arrow returned to /my-trips in one step. The isolated production build, TypeScript, lint and whitespace checks passed. This follow-up changed the tests and evidence only.
+
+The new Chromium regression reproduced the failure before the fix. Profile navigation replaced its source and the arrow added another My Trips entry. The working diff preserves the source and uses browser Back for both arrows. The list dialog now preserves the list when opening the created trip. The phone test showed Chromium withheld the preceding URL, so the arrow uses Back availability instead of inspecting that URL.
+
+All three focused Chromium workflows passed, including the original sequence, Forward, direct profile fallback, trip creation, profile return to a dashboard and reopening a trip. The isolated production authentication probe passed with Back and Forward after pending recovery, reauthentication and sign-out. The production build, TypeScript, lint, 503 unit tests and whitespace checks passed. Browser tests used fixture email and disposable PostgreSQL on 55433. The manual server needs a rebuild and restart. Other browsers were not tested.
+
 ## Organizer sign-in destination
 
 The student requested My Trips after organizer sign-in. Scope over `920bfe5` covers the sign-in and profile destinations, verified return paths, browser checks and documentation. Student review pending.

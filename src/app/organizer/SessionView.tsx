@@ -5,7 +5,7 @@
 import { createPortal } from "react-dom";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  authRequest, browserSession, currentMarker, deliberateNavigation, legacyHeaders, onSessionChange, openSignIn,
+  authRequest, backFromOrganizerPage, browserSession, currentMarker, deliberateNavigation, legacyHeaders, onSessionChange, openSignIn,
   organizerHeaders, signOutBrowser, transitionPending, type BrowserSession,
 } from "./browser.ts";
 import { readPending } from "../trips/pendingStore.ts";
@@ -177,9 +177,9 @@ export function OrganizerNav({ page = "trip" }: { page?: "home" | "trip" | "acco
   const label = signedIn ? "Organizer account" : "Sign in";
   const openAccount = () => openSignIn(location.pathname, "profile");
   return createPortal(<>
-    {page !== "home" && <a className="nav-icon back-trips" href="/my-trips" aria-label="Back to My Trips" title="Back to My Trips">
+    {page !== "home" && <button className="nav-icon back-trips" type="button" aria-label="Back" title="Back" onClick={backFromOrganizerPage}>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7" /></svg>
-    </a>}
+    </button>}
     {page !== "account" && <button className="nav-icon profile" type="button" title={label} aria-label={label}
       popoverTarget={signedIn ? "organizer-menu" : undefined} onClick={signedIn ? undefined : () => openSignIn(location.pathname)}>
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4" /><path d="M4 21a8 7 0 0 1 16 0" /></svg>
