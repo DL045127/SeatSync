@@ -16,6 +16,8 @@ import { useEffect, useId, useRef, useState } from "react";
 
 export type Purpose = "venue" | "driver_start" | "pickup";
 
+import { useOrganizerView } from "../organizer/SessionView.tsx";
+
 export interface Selection {
   label: string;
   token: string;
@@ -56,6 +58,7 @@ export function LocationPicker({
   /** Change this value to clear the field after a successful submission. */
   resetSignal?: number;
 }) {
+  const view = useOrganizerView();
   const listId = useId();
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<Selection | null>(null);
@@ -106,7 +109,7 @@ export function LocationPicker({
   }, [resetSignal]);
 
   async function search(text: string, mine: number): Promise<void> {
-    if (mine !== generation.current) return;
+    if (mine !== generation.current || (!inviteId && !view?.active())) return;
     if (isGeoapifyPaused()) {
       setStatus("error");
       setErrorText(GEOAPIFY_QUOTA_MESSAGE);
@@ -118,12 +121,18 @@ export function LocationPicker({
     try {
       const res = await fetch(inviteId ? `/api/invites/${inviteId}/search` : "/api/locations/search", {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", ...(!inviteId && view?.headers) },
         body: JSON.stringify(tripId ? { query: text, purpose, tripId } : { query: text, purpose }),
         cache: "no-store",
-        signal: abort.signal,
+        signal: !inviteId && view ? AbortSignal.any([abort.signal, view.signal]) : abort.signal,
       });
       const body = (await res.json().catch(() => ({}))) as SearchBody;
+      if (!inviteId && !view?.active()) return;
+      if (!inviteId && view?.state.kind === "signed-in" &&
+          (body.error?.code === "SESSION_CHANGED" || (res.status === 401 && !view.headers["X-GroupRide-Scope"]))) {
+        view.recheck();
+        return;
+      }
       const quota = !res.ok && observeGeoapifyPause(res, body.error?.code);
       if (mine !== generation.current) return; // superseded: discard
       if (!res.ok) {
@@ -141,7 +150,7 @@ export function LocationPicker({
       setActive(found.findIndex((s) => s.selectable));
       setOpen(true);
     } catch (error) {
-      if (mine !== generation.current) return;
+      if (mine !== generation.current || (!inviteId && !view?.active())) return;
       setSuggestions([]);
       setStatus("error");
       setErrorText(error instanceof NormalizationError ? error.message : "Search is unavailable. Try again.");

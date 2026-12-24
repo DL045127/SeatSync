@@ -1,4 +1,5 @@
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test, organizerHeaders } from "./organizer.ts";
 import { fillDeparture } from "./departure.ts";
 
 test("an invite lets guests join both roles and recovers a lost registration reply", async ({ page, browser }) => {
@@ -12,7 +13,7 @@ test("an invite lets guests join both roles and recovers a lost registration rep
   const invite = new URL((await page.getByRole("link", { name: "Open invite" }).getAttribute("href"))!, organizer);
   expect(invite.pathname.split("/").pop()).not.toBe(organizer.pathname.split("/").pop());
 
-  const context = await browser.newContext();
+  const context = await browser.newContext({ storageState: { cookies: [], origins: [] } });
   try {
     const guest = await context.newPage();
     await guest.goto(invite.href);
@@ -21,7 +22,9 @@ test("an invite lets guests join both roles and recovers a lost registration rep
     await expect(guest.getByRole("heading", { name: "Register participants" })).toHaveCount(0);
     expect(await guest.locator("body").innerHTML()).not.toContain(organizer.pathname.split("/").pop());
     const inviteId = invite.pathname.split("/").pop();
-    expect((await guest.request.get(new URL("/api/trips/" + inviteId, invite).href)).status()).toBe(404);
+    expect((await guest.request.get(new URL("/api/trips/" + inviteId, invite).href, {
+      headers: { "X-GroupRide-Protocol": "2", "X-GroupRide-Scope": "legacy" },
+    })).status()).toBe(404);
     await guest.getByLabel("Name", { exact: true }).fill("Lee");
     await guest.getByRole("combobox", { name: "Pickup zone" }).selectOption("east");
 
@@ -84,7 +87,7 @@ test("address invite selections are scoped to the invite and a late guest trigge
   const token = reply.suggestions[0].token;
   expect(Buffer.from(token.split(".")[1], "base64url").toString()).not.toContain(id);
   const organizerAttachment = await page.request.post("/api/trips/" + id + "/drivers", {
-    headers: { "idempotency-key": crypto.randomUUID() },
+    headers: { ...await organizerHeaders(page), "idempotency-key": crypto.randomUUID() },
     data: { name: "Dana", seatCapacity: 1, maxDetourMinutes: 15, startSelectionToken: token },
   });
   expect(organizerAttachment.status()).toBe(422);
@@ -111,7 +114,7 @@ test("address invite selections are scoped to the invite and a late guest trigge
   await save.click();
   await expect(savedRiders).toHaveText(/Pat.*Pickup Alpha.*3 min 50 s estimated detour/);
 
-  const lateGuest = await browser.newPage();
+  const lateGuest = await browser.newPage({ storageState: { cookies: [], origins: [] } });
   try {
     await lateGuest.goto(new URL(`/join/${invite}`, organizerUrl).href);
     await lateGuest.getByLabel("Name", { exact: true }).fill("Brooke");

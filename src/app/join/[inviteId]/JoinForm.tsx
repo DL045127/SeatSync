@@ -4,7 +4,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { LIMITS, normalizeAddDriver, normalizeAddRequest, type GuestTripStatus } from "../../../contracts/index.ts";
 import { Attribution } from "../../locations/Attribution.tsx";
 import { LocationPicker, type Selection } from "../../locations/LocationPicker.tsx";
-import { claimSlot, clearPendingIfOwner, isTerminalForKey, readPending } from "../../trips/pendingStore.ts";
+import { claimSlot, clearPendingIfOwner, isTerminalForKey, markGuestPassCleanup, readPending, samePending, storageWritable, type StoredOperation } from "../../trips/pendingStore.ts";
 import type { PendingOperation } from "../../trips/reducer.ts";
 
 import {
@@ -66,7 +66,7 @@ export function JoinForm({ inviteId, mode, unavailable = false }: {
   const usingPass = selectedPass !== null;
   const [pickerReset, setPickerReset] = useState(0);
   const [passNotice, setPassNotice] = useState("");
-  const [pending, setPending] = useState<PendingOperation | null>(null);
+  const [pending, setPending] = useState<StoredOperation | null>(null);
   const [busy, setBusy] = useState(false);
   const [joined, setJoined] = useState<Registration | null>(null);
   const [justJoined, setJustJoined] = useState(false);
@@ -88,7 +88,7 @@ export function JoinForm({ inviteId, mode, unavailable = false }: {
       setStatus(null);
       setError("");
       const op = readPending();
-      setPending(op && matchesPage(op, route, registration) ? op : null);
+      setPending(op?.scope === "guest" && matchesPage(op, route, registration) ? op : null);
     }
     readLink();
     window.addEventListener("hashchange", readLink);
@@ -213,30 +213,39 @@ export function JoinForm({ inviteId, mode, unavailable = false }: {
   );
 
   async function finishGuestPass(
-    op: PendingOperation,
+    op: StoredOperation,
     pass: NonNullable<PendingOperation["guestPass"]>,
     expiresAt: number | null,
-  ) {
+  ): Promise<{ result: "saved" | "discarded" | "retry"; operation: StoredOperation }> {
+    const ownsSlot = () => samePending(readPending(false), op);
+    if (!ownsSlot()) return { result: "retry", operation: op };
     if (!pass.cleanupPending) {
       try {
-        if (await rememberGuestPass({ label: pass.label, secret: pass.secret, expiresAt }, pass.previousRevision ?? pass.previousSecret ?? null)) {
+        if (await rememberGuestPass({ label: pass.label, secret: pass.secret, expiresAt },
+          pass.previousRevision ?? pass.previousSecret ?? null, ownsSlot)) {
           void retryGuestForgets(route);
-          return "saved";
+          return { result: "saved", operation: op };
         }
       } catch {
         // A failed local installation must retire only this registration's pass.
       }
 
-      // Keep the cleanup decision with the receipt key before dispatching a delete.
-      const cleanup: PendingOperation = { ...op, guestPass: { ...pass, cleanupPending: true } };
-      if (!claimSlot(cleanup).ok) return "retry";
+      const cleanup = markGuestPassCleanup(op);
+      if (!cleanup) return { result: "retry", operation: op };
+      op = cleanup;
       setPending(cleanup);
     }
-    return await discardUninstalledPass(route, pass.secret) ? "discarded" : "retry";
+    if (!ownsSlot()) return { result: "retry", operation: op };
+    const discarded = await discardUninstalledPass(route, pass.secret);
+    return { result: discarded ? "discarded" : "retry", operation: op };
   }
 
-  async function send(op: PendingOperation) {
+  async function send(op: StoredOperation) {
     if (!matchesPage(op, route, registrationFromUrl())) return;
+    if (op.scope !== "guest" || !samePending(readPending(false), op) || !storageWritable()) {
+      setError("The saved request is missing, unreadable or changed. Retry is blocked.");
+      return;
+    }
     const path = window.location.pathname;
     const isCurrent = () => window.location.pathname === path && matchesPage(op, route, registrationFromUrl());
     setBusy(true);
@@ -256,8 +265,12 @@ export function JoinForm({ inviteId, mode, unavailable = false }: {
         if (isCurrent()) setError(uncertain);
         return;
       }
-      const current = readPending();
-      if (!isCurrent() || current?.key !== op.key) {
+      const current = readPending(false);
+      if (!current || !samePending(current, op)) {
+        if (isCurrent()) setError("The saved request is missing, unreadable or changed. Retry is blocked.");
+        return;
+      }
+      if (!isCurrent()) {
         // The shared invite still needs to deliver the registration receipt.
         if (!leaving && response.ok) return;
         clearPendingIfOwner(op.key);
@@ -271,8 +284,13 @@ export function JoinForm({ inviteId, mode, unavailable = false }: {
         } else {
           if (current.guestPass) {
             if (body.passSaved === true) {
-              const result = await finishGuestPass(current, current.guestPass, passExpiry(body.passExpiresAt));
-              if (!isCurrent() || readPending()?.key !== op.key) return;
+              const { result, operation } = await finishGuestPass(current, current.guestPass, passExpiry(body.passExpiresAt));
+              if (!isCurrent()) return;
+              if (!samePending(readPending(false), operation)) {
+                setError("The saved request is missing, unreadable or changed. Retry is blocked.");
+                return;
+              }
+              op = operation;
               if (result === "retry") {
                 setError("Your registration succeeded. Retry to finish handling the remembered address.");
                 return;
@@ -352,7 +370,7 @@ export function JoinForm({ inviteId, mode, unavailable = false }: {
   }
 
   function submit(canonicalRoute: string, normalizedBody: unknown, guestPass?: PendingOperation["guestPass"]) {
-    const op: PendingOperation = { key: crypto.randomUUID(), method: "POST", canonicalRoute, normalizedBody, tripId: null, ...(guestPass ? { guestPass } : {}) };
+    const op: StoredOperation = { key: crypto.randomUUID(), method: "POST", canonicalRoute, normalizedBody, tripId: null, scope: "guest", ...(guestPass ? { guestPass } : {}) };
     if (!matchesPage(op, route, registrationFromUrl())) {
       setBusy(false);
       return;

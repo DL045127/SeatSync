@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
+import { test, organizerHeaders } from "./organizer.ts";
 
 async function join(page: Page, invite: URL, name: string, role: "driver" | "passenger") {
   await page.goto(invite.href);
@@ -11,8 +12,9 @@ async function join(page: Page, invite: URL, name: string, role: "driver" | "pas
 }
 
 test("a late registration reply remains recoverable from the shared invite", async ({ page }) => {
+  await page.goto("/");
   const created = await page.request.post("/api/trips", {
-    headers: { "idempotency-key": crypto.randomUUID() },
+    headers: { ...await organizerHeaders(page), "idempotency-key": crypto.randomUUID() },
     data: { name: "Recover a private link", destinationLabel: "Union", departAt: "2027-04-10T09:30Z" },
   });
   expect(created.status()).toBe(201);
@@ -42,7 +44,7 @@ test("a late registration reply remains recoverable from the shared invite", asy
   const { key, token } = await committed;
   try {
     expect(token).toEqual(expect.any(String));
-    const roster = await (await page.request.get(trip)).json();
+    const roster = await (await page.request.get(trip, { headers: await organizerHeaders(page) })).json();
     expect(roster.requests).toMatchObject([{ name: "Alex", active: true }]);
 
     await page.goto(driverLink.href);
@@ -70,13 +72,14 @@ test("a late registration reply remains recoverable from the shared invite", asy
   passengerLink.hash = "leave=passenger." + token;
   await expect(page.getByLabel("Private registration link")).toHaveValue(passengerLink.href);
   await expect(page.getByText("Awaiting a saved plan from the organizer.")).toBeVisible();
-  const roster = await (await page.request.get(trip)).json();
+  const roster = await (await page.request.get(trip, { headers: await organizerHeaders(page) })).json();
   expect(roster.requests).toMatchObject([{ name: "Alex", active: true }]);
 });
 
 test("private registration status and leave recovery stay scoped while the organizer updates", async ({ page, browser }) => {
+  await page.goto("/");
   const created = await page.request.post("/api/trips", {
-    headers: { "idempotency-key": crypto.randomUUID() },
+    headers: { ...await organizerHeaders(page), "idempotency-key": crypto.randomUUID() },
     data: { name: "Guest leave", destinationLabel: "Union", departAt: "2027-04-10T09:30Z" },
   });
   expect(created.status()).toBe(201);
@@ -84,8 +87,8 @@ test("private registration status and leave recovery stay scoped while the organ
   await page.goto("/trips/" + id);
   const invite = new URL((await page.getByRole("link", { name: "Open invite" }).getAttribute("href"))!, page.url());
   const leave = "/api/invites/" + invite.pathname.split("/").pop() + "/leave";
-  const guest = await browser.newPage();
-  const returning = await browser.newPage();
+  const guest = await browser.newPage({ storageState: { cookies: [], origins: [] } });
+  const returning = await browser.newPage({ storageState: { cookies: [], origins: [] } });
   try {
     const driverLink = await join(guest, invite, "Dana", "driver");
     const riderLink = await join(guest, invite, "Alex", "passenger");
@@ -182,8 +185,9 @@ test("private registration status and leave recovery stay scoped while the organ
 });
 
 test("the organizer keeps an edit draft through guest departure and a stale save", async ({ page, browser }) => {
+  await page.goto("/");
   const created = await page.request.post("/api/trips", {
-    headers: { "idempotency-key": crypto.randomUUID() },
+    headers: { ...await organizerHeaders(page), "idempotency-key": crypto.randomUUID() },
     data: { name: "Edit while guests leave", destinationLabel: "Union", departAt: "2027-04-10T09:30Z" },
   });
   expect(created.status()).toBe(201);
@@ -192,7 +196,7 @@ test("the organizer keeps an edit draft through guest departure and a stale save
   await page.goto("/trips/" + id);
   const invite = new URL((await page.getByRole("link", { name: "Open invite" }).getAttribute("href"))!, page.url());
 
-  const guest = await browser.newPage();
+  const guest = await browser.newPage({ storageState: { cookies: [], origins: [] } });
   try {
     await join(guest, invite, "Dana", "driver");
     await join(guest, invite, "Alex", "passenger");
@@ -218,12 +222,12 @@ test("the organizer keeps an edit draft through guest departure and a stale save
     await expect(seats).toHaveValue("4");
     await expect(save).toBeDisabled();
 
-    const current = await (await page.request.get(trip)).json();
+    const current = await (await page.request.get(trip, { headers: await organizerHeaders(page) })).json();
     const driverRoute = trip + "/drivers/" + current.drivers[0].id;
     await page.route("**" + driverRoute, async route => {
       expect(route.request().postDataJSON().baseVersion).toBe(current.version);
       const other = await page.request.patch(driverRoute, {
-        headers: { "idempotency-key": crypto.randomUUID() },
+        headers: { ...await organizerHeaders(page), "idempotency-key": crypto.randomUUID() },
         data: { baseVersion: current.version, details: { name: "Dana Lee", zoneId: "north", seatCapacity: 2 } },
       });
       expect(other.status()).toBe(200);
@@ -244,7 +248,7 @@ test("the organizer keeps an edit draft through guest departure and a stale save
     await save.click();
     await expect(editor).toHaveCount(0);
     await expect(page.getByText(/Dani \(north\) seats 4/)).toBeVisible();
-    const saved = await (await page.request.get(trip)).json();
+    const saved = await (await page.request.get(trip, { headers: await organizerHeaders(page) })).json();
     expect(saved.drivers).toMatchObject([{ name: "Dani", seatCapacity: 4 }]);
   } finally {
     await guest.close();
@@ -252,8 +256,9 @@ test("the organizer keeps an edit draft through guest departure and a stale save
 });
 
 test("an older successful registration replay shows completion without a private link", async ({ page }) => {
+  await page.goto("/");
   const created = await page.request.post("/api/trips", {
-    headers: { "idempotency-key": crypto.randomUUID() },
+    headers: { ...await organizerHeaders(page), "idempotency-key": crypto.randomUUID() },
     data: { name: "Older guest receipt", destinationLabel: "Union", departAt: "2027-04-10T09:30Z" },
   });
   expect(created.status()).toBe(201);
@@ -290,6 +295,67 @@ test("an older successful registration replay shows completion without a private
   await expect(page.getByText(/Ask the organizer if you need to leave the trip/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Join as passenger" })).toHaveCount(0);
   await expect(page.getByLabel("Private registration link")).toHaveCount(0);
-  const roster = await (await page.request.get("/api/trips/" + id)).json();
+  const roster = await (await page.request.get("/api/trips/" + id, { headers: await organizerHeaders(page) })).json();
   expect(roster.requests).toMatchObject([{ name: "Alex", active: true }]);
+});
+
+test("ISSUE-203: guest registration and leave retry require the unchanged stored request", async ({ page, browser }) => {
+  await page.goto("/");
+  const created = await page.request.post("/api/trips", {
+    headers: {...await organizerHeaders(page),"idempotency-key":crypto.randomUUID()},
+    data:{name:"Guest storage guard",destinationLabel:"Union",departAt:"2099-01-01T12:00Z"},
+  });
+  expect(created.status()).toBe(201);
+  const {id} = await created.json();
+  await page.goto("/trips/" + id);
+  const invite = new URL((await page.getByRole("link",{name:"Open invite"}).getAttribute("href"))!,page.url());
+  const guest = await browser.newPage({storageState:{cookies:[],origins:[]}});
+  const slot = "groupride.pending.v1";
+  async function blockTamperedRetry(button: string, endpoint: string) {
+    const raw = (await guest.evaluate(key=>sessionStorage.getItem(key),slot))!;
+    const changed = JSON.parse(raw);
+    changed.operation.normalizedBody = endpoint.endsWith("/leave")
+      ? {...changed.operation.normalizedBody,token:crypto.randomUUID()}
+      : {...changed.operation.normalizedBody,name:"Different guest"};
+    const changedKey = {...changed,operation:{...JSON.parse(raw).operation,key:crypto.randomUUID()}};
+    const changedRoute = {...changed,operation:{...JSON.parse(raw).operation,canonicalRoute:`/api/invites/${crypto.randomUUID()}/${endpoint.split("/").pop()}`}};
+    const changedScope = {...JSON.parse(raw),scope:"legacy"};
+    let sent = 0;
+    const count = (request: import("@playwright/test").Request) => {if(request.url().endsWith(endpoint)) sent++;};
+    guest.on("request",count);
+    for (const replacement of [null,"{broken",JSON.stringify(changed),JSON.stringify(changedKey),JSON.stringify(changedRoute),JSON.stringify(changedScope),JSON.stringify(changed.operation)]) {
+      await guest.evaluate(({slot,replacement})=>replacement===null?sessionStorage.removeItem(slot):sessionStorage.setItem(slot,replacement),{slot,replacement});
+      await guest.getByRole("button",{name:button}).click();
+      await expect(guest.getByRole("alert").filter({hasText:"Retry is blocked."})).toBeVisible();
+      expect(await guest.evaluate(key=>sessionStorage.getItem(key),slot)).toBe(replacement);
+    }
+    expect(sent).toBe(0);
+    guest.off("request",count);
+    await guest.evaluate(({slot,raw})=>sessionStorage.setItem(slot,raw),{slot,raw});
+  }
+  try {
+    await guest.goto(invite.href);
+    const route = "/api/invites/" + invite.pathname.split("/").pop();
+    await guest.route("**"+route+"/drivers",r=>r.fulfill({status:503,json:{error:{code:"DATABASE_UNAVAILABLE"}}}),{times:1});
+    await guest.getByLabel("Join as").selectOption("drivers");
+    await guest.getByLabel("Name",{exact:true}).fill("Dana");
+    await guest.getByLabel("Pickup zone").selectOption("north");
+    await guest.getByRole("button",{name:"Join as driver"}).click();
+    await expect(guest.getByText(/couldn’t confirm your registration/)).toBeVisible();
+    await blockTamperedRetry("Retry registration",route+"/drivers");
+    const before = await (await page.request.get("/api/trips/"+id,{headers:await organizerHeaders(page)})).json();
+    expect(before.drivers).toHaveLength(0);
+    await guest.getByRole("button",{name:"Retry registration"}).click();
+    await expect(guest.getByText("You joined as a driver")).toBeVisible();
+    await guest.route("**"+route+"/leave",r=>r.fulfill({status:503,json:{error:{code:"DATABASE_UNAVAILABLE"}}}),{times:1});
+    guest.once("dialog",dialog=>void dialog.accept());
+    await guest.getByRole("button",{name:"Leave trip"}).click();
+    await expect(guest.getByText(/couldn’t confirm that you left/)).toBeVisible();
+    await blockTamperedRetry("Retry leaving",route+"/leave");
+    const active = await (await page.request.get("/api/trips/"+id,{headers:await organizerHeaders(page)})).json();
+    expect(active.drivers).toMatchObject([{name:"Dana",active:true}]);
+    await guest.getByRole("button",{name:"Retry leaving"}).click();
+    await expect(guest.getByRole("heading",{name:"You left the trip"})).toBeVisible();
+    expect(await guest.evaluate(key=>sessionStorage.getItem(key),slot)).toBeNull();
+  } finally {await guest.close();}
 });

@@ -6,7 +6,8 @@
 //   Delta->Alpha 403 s + Alpha->Hall 346 s - Delta->Hall 519 s = 230 s = 3 min 50 s
 
 import { createHash } from "node:crypto";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
+import { test } from "./organizer.ts";
 import { assertLocalTarget, setupRole, testDatabase } from "../../src/db/local-target.ts";
 import { createPool } from "../../src/db/pool.ts";
 import { fillDeparture } from "./departure.ts";
@@ -162,7 +163,7 @@ test("edit address participants with a confirmed replacement or retain the curre
   expect(external).toEqual([]);
 });
 
-test("L-03: keyboard search, confirm, register, preview, save and reload, with fixture labelling and zero outbound requests", async ({ page, browser }) => {
+test("L-03: keyboard search, confirm, register, preview, save and reload, with fixture labelling and zero outbound requests", async ({ page, browser, organizerState }) => {
   const external = watchExternalRequests(page);
   await createAddressTrip(page, "Austin evening event");
   await expect(page.getByTestId("trip-venue")).toContainText("GROUPRIDE FIXTURE — Event Hall");
@@ -208,7 +209,7 @@ test("L-03: keyboard search, confirm, register, preview, save and reload, with f
     .toHaveText(pickupCardText);
   await expect(page.getByTestId("trip-venue")).toContainText("Fixture data");
   await expect(page.getByTestId("saved-estimate")).toContainText("Fixture estimate: fictional driving times.");
-  const visitor = await browser.newPage();
+  const visitor = await browser.newPage({ storageState: organizerState });
   try {
     await visitor.goto(page.url());
     await expect(visitor.getByTestId("saved-estimate")).toContainText("GroupRide fixture data");
@@ -715,7 +716,7 @@ test("SC-12: guest opt-in survives a lost receipt, skips autocomplete on another
   const first = new URL((await page.getByRole("link", { name: "Open invite" }).getAttribute("href"))!, page.url());
   await createAddressTrip(page, "Second guest pass trip");
   const second = new URL((await page.getByRole("link", { name: "Open invite" }).getAttribute("href"))!, page.url());
-  const guest = await browser.newPage();
+  const guest = await browser.newPage({ storageState: { cookies: [], origins: [] } });
   const external = watchExternalRequests(guest);
   const passKey = "groupride.guest-place.v1";
   const stored = () => guest.evaluate(key => JSON.parse(localStorage.getItem(key) ?? "null"), passKey);
@@ -851,7 +852,7 @@ async function registerRememberedPickup(guest: Page, pickup = "Alpha") {
 }
 
 test("ISSUE-143: expired pickup labels disappear on expiry in an open invite and stay hidden on reload", async ({ page, browser }) => {
-  const guest = await browser.newPage();
+  const guest = await browser.newPage({ storageState: { cookies: [], origins: [] } });
   try {
     const { invite } = await openGuestPassTrip(page, guest, "Expiring guest pickup");
     await registerRememberedPickup(guest);
@@ -883,7 +884,7 @@ test("ISSUE-143: expired pickup labels disappear on expiry in an open invite and
 });
 
 test("ISSUE-144: mismatched provider keeps the browser pass for compatible use and Forget", async ({ page, browser }) => {
-  const guest = await browser.newPage();
+  const guest = await browser.newPage({ storageState: { cookies: [], origins: [] } });
   const setupUrl = process.env.TEST_SETUP_DATABASE_URL!;
   assertLocalTarget(setupUrl, testDatabase, setupRole);
   const admin = createPool(setupUrl, 1);
@@ -916,7 +917,7 @@ test("ISSUE-144: mismatched provider keeps the browser pass for compatible use a
 });
 
 test("ISSUE-145: failed browser installation keeps cleanup through reload while registration completes", async ({ page, browser }) => {
-  const guest = await browser.newPage();
+  const guest = await browser.newPage({ storageState: { cookies: [], origins: [] } });
   try {
     const { endpoint } = await openGuestPassTrip(page, guest, "Guest pickup storage failure");
     await guest.evaluate(key => {
@@ -952,7 +953,7 @@ test("ISSUE-145: failed browser installation keeps cleanup through reload while 
 
 for (const expired of [false, true]) {
   test(`ISSUE-146: ${expired ? "expired" : "unexpired"} receipt recovery preserves the newer pickup in another tab`, async ({ page, browser }) => {
-    const context = await browser.newContext();
+    const context = await browser.newContext({ storageState: { cookies: [], origins: [] } });
     const first = await context.newPage();
     const second = await context.newPage();
     try {
@@ -985,7 +986,7 @@ for (const expired of [false, true]) {
       await first.getByRole("button", { name: "Retry registration" }).click();
       await expect(first.getByText(/You joined as a passenger/)).toBeVisible();
       expect((await deleted).status()).toBe(200);
-      expect([...new Set(forgotten)]).toEqual([previous.guestPass.secret]);
+      expect([...new Set(forgotten)]).toEqual([previous.operation.guestPass.secret]);
       expect(await first.evaluate(key => JSON.parse(localStorage.getItem(key)!), guestPickupKey)).toEqual(saved);
       expect((await second.request.post(newer.endpoint, { data: { action: "use", secret: saved.secret } })).status()).toBe(200);
       await second.goto(newer.invite.href);
@@ -997,7 +998,7 @@ for (const expired of [false, true]) {
 }
 
 test("ISSUE-147: explicit Forget hides the label and retries from session storage when the local queue is full", async ({ page, browser }) => {
-  const guest = await browser.newPage();
+  const guest = await browser.newPage({ storageState: { cookies: [], origins: [] } });
   try {
     const { invite, endpoint } = await openGuestPassTrip(page, guest, "Forget with full local storage");
     await registerRememberedPickup(guest);
@@ -1033,7 +1034,7 @@ test("ISSUE-147: explicit Forget hides the label and retries from session storag
 });
 
 test("ISSUE-148: a lost delete acknowledgement resumes cleanup after reload", async ({ page, browser }) => {
-  const guest = await browser.newPage();
+  const guest = await browser.newPage({ storageState: { cookies: [], origins: [] } });
   try {
     const { invite, endpoint } = await openGuestPassTrip(page, guest, "Guest pickup cleanup replay");
     await fillRememberedPickup(guest);
@@ -1053,11 +1054,28 @@ test("ISSUE-148: a lost delete acknowledgement resumes cleanup after reload", as
     await guest.getByRole("button", { name: "Join as passenger" }).click();
     await expect(guest.getByText(/registration succeeded.*Retry to finish/)).toBeVisible();
     const pending = await guest.evaluate(() => JSON.parse(sessionStorage.getItem("groupride.pending.v1")!));
-    expect(pending.guestPass.cleanupPending).toBe(true);
-    const { secret } = pending.guestPass;
+    expect(pending.operation.guestPass.cleanupPending).toBe(true);
+    const { secret } = pending.operation.guestPass;
     expect((await guest.request.post(endpoint, { data: { action: "use", secret } })).status()).toBe(404);
 
     await guest.reload();
+    await expect(guest.getByRole("button", { name: "Retry registration" })).toBeVisible();
+    const slot = "groupride.pending.v1";
+    const raw = (await guest.evaluate(key => sessionStorage.getItem(key), slot))!;
+    const changed = JSON.parse(raw);
+    changed.operation.guestPass.secret = "b".repeat(64);
+    let dispatched = 0;
+    const count = (request: import("@playwright/test").Request) => {
+      if (request.url() === endpoint || request.url().endsWith("/requests")) dispatched++;
+    };
+    guest.on("request", count);
+    await guest.evaluate(({slot,changed})=>sessionStorage.setItem(slot,JSON.stringify(changed)),{slot,changed});
+    await guest.getByRole("button",{name:"Retry registration"}).click();
+    await expect(guest.getByRole("alert").filter({hasText:"Retry is blocked."})).toBeVisible();
+    expect(dispatched).toBe(0);
+    expect(await guest.evaluate(key=>JSON.parse(sessionStorage.getItem(key)!),slot)).toEqual(changed);
+    guest.off("request",count);
+    await guest.evaluate(({slot,raw})=>sessionStorage.setItem(slot,raw),{slot,raw});
     const removed = guest.waitForResponse(response => response.url() === endpoint && response.ok());
     await guest.getByRole("button", { name: "Retry registration" }).click();
     await expect(guest.getByText(/You joined as a passenger/)).toBeVisible();
@@ -1073,7 +1091,7 @@ test("ISSUE-148: a lost delete acknowledgement resumes cleanup after reload", as
 
 for (const sameRegistration of [true, false]) {
   test(`ISSUE-149: confirmed Forget of ${sameRegistration ? "the recovered pickup" : "a different pickup"} fences an older receipt`, async ({ page, browser }) => {
-    const context = await browser.newContext();
+    const context = await browser.newContext({ storageState: { cookies: [], origins: [] } });
     const first = await context.newPage();
     const second = await context.newPage();
     const pendingKey = "groupride.pending.v1";
@@ -1092,7 +1110,7 @@ for (const sameRegistration of [true, false]) {
       await first.getByRole("button", { name: "Join as passenger" }).click();
       await expect(first.getByText(/couldn’t confirm your registration/)).toBeVisible();
       const pending = (await first.evaluate(key => sessionStorage.getItem(key), pendingKey))!;
-      const { secret } = JSON.parse(pending).guestPass;
+      const { secret } = JSON.parse(pending).operation.guestPass;
 
       let laterEndpoint = alpha.endpoint;
       if (sameRegistration) {

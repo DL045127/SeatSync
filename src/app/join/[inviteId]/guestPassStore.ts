@@ -65,8 +65,9 @@ function queueGuestForget(secret: string): Storage | undefined {
   }
 }
 
-export function rememberGuestPass(pass: GuestPass, previousRevision: string | null): Promise<boolean> {
+export function rememberGuestPass(pass: GuestPass, previousRevision: string | null, ownsSlot: () => boolean): Promise<boolean> {
   return withGuestPassLock(() => {
+    if (!ownsSlot()) return false;
     const { pass: previous, revision } = readStoredChoice();
     if (previous?.secret === pass.secret) return true;
     if (revision !== previousRevision || (pass.expiresAt !== null && pass.expiresAt <= Date.now())) {

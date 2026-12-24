@@ -13,11 +13,16 @@ import { GEOAPIFY_QUOTA_MESSAGE } from "../../../contracts/geoapify-quota.ts";
 import type { StopCharge } from "../../../matching/types.ts";
 import { Attribution } from "../../locations/Attribution.tsx";
 import { LocationPicker, type Selection } from "../../locations/LocationPicker.tsx";
+import { LegacyTripSearch, OrganizerNav, SessionView, useOrganizerView } from "../../organizer/SessionView.tsx";
+import { legacyHeaders, openSignIn } from "../../organizer/browser.ts";
 import { observeGeoapifyPause } from "../../locations/geoapifyPause.ts";
 import { type CostUnit, formatCost, formatSeconds, formatTotal } from "../format.ts";
 import { DepartureFields } from "../DepartureFields.tsx";
 import {
   type OperationResponse,
+  type StoredOperation,
+  samePending,
+  adoptPending,
   claimSlot,
   clearPendingIfOwner,
   isTerminalForKey,
@@ -323,7 +328,7 @@ function PlanCards({ assignments, stopCharges, drivers: rosterDrivers, passenger
 
 export default function TripPage({ params }: { params: Promise<{ tripId: string }> }) {
   const { tripId } = use(params);
-  return <TripDashboard key={tripId} tripId={tripId} />;
+  return <SessionView><TripDashboard key={tripId} tripId={tripId} /></SessionView>;
 }
 
 function TripDashboard({ tripId }: { tripId: string }) {
@@ -331,6 +336,10 @@ function TripDashboard({ tripId }: { tripId: string }) {
   // no sessionStorage, so storageWritable() returns true optimistically; the
   // client value from this initializer is authoritative for actual blocking.
   const [storageBlocked, setStorageBlocked] = useState(() => !storageWritable());
+  const view = useOrganizerView();
+  const session = view?.state.kind === "signed-in" ? view.state.session : null;
+  const [isLegacy, setLegacy] = useState(!session);
+  const [recoveryOffer, setRecoveryOffer] = useState<{ operation: StoredOperation; scope: "legacy" | "organizer" } | null>(null);
   const [state, dispatch] = useReducer(tripReducer, tripId, initialState);
   const [message, setMessage] = useState<string | null>(null);
   const [planEditError, setPlanEditError] = useState<{ previewId: string; participantId?: string; message: string }>();
@@ -362,38 +371,55 @@ function TripDashboard({ tripId }: { tripId: string }) {
   const readGenRef = useRef(0);
   const readsInFlight = useRef(0);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (deliberate = false) => {
+    if (!view?.active()) return;
     const generation = ++readGenRef.current;
     readsInFlight.current += 1;
     dispatch({ type: "get/start" });
     try {
-      const res = await fetch(`/api/trips/${tripId}`, { cache: "no-store", signal: AbortSignal.timeout(10_000) });
-      if (res.status === 404 && generation === readGenRef.current) setTripUnavailable(true);
+      const signal = AbortSignal.any([view.signal, AbortSignal.timeout(10_000)]);
+      let legacy = !session;
+      let res = await fetch(`/api/trips/${tripId}`, { headers: view.headers, cache: "no-store", signal });
+      if (session && res.status === 404 && view.active()) {
+        legacy = true;
+        res = await fetch(`/api/trips/${tripId}`, { headers: legacyHeaders, cache: "no-store", signal });
+      } else if (session && (res.status === 401 || res.status === 409)) {
+        view.recheck();
+        return;
+      }
+      if (!view.active()) return;
+      if ((res.status === 401 || res.status === 404) && generation === readGenRef.current) setTripUnavailable(true);
       if (!res.ok) throw new Error("Trip read failed.");
       const body = (await res.json()) as Snapshot;
+      if (!view.active()) return;
       if (generation === readGenRef.current) {
+        setLegacy(legacy);
         setReadError(false);
         setTripUnavailable(false);
       }
       dispatch({ type: "get/received", generation, snapshot: body });
+      if (deliberate && !legacy && generation === readGenRef.current) view.renewActivity();
     } catch {
       // ISSUE-023: a failed read must be visible and offer retry, not loop on
       // the loading message.
-      if (generation === readGenRef.current) setReadError(true);
+      if (view.active() && generation === readGenRef.current) setReadError(true);
     } finally {
       readsInFlight.current -= 1;
     }
-  }, [tripId]);
+  }, [tripId, view, session]);
 
   // On mount/reload: restore any pending op (tab-wide) that targets THIS trip,
   // then load the current snapshot.
   useEffect(() => {
     const op = readPending();
-    if (op && op.tripId === tripId) dispatch({ type: "pending/restore", operation: op });
+    if (op && op.tripId === tripId && (op.scope === "legacy" || op.scope === "legacy-unbound" ||
+        op.scope === "organizer" && op.organizerId === session?.user.id)) {
+      dispatch({ type: "pending/restore", operation: op });
+    }
     // Initial data load on mount: fetching is the intended effect use.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    void refresh();
-  }, [tripId, refresh]);
+    void refresh(view?.beginNavigation() ?? false);
+  }, [tripId, refresh, session?.user.id, view]);
 
   useEffect(() => {
     if (state.pendingOperation) return;
@@ -423,49 +449,75 @@ function TripDashboard({ tripId }: { tripId: string }) {
   }, [state.highestObservedVersion, state.snapshot, state.pendingOperation, refresh]);
 
   async function sendMutation(
-    op: Omit<PendingOperation, "key" | "tripId"> & { key?: string },
+    op: Omit<PendingOperation, "key" | "tripId">,
+    existing?: StoredOperation,
+    probe = false,
   ): Promise<boolean> {
+    if (!view?.active()) return false;
     if (storageBlocked) {
       setMessage("Session storage is unavailable; mutations are blocked. Reads and previews still work.");
       return false;
     }
-    const key = op.key ?? crypto.randomUUID();
-    const pending: PendingOperation = {
+    const claimTrip = op.canonicalRoute.endsWith("/claim");
+    const ownerScope = !isLegacy || claimTrip;
+    if (!existing && ownerScope && !session) return false;
+    const key = existing?.key ?? crypto.randomUUID();
+    const pending: StoredOperation = existing ?? {
       key,
       method: op.method,
       canonicalRoute: op.canonicalRoute,
       normalizedBody: op.normalizedBody,
       tripId,
+      scope: ownerScope ? "organizer" : "legacy",
+      ...(ownerScope && { organizerId: session?.user.id }),
     };
+    if (existing && (!samePending(readPending(false), existing) ||
+        (existing.scope === "organizer" && existing.organizerId !== session?.user.id))) return false;
     // ISSUE-021: claim the tab-wide slot before sending. Refuse if another
     // operation (a pending creation or another trip's mutation) owns it.
-    const claim = claimSlot(pending);
+    const claim = probe ? { ok: true } as const : claimSlot(pending);
     if (!claim.ok) {
       if (claim.reason === "blocked") {
         setStorageBlocked(true);
         setMessage("Could not persist the pending operation; mutation blocked.");
       } else {
-        setMessage(
-          claim.owner.canonicalRoute === "/api/trips"
-            ? "An unresolved trip creation exists in this tab. Resolve it first."
-            : "Another operation is unresolved in this tab. Resolve it before starting another.",
-        );
+        setMessage("Another operation is unresolved in this tab. Resolve it before starting another.");
       }
       return false;
     }
+    setRecoveryOffer(null);
     dispatch({ type: "mutation/start", operation: pending });
 
     try {
-      const res = await fetch(pending.canonicalRoute, {
+      let scope: "legacy" | "organizer" = pending.scope === "organizer" || (probe && session && !isLegacy) ? "organizer" : "legacy";
+      // A missing snapshot cannot distinguish an expired legacy trip from an
+      // owned trip. Probe both scopes when needed, without applying any work.
+      const send = (scope: "legacy" | "organizer") => fetch(pending.canonicalRoute, {
         method: pending.method,
-        headers: { "content-type": "application/json", "idempotency-key": key },
+        headers: {
+          ...(scope === "organizer" ? view.headers : legacyHeaders),
+          "content-type": "application/json", "idempotency-key": key,
+          ...(probe && { "X-GroupRide-Recovery": "probe" }),
+          ...(pending.adopt && { "X-GroupRide-Recovery": "adopt" }),
+        },
+        signal: view.signal,
         body: JSON.stringify(pending.normalizedBody),
         cache: "no-store",
       });
+      let res = await send(scope);
+      if (probe && session && pending.scope !== "organizer" && view.active() && samePending(readPending(false), pending) &&
+          (scope === "organizer" && res.status === 404 || scope === "legacy" && res.status === 401)) {
+        scope = scope === "organizer" ? "legacy" : "organizer";
+        res = await send(scope);
+      }
       const body = (await res.json().catch(() => ({}))) as OperationResponse & {
         mutationVersion?: number;
         error?: { code?: string; currentVersion?: number };
       };
+      if (!view.active() || !samePending(readPending(false), pending)) return false;
+      if (res.status === 401 || body.error?.code === "SESSION_CHANGED") {
+        if (pending.scope === "organizer") view.recheck();
+      }
       // ISSUE-022: one receipt check for all outcomes. Resolve ONLY on a
       // receipt-backed terminal outcome for THIS key; clear storage only when
       // this key still owns the slot. A 503, unknown, metadata-free error
@@ -473,7 +525,9 @@ function TripDashboard({ tripId }: { tripId: string }) {
       // network error retains the exact operation for same-key retry.
       if (isTerminalForKey(key, body)) {
         clearPendingIfOwner(key); // release only a slot this key still owns
+        setRecoveryOffer(null);
         if (res.ok) {
+          if (!existing && pending.scope === "organizer" && res.headers.get("idempotency-replayed") !== "true") view.renewActivity();
           dispatch({ type: "mutation/applied", key, mutationVersion: body.mutationVersion ?? 0 });
           if (pending.method === "PATCH" && pending.canonicalRoute === `/api/trips/${tripId}`) {
             setEditingTripVersion(null);
@@ -493,10 +547,16 @@ function TripDashboard({ tripId }: { tripId: string }) {
       } else {
         // Not finalized: keep the exact operation (same key).
         dispatch({ type: "mutation/unknown", key });
-        setMessage("Outcome unknown. Retry the same operation.");
+        if (probe && body.error?.code === "NO_RECEIPT") {
+          setRecoveryOffer({ operation: pending, scope });
+          if (scope === "organizer") await refresh();
+        }
+        setMessage(probe ? "No completed operation could be confirmed. The pending request remains saved." :
+          "Outcome unknown. Retry the same operation.");
       }
     } catch {
       // Network error: retain the exact pending operation (same key).
+      if (!view.active()) return false;
       dispatch({ type: "mutation/unknown", key });
       setMessage("Network error. Retry the same operation.");
     }
@@ -504,13 +564,41 @@ function TripDashboard({ tripId }: { tripId: string }) {
   }
 
   async function retryPending(): Promise<void> {
-    const op = state.pendingOperation;
-    if (!op) return;
-    const saved = await sendMutation({ key: op.key, method: op.method, canonicalRoute: op.canonicalRoute, normalizedBody: op.normalizedBody });
+    const expected = state.pendingOperation;
+    if (!expected || !view?.active()) return;
+    const op = readPending(false);
+    if (!op || !samePending(op, expected)) {
+      setMessage("The saved request is missing, unreadable or changed. Retry is blocked.");
+      return;
+    }
+    // A separate tab can claim a legacy trip while this dashboard is paused.
+    // Probe current authorization before any signed-in legacy retry.
+    const probe = op.scope === "legacy-unbound" || (op.scope === "legacy" && !!session);
+    const saved = await sendMutation(op, op, probe);
     if (saved && op.method === "PATCH" && op.canonicalRoute === editRoute &&
         (op.normalizedBody as { details?: unknown }).details) {
       setEditing(current => current === editing ? null : current);
     }
+  }
+
+  function applyEarlierChange() {
+    const expected = state.pendingOperation;
+    if (!view?.active() || !expected || !recoveryOffer ||
+        (recoveryOffer.scope === "organizer" && !session)) return;
+    const op = readPending(false);
+    if (!op || !samePending(op, expected) || !samePending(op, recoveryOffer.operation)) {
+      setMessage("The saved request is missing, unreadable or changed. Retry is blocked.");
+      return;
+    }
+    if (!window.confirm("Apply the displayed earlier change using its original request key?")) return;
+    if (!view.active()) return;
+    if (recoveryOffer.scope === "legacy") {
+      void sendMutation(op, op);
+      return;
+    }
+    const bound = adoptPending(op, session!.user.id);
+    if (!bound) { setMessage("Could not preserve the earlier request under this account."); return; }
+    void sendMutation(bound, bound);
   }
 
   const inFlight = useRef<{ generation: number; controller: AbortController } | null>(null);
@@ -525,7 +613,7 @@ function TripDashboard({ tripId }: { tripId: string }) {
 
   async function preview(request?: { path: "edit"; body: PlanEdit } | { path: "participants"; body: PlanParticipantChange | PlanParticipantSelection }
     | { path: "reopen"; body: { baseVersion: number } }): Promise<void> {
-    if (inFlight.current || state.pendingOperation) return;
+    if (!view?.active() || inFlight.current || state.pendingOperation) return;
     const generation = state.previewGeneration + 1;
     const controller = new AbortController();
     inFlight.current = { generation, controller };
@@ -534,9 +622,10 @@ function TripDashboard({ tripId }: { tripId: string }) {
     setReopenError(undefined);
     const keepCurrent = !!request && !("exclusions" in request.body);
     dispatch({ type: "preview/start", keepCurrent });
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]);
+    const signal = AbortSignal.any([controller.signal, view.signal, AbortSignal.timeout(12_000)]);
 
     function failed(message?: string, version?: number) {
+      if (!view?.active()) return;
       if (request && !controller.signal.aborted) {
         if ("exclusions" in request.body || (version !== undefined && version !== request.body.baseVersion)) {
           setMessage(message ?? "Could not open the preview. Try again.");
@@ -556,10 +645,14 @@ function TripDashboard({ tripId }: { tripId: string }) {
     try {
       const res = await fetch(`/api/trips/${tripId}/match/${request?.path ?? "preview"}`, {
         method: "POST", cache: "no-store", signal,
-        ...(request && { headers: { "Content-Type": "application/json" }, body: JSON.stringify(request.body) }),
+        headers: { ...(isLegacy ? legacyHeaders : view.headers), ...(request && { "Content-Type": "application/json" }) },
+        ...(request && { body: JSON.stringify(request.body) }),
       });
+      if (!view.active()) return;
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
+        if (!view.active()) return;
+        if (!isLegacy && (res.status === 401 || body?.error?.code === "SESSION_CHANGED")) view.recheck();
         const version = body?.error?.currentVersion;
         const quota = observeGeoapifyPause(res, body?.error?.code);
         if (quota && !request && !controller.signal.aborted) setMessage(GEOAPIFY_QUOTA_MESSAGE);
@@ -568,6 +661,8 @@ function TripDashboard({ tripId }: { tripId: string }) {
         return;
       }
       const body = (await res.json()) as PreviewPayload;
+      if (!view.active()) return;
+      if (!isLegacy) view.renewActivity();
       dispatch({ type: "preview/received", generation,
         preview: request?.path === "participants" && "participantId" in request.body ? { ...body, participantChange: true } : body });
     } catch {
@@ -735,7 +830,17 @@ function TripDashboard({ tripId }: { tripId: string }) {
   }
 
   return (
-    <main className="page dashboard" id="main-content" tabIndex={-1}>
+    <LegacyTripSearch legacy={isLegacy}><main className="page dashboard" id="main-content" tabIndex={-1}>
+      <OrganizerNav />
+      {snapshot && isLegacy && <section className="notice">
+        <p>This trip is still managed through its private organizer link.</p>
+        {session ? <button type="button" disabled={!!pending || storageBlocked} onClick={() => {
+          if (window.confirm(`Permanently claim ${snapshot.name} for ${session.user.email}? The private link alone will no longer manage it.`)) {
+            void sendMutation({ method: "POST", canonicalRoute: `/api/trips/${tripId}/claim`, normalizedBody: {} });
+          }
+        }}>Claim trip</button> : <button type="button" onClick={() => openSignIn(location.pathname)}>Sign in to claim this trip</button>}
+        {pending && session && <a href={`/trips/${tripId}`} target="_blank" rel="noopener noreferrer">Open a separate tab to claim</a>}
+      </section>}
       <header className="page-heading">
         <h1>{snapshot?.name ?? "Trip"}</h1>
         {snapshot ? (
@@ -791,6 +896,14 @@ function TripDashboard({ tripId }: { tripId: string }) {
         <section className="notice">
           <p role="status">Pending operation. Retry the last change before continuing.</p>
           <button onClick={retryPending}>Retry</button>
+          {recoveryOffer?.operation.key === pending.key && <>
+            <p>Earlier request: {pending.method} {pending.canonicalRoute.split("/").slice(4).join("/") || "trip details"}</p>
+            <pre>{JSON.stringify(pending.normalizedBody, (key, value) =>
+              key.endsWith("SelectionToken") ? "[previously selected address]" : value, 2)}</pre>
+            <p>{recoveryOffer.scope === "organizer" ? "Apply under your current organizer account." : "Apply using the original private organizer link."}
+              {" "}If the trip has expired, this will resolve the request as expired.</p>
+            <button onClick={applyEarlierChange}>Apply earlier change</button>
+          </>}
         </section>
       ) : null}
 
@@ -955,7 +1068,7 @@ function TripDashboard({ tripId }: { tripId: string }) {
       ) : (
         <p role="status" className="empty-state">{readError ? "Trip unavailable." : "Loading current trip…"}</p>
       )}
-    </main>
+    </main></LegacyTripSearch>
   );
 }
 

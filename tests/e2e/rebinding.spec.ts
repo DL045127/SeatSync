@@ -5,21 +5,22 @@
 // pages answer for any Host, so this is the real attack, not a simulation of header values.
 // (launchOptions can only be set at the top level of a spec file, hence a file of its own.)
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
+import { test, organizerHeaders } from "./organizer.ts";
 
 test.use({ launchOptions: { args: ["--host-resolver-rules=MAP evil.example 127.0.0.1"] } });
 
-const postTrip = (page: Page) =>
-  page.evaluate(async () => {
+const postTrip = (page: Page, identity: Record<string, string> = {}) =>
+  page.evaluate(async headers => {
     // crypto.randomUUID needs a secure context, which a rebound http origin is not.
     const uuid = "xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx".replace(/x/g, () => Math.floor(Math.random() * 16).toString(16));
     const res = await fetch("/api/trips", {
       method: "POST",
-      headers: { "content-type": "application/json", "idempotency-key": uuid },
+      headers: { "content-type": "application/json", "idempotency-key": uuid, "X-GroupRide-Protocol": "2", ...headers },
       body: JSON.stringify({ name: "Rebound", destinationLabel: "Union", departAt: "2026-03-01T09:30:00+00:00" }),
     });
     return { status: res.status, body: (await res.json().catch(() => null)) as { error?: { code?: string } } | null };
-  });
+  }, identity);
 
 test("ISSUE-054: a write from a page served under a rebound hostname is refused; the real origin still works", async ({ page }) => {
   await page.goto("http://evil.example:3100/");
@@ -28,11 +29,13 @@ test("ISSUE-054: a write from a page served under a rebound hostname is refused;
   expect(rebound.status).toBe(403);
   expect(rebound.body?.error?.code).toBe("CROSS_SITE_REQUEST");
 
-  // The legitimate loopback origins are unaffected (controls, so a blanket refusal cannot pass).
+  // The configured organizer origin and verified identity provide the positive control.
   await page.goto("http://127.0.0.1:3100/");
-  expect((await postTrip(page)).status).toBe(201);
+  const headers = await organizerHeaders(page);
+  delete (headers as Partial<typeof headers>).Origin;
+  expect((await postTrip(page, headers)).status).toBe(201);
   await page.goto("http://localhost:3100/");
-  expect((await postTrip(page)).status).toBe(201);
+  expect((await postTrip(page)).status).toBe(403);
 });
 
 // ISSUE-060. A same-origin GET carries no `Origin` header, so a check that consults the trusted

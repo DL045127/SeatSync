@@ -3,7 +3,8 @@
 // The global setup resets the test database once; each test creates its own
 // trip, so tests do not interfere.
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
+import { test, legacyTrip, organizerHeaders } from "./organizer.ts";
 import { fillDeparture } from "./departure.ts";
 
 /** Create a trip from the home page and land on its trip page. */
@@ -58,11 +59,10 @@ test("a private organizer link works in a fresh browser without a workspace", as
   page.on("request", request => {
     if (new URL(request.url()).pathname.startsWith("/api/workspace")) workspaceRequests.push(request.url());
   });
-  await createTrip(page, "Link-only organizer");
+  await page.goto(`/trips/${await legacyTrip("Link-only organizer")}`);
   const organizerUrl = page.url();
   expect(workspaceRequests).toEqual([]);
-  expect(await page.context().cookies()).toEqual([]);
-  const fresh = await browser.newPage();
+  const fresh = await browser.newPage({ storageState: { cookies: [], origins: [] } });
   try {
     await fresh.goto(organizerUrl);
     await addDriver(fresh, "Dana", "north", 1);
@@ -254,10 +254,10 @@ test("discard a preview, clear a saved plan, and protect a replacement plan from
   await expect(saved.getByRole("article", { name: "Dana" })).toContainText("Alex");
   const data = original.postDataJSON();
   const key = original.headers()["idempotency-key"];
-  const replay = await page.request.post(route, { headers: { "idempotency-key": key }, data });
+  const replay = await page.request.post(route, { headers: { ...await organizerHeaders(page), "idempotency-key": key }, data });
   expect(replay.status()).toBe(200);
   expect(await replay.json()).toMatchObject({ operation: { key, outcome: "applied" } });
-  const stale = await page.request.post(route, { headers: { "idempotency-key": crypto.randomUUID() }, data });
+  const stale = await page.request.post(route, { headers: { ...await organizerHeaders(page), "idempotency-key": crypto.randomUUID() }, data });
   expect(stale.status()).toBe(409);
   expect(await stale.json()).toMatchObject({ error: { code: "STALE_VERSION" } });
   await page.reload();
@@ -298,7 +298,7 @@ test("edit zone participants in place and invalidate the saved plan only when de
   await expect(page.getByText(/Dani \(west\) seats 2/)).toBeVisible();
   await expect(page.getByText(/Avery \(south\)/)).toBeVisible();
   await expect(page.getByTestId("trip-status")).toHaveAttribute("data-version", String(before + 2));
-  const response = await page.request.get(`/api/trips/${tripId}`);
+  const response = await page.request.get(`/api/trips/${tripId}`, { headers: await organizerHeaders(page) });
   const roster = await response.json();
   expect(roster.drivers).toHaveLength(1);
   expect(roster.requests).toHaveLength(1);
@@ -411,9 +411,9 @@ test("WF-1 / WF-4: create → register → preview → save → reload shows 1 m
     .toHaveText(/Pat.*cost 7/);
 });
 
-test("ISSUE-021: blocked storage sends zero creation requests; a lost creation retries to one trip", async ({ browser }) => {
+test("ISSUE-021: blocked storage sends zero creation requests; a lost creation retries to one trip", async ({ browser, organizerState }) => {
   // Part 1: with storage writes blocked, the create form must not transmit.
-  const blockedContext = await browser.newContext();
+  const blockedContext = await browser.newContext({ storageState: organizerState });
   await blockedContext.addInitScript(() => {
     const blocked = () => {
       throw new DOMException("blocked", "QuotaExceededError");
@@ -448,7 +448,7 @@ test("ISSUE-021: blocked storage sends zero creation requests; a lost creation r
   // retry the ORIGINAL key and verify the receipt replays to exactly one trip
   // (one durable effect). This exercises a true lost-acknowledgement, not an
   // aborted-before-server request.
-  const context = await browser.newContext();
+  const context = await browser.newContext({ storageState: organizerState });
   const page = await context.newPage();
   try {
     let firstKey: string | undefined;
@@ -496,29 +496,29 @@ test("ISSUE-021: blocked storage sends zero creation requests; a lost creation r
     expect([...seenKeys][0]).toBe(firstKey);
     expect(url.slice(url.lastIndexOf("/") + 1)).toBe(committedId);
     // The committed trip is readable and at version 0 (a fresh, single create).
-    const snapshot = await page.request.get(`/api/trips/${committedId}`).then((r) => r.json());
+    const snapshot = await page.request.get(`/api/trips/${committedId}`, { headers: await organizerHeaders(page) }).then((r) => r.json());
     expect((snapshot as { version: number }).version).toBe(0);
   } finally {
     await context.close();
   }
 });
 
-test("ISSUE-021: creation is blocked when another operation already owns the tab slot", async ({ browser }) => {
-  const context = await browser.newContext();
+test("ISSUE-021: creation is blocked when another operation already owns the tab slot", async ({ browser, organizerState }) => {
+  const context = await browser.newContext({ storageState: organizerState });
   const page = await context.newPage();
   try {
-    // Seed the shared slot with a TRIP operation (as if a trip mutation is
-    // pending), then visit Home and attempt to create.
+    // Seed an old tab slot after hydration, then reload into the v2 workflow.
     await page.goto("/");
+    await expect(page.getByRole("button", { name: "Create trip" })).toBeEnabled();
     await page.evaluate(() => {
       sessionStorage.setItem(
         "groupride.pending.v1",
         JSON.stringify({
           key: "11111111-1111-4111-8111-111111111111",
           method: "PATCH",
-          canonicalRoute: "/api/trips/abc/drivers/def",
+          canonicalRoute: "/api/trips/31111111-1111-4111-8111-111111111111/drivers/41111111-1111-4111-8111-111111111111",
           normalizedBody: { baseVersion: 0, active: false },
-          tripId: "abc",
+          tripId: "31111111-1111-4111-8111-111111111111",
         }),
       );
     });
@@ -540,7 +540,7 @@ test("ISSUE-021: creation is blocked when another operation already owns the tab
     // No creation POST was sent and the stored recovery record is unchanged.
     expect(creationRequests).toBe(0);
     const after = await page.evaluate(() => sessionStorage.getItem("groupride.pending.v1"));
-    expect(after).toBe(before);
+    expect(JSON.parse(after!)).toEqual({ version: 2, scope: "legacy-unbound", operation: JSON.parse(before!) });
   } finally {
     await context.close();
   }
@@ -574,10 +574,10 @@ test("ISSUE-021: a trip mutation is blocked and does not overwrite a pending cre
   await page.getByTestId("driver-form").getByRole("button", { name: "Add driver" }).click();
 
   // The registration is refused: no POST, the creation slot is intact.
-  await expect(page.getByText(/unresolved trip creation/i)).toBeVisible();
+  await expect(page.getByText(/another operation is unresolved/i)).toBeVisible();
   expect(driverPosts).toBe(0);
   const after = await page.evaluate(() => sessionStorage.getItem("groupride.pending.v1"));
-  expect(after).toBe(before);
+  expect(JSON.parse(after!)).toEqual({ version: 2, scope: "legacy-unbound", operation: JSON.parse(before!) });
   void tripId;
 });
 
@@ -691,9 +691,9 @@ test("WF-2: editing available seats clears the plan and rematch saves a valid re
   expect(unassignedText).not.toContain(assignedRider as string);
 });
 
-test("WF-3: two sessions, stale commit gives a review/refresh flow without silent overwrite", async ({ browser }) => {
-  const contextA = await browser.newContext();
-  const contextB = await browser.newContext();
+test("WF-3: two organizer clients, stale commit gives a review/refresh flow without silent overwrite", async ({ browser, organizerState }) => {
+  const contextA = await browser.newContext({ storageState: organizerState });
+  const contextB = await browser.newContext({ storageState: organizerState });
   const pageA = await contextA.newPage();
   const pageB = await contextB.newPage();
   try {
@@ -701,7 +701,7 @@ test("WF-3: two sessions, stale commit gives a review/refresh flow without silen
     await addDriver(pageA, "Alex", "north", 1);
     await addPassenger(pageA, "Bo", "east");
 
-    // Both sessions open the same trip and preview the same version.
+    // Both clients open the same trip and preview the same version.
     await pageB.goto(`/trips/${tripId}`);
     await expect(pageB.getByTestId("trip-status")).toHaveAttribute("data-version", "2");
     await pageA.getByRole("button", { name: "Preview" }).click();
@@ -739,7 +739,7 @@ test("inactive drivers and passengers disappear from the dashboard and stay hidd
   await page.reload();
   await expect(page.getByText("No active drivers.")).toBeVisible();
   await expect(page.getByText("No active passengers.")).toBeVisible();
-  const response = await page.request.get(`/api/trips/${tripId}`);
+  const response = await page.request.get(`/api/trips/${tripId}`, { headers: await organizerHeaders(page) });
   expect(await response.json()).toMatchObject({
     drivers: [{ name: "Dana", active: false }],
     requests: [{ name: "Alex", active: false }],
@@ -774,15 +774,16 @@ test("U-02: reload replays the exact registration receipt after a withdrawal", a
   expect(first.postDataJSON()).toEqual(passenger);
   expect(originalReceipt).toMatchObject({ id: expect.any(String), mutationVersion: 1, operation: { key, outcome: "applied" } });
   const stored = await pendingSlot();
-  expect(JSON.parse(stored!)).toEqual({ key, tripId, method: "POST", canonicalRoute: route, normalizedBody: passenger });
+  expect(JSON.parse(stored!)).toEqual({ version: 2, scope: "organizer", organizerId: expect.any(String),
+    operation: { key, tripId, method: "POST", canonicalRoute: route, normalizedBody: passenger } });
 
   // A separate client withdraws the committed passenger while the tab is uncertain.
   const withdrawal = await page.request.patch(`${route}/${originalReceipt.id}`, {
-    headers: { "idempotency-key": crypto.randomUUID() },
+    headers: { ...await organizerHeaders(page), "idempotency-key": crypto.randomUUID() },
     data: { baseVersion: originalReceipt.mutationVersion, active: false },
   });
   expect(withdrawal.status()).toBe(200);
-  const withdrawn = await (await page.request.get(trip)).json();
+  const withdrawn = await (await page.request.get(trip, { headers: await organizerHeaders(page) })).json();
   expect(withdrawn).toMatchObject({ version: 2, requests: [{ ...passenger, id: originalReceipt.id, active: false }] });
 
   await page.reload();
@@ -802,7 +803,7 @@ test("U-02: reload replays the exact registration receipt after a withdrawal", a
   expect(await pendingSlot()).toBeNull();
   await expect(page.getByText("No active passengers.")).toBeVisible();
   await expect(page.getByText(/Lee \(north\)/)).toHaveCount(0);
-  expect(await (await page.request.get(trip)).json()).toEqual(withdrawn);
+  expect(await (await page.request.get(trip, { headers: await organizerHeaders(page) })).json()).toEqual(withdrawn);
 });
 
 test("ISSUE-022: only a receipt-backed matching-key terminal response resolves a pending op", async ({ page }) => {
@@ -836,8 +837,8 @@ test("ISSUE-022: only a receipt-backed matching-key terminal response resolves a
   void tripId;
 });
 
-test("U-03: unavailable session storage blocks mutations before sending; reads/preview still work", async ({ browser }) => {
-  const context = await browser.newContext();
+test("U-03: unavailable session storage blocks mutations before sending; reads/preview still work", async ({ browser, organizerState }) => {
+  const context = await browser.newContext({ storageState: organizerState });
   // Make sessionStorage writes throw in every document of this context.
   await context.addInitScript(() => {
     const blocked = () => {
@@ -854,17 +855,18 @@ test("U-03: unavailable session storage blocks mutations before sending; reads/p
   try {
     // Create the trip via the API directly (creation also needs storage-free
     // flow); then open its page in the storage-blocked context.
+    await page.goto("/");
     const created = await page.request.post("/api/trips", {
-      headers: { "idempotency-key": crypto.randomUUID() },
+      headers: { ...await organizerHeaders(page), "idempotency-key": crypto.randomUUID() },
       data: { name: "No Storage Trip", destinationLabel: "Union", departAt: "2026-03-01T09:30:00+00:00" },
     });
     const { id } = (await created.json()) as { id: string };
     await page.request.post(`/api/trips/${id}/drivers`, {
-      headers: { "idempotency-key": crypto.randomUUID() },
+      headers: { ...await organizerHeaders(page), "idempotency-key": crypto.randomUUID() },
       data: { name: "Sky", zoneId: "north", seatCapacity: 1 },
     });
     await page.request.post(`/api/trips/${id}/requests`, {
-      headers: { "idempotency-key": crypto.randomUUID() },
+      headers: { ...await organizerHeaders(page), "idempotency-key": crypto.randomUUID() },
       data: { name: "Robin", zoneId: "east" },
     });
 
@@ -889,4 +891,119 @@ test("U-03: unavailable session storage blocks mutations before sending; reads/p
   } finally {
     await context.close();
   }
+});
+
+for (const committed of [false, true]) {
+  test(`ISSUE-202: recover a ${committed ? "committed" : "never-sent"} legacy write after claiming in another tab`, async ({ page }) => {
+    const id = await legacyTrip("Separate tab claim");
+    const route = `/api/trips/${id}/drivers`;
+    const slot = "groupride.pending.v1";
+    await page.goto(`/trips/${id}`);
+    await expect(page.getByRole("button", {name:"Claim trip",exact:true})).toBeVisible();
+    let key = "";
+    let body: unknown;
+    await page.route("**" + route, async intercepted => {
+      key = intercepted.request().headers()["idempotency-key"];
+      body = intercepted.request().postDataJSON();
+      if (committed) expect((await intercepted.fetch()).status()).toBe(201);
+      await intercepted.fulfill({status:503,json:{error:{code:"DATABASE_UNAVAILABLE"}}});
+    }, {times:1});
+    await page.getByLabel("Driver name").fill("Earlier driver");
+    await page.getByLabel("Driver zone").selectOption("east");
+    await page.getByRole("button",{name:"Add driver"}).click();
+    await expect(page.getByText("Outcome unknown. Retry the same operation.")).toBeVisible();
+    const saved = await page.evaluate(key=>sessionStorage.getItem(key),slot);
+    expect(JSON.parse(saved!).scope).toBe("legacy");
+
+    const opened = page.context().waitForEvent("page");
+    await page.getByRole("link",{name:"Open a separate tab to claim"}).click();
+    const other = await opened;
+    try {
+      await other.getByRole("button",{name:"Claim trip",exact:true}).waitFor();
+      other.once("dialog",dialog=>void dialog.accept());
+      await other.getByRole("button",{name:"Claim trip",exact:true}).click();
+      await expect(other.getByRole("button",{name:"Claim trip",exact:true})).toHaveCount(0);
+    } finally { await other.close(); }
+    await page.bringToFront();
+
+    const requests: {key:string;body:unknown;recovery:string|undefined}[] = [];
+    page.on("request", request => {
+      if (request.url().endsWith(route)) requests.push({key:request.headers()["idempotency-key"],body:request.postDataJSON(),recovery:request.headers()["x-groupride-recovery"]});
+    });
+    const reply = page.waitForResponse(response=>response.url().endsWith(route) && response.status()===(committed?201:409));
+    await page.getByRole("button",{name:"Retry",exact:true}).click();
+    const result = await reply;
+    if (!committed) {
+      expect((await result.json()).error.code).toBe("NO_RECEIPT");
+      await expect(page.getByRole("button",{name:"Apply earlier change"})).toBeVisible();
+      expect(await page.evaluate(key=>sessionStorage.getItem(key),slot)).toBe(saved);
+      expect(requests.every(request=>request.recovery==="probe")).toBe(true);
+      const before = await (await page.request.get(`/api/trips/${id}`,{headers:await organizerHeaders(page)})).json();
+      expect(before.drivers).toHaveLength(0);
+      page.once("dialog",dialog=>void dialog.accept());
+      await page.getByRole("button",{name:"Apply earlier change"}).click();
+    } else {
+      expect(result.headers()["idempotency-replayed"]).toBe("true");
+    }
+    await expect(page.getByRole("button",{name:"Retry",exact:true})).toHaveCount(0);
+    await expect(page.getByText(/Earlier driver \(east\)/)).toBeVisible();
+    expect(await page.evaluate(key=>sessionStorage.getItem(key),slot)).toBeNull();
+    expect(requests.length).toBeGreaterThan(0);
+    expect(requests.every(request=>request.key===key && JSON.stringify(request.body)===JSON.stringify(body))).toBe(true);
+    expect(requests.at(-1)?.recovery).toBe(committed?"probe":"adopt");
+    const final = await (await page.request.get(`/api/trips/${id}`,{headers:await organizerHeaders(page)})).json();
+    expect(final.drivers).toHaveLength(1);
+  });
+}
+
+test("ISSUE-204: organizer retry blocks a substituted operation and recovers the original", async ({ page }) => {
+  const id = await createTrip(page, "Organizer retry identity");
+  const trip = `/api/trips/${id}`;
+  const expiryRoute = trip + "/expiry";
+  const pendingKey = "groupride.pending.v1";
+  const headers = await organizerHeaders(page);
+  const snapshot = async () => (await page.request.get(trip, { headers })).json();
+  const before = await snapshot();
+  await page.route("**" + expiryRoute, route =>
+    route.fulfill({ status: 503, json: { error: { code: "DATABASE_UNAVAILABLE" } } }), { times: 1 });
+  await page.getByRole("button", { name: "Extend by 24 hours" }).click();
+  await expect(page.getByText("Outcome unknown. Retry the same operation.")).toBeVisible();
+  const original = (await page.evaluate(key => sessionStorage.getItem(key), pendingKey))!;
+  const envelope = JSON.parse(original);
+  const writeSlot = (raw: string) => page.evaluate(({ key, raw }) => sessionStorage.setItem(key, raw), { key: pendingKey, raw });
+  const substituted = JSON.stringify({
+    ...envelope, operation: {
+      ...envelope.operation, canonicalRoute: trip + "/drivers",
+      normalizedBody: { name: "Unexpected driver", zoneId: "east", seatCapacity: 1 },
+    },
+  });
+
+  const dispatched: string[] = [];
+  page.on("request", request => {
+    if (request.method() === "POST" && new URL(request.url()).pathname.startsWith(trip + "/")) {
+      dispatched.push(new URL(request.url()).pathname);
+    }
+  });
+  const retry = page.getByRole("button", { name: "Retry", exact: true });
+  for (const replacement of [substituted, JSON.stringify(envelope.operation)]) {
+    await writeSlot(replacement);
+    await retry.click();
+    await expect(page.getByText("The saved request is missing, unreadable or changed. Retry is blocked.")).toBeVisible();
+    expect(await page.evaluate(key => sessionStorage.getItem(key), pendingKey)).toBe(replacement);
+  }
+  expect(dispatched).toEqual([]);
+  expect(await snapshot()).toMatchObject({ expiresAt: before.expiresAt, drivers: [] });
+
+  await writeSlot(original);
+  const completed = page.waitForResponse(response => response.url().endsWith(expiryRoute) && response.ok());
+  await retry.click();
+  const response = await completed;
+  expect(response.request().headers()["idempotency-key"]).toBe(envelope.operation.key);
+  expect(response.request().postDataJSON()).toEqual(envelope.operation.normalizedBody);
+  await expect(retry).toHaveCount(0);
+  expect(await page.evaluate(key => sessionStorage.getItem(key), pendingKey)).toBeNull();
+  expect(dispatched).toEqual([expiryRoute]);
+  expect(await snapshot()).toMatchObject({
+    expiresAt: new Date(Date.parse(before.expiresAt) + 86_400_000).toISOString(), drivers: [],
+  });
 });

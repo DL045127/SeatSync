@@ -1,121 +1,84 @@
 "use client";
 
-import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useState, type FormEvent } from "react";
 import { DepartureFields } from "./trips/DepartureFields.tsx";
-import type { PendingOperation } from "./trips/reducer.ts";
 import { normalizeCreateTrip, type NormalizedCreateTrip } from "../contracts/index.ts";
 import { LocationPicker, type Selection } from "./locations/LocationPicker.tsx";
+import { OrganizerNav, SessionView, useOrganizerView } from "./organizer/SessionView.tsx";
+import { legacyHeaders, navigateAfterMutation, openSignIn } from "./organizer/browser.ts";
 import {
-  type OperationResponse,
-  claimSlot,
-  clearPendingIfOwner,
-  isTerminalForKey,
-  readPending,
-  storageWritable,
+  adoptPending, claimSlot, clearPendingIfOwner, isTerminalForKey, readPending, samePending, storageWritable,
+  type OperationResponse, type StoredOperation,
 } from "./trips/pendingStore.ts";
 
-// Trip creation page. One tab-wide pending operation is persisted before the
-// request is sent, so a lost response is recoverable by retrying the ORIGINAL
-// key (ISSUE-021); with storage unavailable, creation is blocked before any
-// request is sent.
-export default function Home() {
-  const router = useRouter();
+function CreateTrip() {
+  const view = useOrganizerView();
+  const session = view?.state.kind === "signed-in" ? view.state.session : null;
   const [name, setName] = useState("");
   const [destinationLabel, setDestinationLabel] = useState("");
-  // Zone trips are the default and unchanged. An address trip carries a venue
-  // chosen from search; its signed selection token is the only venue input.
   const [mode, setMode] = useState<"zone" | "address">("zone");
   const [venue, setVenue] = useState<Selection | null>(null);
   const [pickerReset, setPickerReset] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  // Storage availability is decided once in the lazy initializer (SSR-safe:
-  // storageWritable() returns true when there is no window, and the client
-  // re-evaluates on hydration).
   const [storageBlocked, setStorageBlocked] = useState(() => !storageWritable());
-  const [pending, setPending] = useState<PendingOperation | null>(null);
-  // A pending op that belongs to a TRIP (not this create page) occupies the
-  // tab's single slot; creation must not overwrite it (ISSUE-021).
-  const [slotOwnedByTrip, setSlotOwnedByTrip] = useState<string | null>(null);
+  const [slot, setSlot] = useState(readPending);
+  const [canAdopt, setCanAdopt] = useState(false);
+  const pending = slot?.canonicalRoute === "/api/trips" &&
+    (slot.scope !== "organizer" || slot.organizerId === session?.user.id) ? slot : null;
+  const occupied = !!slot && !pending;
 
-  // On mount: inspect the shared slot. A create op is restored for retry here;
-  // a trip op means another operation owns the slot and must be resolved first.
-  useEffect(() => {
-    if (storageBlocked) return;
-    const op = readPending();
-    if (!op) return;
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    if (op.canonicalRoute === "/api/trips") setPending(op);
-    else if (op.tripId) setSlotOwnedByTrip(op.tripId);
-  }, [storageBlocked]);
-
-  async function send(op: PendingOperation): Promise<void> {
+  async function send(op: StoredOperation, probe = false, deliberate = false) {
+    if (!view?.active() || (op.scope === "organizer" && op.organizerId !== session?.user.id)) return;
+    if (!samePending(readPending(false), op)) {
+      setError("The saved request is missing, unreadable or changed. Retry is blocked.");
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
-      const res = await fetch(op.canonicalRoute, {
-        method: op.method,
+      const response = await fetch(op.canonicalRoute, {
+        method: op.method, cache: "no-store", signal: view.signal,
         headers: {
-          "content-type": "application/json",
-          "idempotency-key": op.key,
+          ...(op.scope === "organizer" || session ? view.headers : legacyHeaders),
+          "Content-Type": "application/json", "Idempotency-Key": op.key,
+          ...(probe && { "X-GroupRide-Recovery": "probe" }),
+          ...(op.adopt && { "X-GroupRide-Recovery": "adopt" }),
         },
         body: JSON.stringify(op.normalizedBody),
-        cache: "no-store",
       });
-      const body = (await res.json().catch(() => ({}))) as OperationResponse & {
-        id?: string;
-        error?: { code?: string; message?: string };
+      const result = await response.json().catch(() => ({})) as OperationResponse & {
+        id?: string; receiptRedacted?: boolean; error?: { code?: string; message?: string };
       };
-      // ISSUE-022: resolve ONLY on a receipt-backed terminal outcome for this
-      // key. A bare 500, a 503, an unknown outcome, a key-reuse 409, or a
-      // mismatched-key 200 all retain the operation for same-key retry.
-      if (isTerminalForKey(op.key, body)) {
-        // Release only a slot this key still owns (a delayed receipt must not
-        // clear a newer operation's slot — ISSUE-021).
-        clearPendingIfOwner(op.key);
-        setPending(null);
-        if (res.ok && body.id) {
-          router.push(`/trips/${body.id}`);
-          return;
-        }
-        setError(body.error?.message ?? `Creation rejected (${res.status}).`);
-        // A rejected selection (expired, or from before a reset) must be searched again.
-        if (body.error?.code === "LOCATION_SELECTION_INVALID") {
-          setVenue(null);
-          setPickerReset((n) => n + 1);
-        }
+      if (!view.active() || !samePending(readPending(false), op)) return;
+      if (session && (response.status === 401 || result.error?.code === "SESSION_CHANGED")) {
+        view.recheck();
         return;
       }
-      setPending(op);
-      setError("Outcome unknown. Retry the same creation.");
+      if (isTerminalForKey(op.key, result)) {
+        if (deliberate && response.ok && response.headers.get("idempotency-replayed") !== "true") view.renewActivity();
+        clearPendingIfOwner(op.key);
+        setSlot(null);
+        if (response.ok && result.id) { navigateAfterMutation(`/trips/${result.id}`); return; }
+        setError(result.receiptRedacted ? "The earlier request was finalized. Its original response is unavailable." :
+          result.error?.message ?? "Creation rejected.");
+        if (result.error?.code === "LOCATION_SELECTION_INVALID") {
+          setVenue(null);
+          setPickerReset(value => value + 1);
+        }
+      } else {
+        setCanAdopt(probe && result.error?.code === "NO_RECEIPT");
+        setError(probe ? "The earlier creation could not be recovered. Its pending request is still saved." :
+          "Outcome unknown. Retry the same creation.");
+      }
     } catch {
-      // Network error: retain the exact pending op (same key) for retry.
-      setPending(op);
-      setError("Network error. Retry the same creation.");
-    } finally {
-      setBusy(false);
-    }
+      if (view.active()) setError("Network error. Check the pending creation again.");
+    } finally { setBusy(false); }
   }
 
-  async function create(e: React.FormEvent<HTMLFormElement>) {
+  async function create(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (storageBlocked) {
-      setError("Session storage is unavailable; creation is blocked.");
-      return;
-    }
-    // ISSUE-021: never overwrite the tab's single slot while it is occupied.
-    const existing = readPending();
-    if (existing) {
-      if (existing.canonicalRoute === "/api/trips") {
-        setPending(existing);
-        setError("An unresolved creation already exists in this tab. Retry it first.");
-      } else {
-        setSlotOwnedByTrip(existing.tripId);
-        setError("Another operation is unresolved in this tab. Resolve it before creating a trip.");
-      }
-      return;
-    }
+    if (!view?.active() || !session || storageBlocked || busy) return;
     const departAt = new FormData(e.currentTarget).get("departAt");
     if (typeof departAt !== "string" || !departAt) return;
 
@@ -147,57 +110,51 @@ export default function Home() {
       );
       return;
     }
-    const op: PendingOperation = {
+    const op: StoredOperation = {
       key: crypto.randomUUID(),
       method: "POST",
       canonicalRoute: "/api/trips",
       normalizedBody,
       tripId: null,
+      scope: "organizer", organizerId: session.user.id,
     };
-    // Claim the tab's single slot atomically (re-checks occupancy + writes).
+
     const claim = claimSlot(op);
     if (!claim.ok) {
-      if (claim.reason === "blocked") {
-        setStorageBlocked(true);
-        setError("Could not persist the operation; creation blocked.");
-      } else if (claim.owner.canonicalRoute === "/api/trips") {
-        setPending(claim.owner);
-        setError("An unresolved creation already exists in this tab. Retry it first.");
-      } else {
-        setSlotOwnedByTrip(claim.owner.tripId);
-        setError("Another operation is unresolved in this tab. Resolve it before creating a trip.");
-      }
+      setStorageBlocked(claim.reason === "blocked");
+      setSlot(readPending());
+      setError("Could not reserve the pending operation slot.");
       return;
     }
-    setPending(op);
-    await send(op);
+    setSlot(op);
+    await send(op, false, true);
   }
 
-  return (
-    <main className="page create-page" id="main-content" tabIndex={-1}>
-      <div className="create-content">
-        <header className="page-heading">
-          <h1>Create a trip</h1>
-          <p>Set the destination and departure time. You’ll add drivers and passengers once the trip is created.</p>
-        </header>
-        {storageBlocked ? <p role="alert">Session storage unavailable: creation is blocked.</p> : null}
+  function adopt(op: StoredOperation) {
+    if (!session || !view?.active() || !window.confirm("Create the previously requested trip under this organizer account?")) return;
+    const bound = adoptPending(op, session.user.id);
+    if (!bound) { setError("Could not preserve the pending request under this account."); return; }
+    setSlot(bound);
+    void send(bound);
+  }
 
-        {pending ? (
-          <section className="notice">
-            <p role="status">An unresolved creation exists in this tab. Retry it with its original key.</p>
-            <button onClick={() => void send(pending)} disabled={busy}>Retry creation</button>
-          </section>
-        ) : null}
-
-        {slotOwnedByTrip ? (
-          <section className="notice">
-            <p role="status">
-              Another operation is unresolved in this tab. Resolve it before creating a new trip.
-            </p>
-            <a href={`/trips/${slotOwnedByTrip}`}>Go to the pending trip</a>
-          </section>
-        ) : null}
-
+  return <main className="page create-page" id="main-content" tabIndex={-1}>
+    <div className="create-content">
+      <header className="page-heading"><h1>Create a trip</h1><OrganizerNav /></header>
+      {!session && <p><button onClick={() => openSignIn("/")}>Sign in to create a trip</button></p>}
+      {storageBlocked && <p role="alert">Session storage is unavailable or contains an unreadable operation. Creation is blocked.</p>}
+      {occupied && <p role="status">Another operation is unresolved in this tab.</p>}
+      {pending && <section className="notice">
+        <p role="status">An unresolved creation exists in this tab.</p>
+        <button disabled={busy} onClick={() => void send(pending, pending.scope !== "organizer")}>
+          {pending.scope === "organizer" ? "Retry creation" : "Check earlier creation"}
+        </button>
+        {session && canAdopt && pending.scope !== "organizer" && <button disabled={busy} onClick={() => adopt(pending)}>
+          Create under this account
+        </button>}
+      </section>}
+      {error && <p role="alert">{error}</p>}
+      {session && (
         <form className="card create-form" onSubmit={create}>
           <h2>Trip details</h2>
           <label>
@@ -246,16 +203,20 @@ export default function Home() {
             />
           )}
           <DepartureFields />
-          {error ? <p role="alert">{error}</p> : null}
           <button
             type="submit"
-            disabled={busy || storageBlocked || !!pending || !!slotOwnedByTrip || (mode === "address" && !venue)}
+            disabled={busy || !session || storageBlocked || !!pending || occupied || (mode === "address" && !venue)}
           >
             {busy ? "Creating…" : "Create trip"} <span aria-hidden="true">→</span>
           </button>
         </form>
-      </div>
-      <div className="trip-hero" aria-hidden="true" />
-    </main>
-  );
+
+      )}
+    </div>
+    <div className="trip-hero" aria-hidden="true" />
+  </main>;
+}
+
+export default function Home() {
+  return <SessionView heading="Create a trip"><CreateTrip /></SessionView>;
 }

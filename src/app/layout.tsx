@@ -14,11 +14,11 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         <a className="skip-link" href="#main-content">Skip to main content</a>
         <header className="site-header">
           <div className="header-inner">
-            <Link className="brand" href="/">
+            <Link className="brand" href="/" prefetch={false}>
               <span className="brand-mark" aria-hidden="true"><span /><span /></span>
               GroupRide
             </Link>
-            <Link className="new-trip" href="/"><span aria-hidden="true">+</span> New trip</Link>
+            <Link className="new-trip" href="/" prefetch={false}><span aria-hidden="true">+</span> New trip</Link>
           </div>
         </header>
         {children}
