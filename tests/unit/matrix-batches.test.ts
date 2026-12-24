@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { AddressPoint } from "../../src/matching/address.ts";
 import { matrixBatches } from "../../src/routing/matrix.ts";
 
@@ -54,4 +54,16 @@ test("five dispatches share one rolling window and a canceled waiter takes no sl
   expect(performance.now() - start).toBeGreaterThanOrEqual(1000);
   limit.quotaResponse("7");
   await expect(limit.acquire(signal)).rejects.toMatchObject({ code: "ROUTING_QUOTA", retryAfterSeconds: 7 });
+});
+
+
+test("a whole-second upstream cooldown does not gain a second from clock precision", async () => {
+  const { GeoapifyRateLimit } = await import("../../src/routing/geoapify.ts");
+  const clock = vi.spyOn(performance, "now").mockReturnValue(4096.00000001);
+  try {
+    const limit = new GeoapifyRateLimit();
+    expect(limit.quotaResponse("7").retryAfterSeconds).toBe(7);
+    clock.mockReturnValue(5096);
+    expect(limit.quotaResponse("2").retryAfterSeconds).toBe(7);
+  } finally { clock.mockRestore(); }
 });

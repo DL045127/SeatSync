@@ -51,8 +51,9 @@ export class GeoapifyRateLimit {
   quotaResponse(retryAfter: string | null): TransientFailure {
     const seconds = Math.max(1, retrySeconds(retryAfter) ?? GEOAPIFY_QUOTA_FALLBACK_SECONDS);
     const now = performance.now();
+    const previousSeconds = Math.ceil((this.blockedUntil - now) / 1000);
     this.blockedUntil = Math.max(this.blockedUntil, now + seconds * 1000);
-    return quota(Math.ceil((this.blockedUntil - now) / 1000));
+    return quota(Math.max(seconds, previousSeconds));
   }
 
   async acquire(signal: AbortSignal) {
