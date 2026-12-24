@@ -54,6 +54,25 @@ h3 { font-size: 1rem; letter-spacing: -.015em; }
 .back-trips { order: -1; }
 .back-trips:hover, .profile { background: var(--green-soft); }
 .profile:hover:not(:disabled) { background: #dcebdd; }
+.profile-dropdown {
+  position: fixed;
+  inset: 4.1rem max(1.5rem, (100% - 78rem) / 2) auto auto;
+  margin: 0;
+  width: 12rem;
+  padding: .35rem;
+  border: 1px solid var(--line);
+  border-radius: .9rem;
+  background: var(--surface);
+  box-shadow: 0 .5rem 1.6rem #1629231a;
+}
+.profile-dropdown button {
+  width: 100%;
+  justify-content: flex-start;
+  border: 0;
+  font-size: .95rem;
+}
+.profile-dropdown button:last-child { color: #982f29; }
+.profile-dropdown button:last-child:hover { background: #fff0ef; }
 .header-inner .brand { margin-right: auto; }
 
 body:has(.create-dialog[open]) { overflow: hidden; }
@@ -274,6 +293,7 @@ main :is(p, span)[role=alert]:not(:empty) { display: block; padding: .7rem .85re
 
 @media (max-width: 760px) {
   .header-inner, .page { width: min(100% - 2rem, 78rem); }
+  .profile-dropdown { right: 1rem; }
   .create-page, .registration-grid, .roster-grid { grid-template-columns: minmax(0, 1fr); }
   .trip-hero { aspect-ratio: 16 / 9; border-radius: 1.1rem; }
 }

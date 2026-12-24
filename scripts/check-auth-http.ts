@@ -341,6 +341,11 @@ async function checkOrganizerBrowser(context: BrowserContext, page: Page, localD
   try { await setup.query("UPDATE organizer_auth_attempts SET occurred_at=occurred_at-interval '61 seconds'"); }
   finally { await setup.end(); }
   await page.getByRole("button", { name: "Organizer account" }).click();
+  page.once("dialog", dialog => void dialog.dismiss());
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  assert.deepEqual(await page.evaluate(key => JSON.parse(sessionStorage.getItem(key) ?? "null"), pendingKey), slot);
+  await page.getByRole("button", { name: "View profile" }).waitFor();
+  await page.getByRole("button", { name: "View profile" }).click();
   await page.waitForURL(origin + "/sign-in");
   await codeFromForm(page, localDir, owner);
   await verifyFromForm(page, ownedPath);
@@ -957,6 +962,13 @@ async function main() {
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
       await page.goto(origin + "/sign-in");
       await page.getByRole("button", { name: "Sign out all browsers" }).waitFor();
+      const backToTrips = page.getByRole("link", { name: "Back to My Trips", includeHidden: true });
+      await backToTrips.waitFor();
+      async function checkSignedOutPage() {
+        await page.waitForURL(origin + "/sign-in");
+        await page.getByRole("heading", { name: "Organizer sign-in" }).waitFor();
+        assert.equal(await backToTrips.count(), 0, "Signed-out sign-in must omit the back arrow.");
+      }
       page.once("dialog", dialog => void dialog.accept());
       const cleared = page.waitForResponse(r=>r.url().endsWith("/api/auth/sign-out-all") && r.status()===204);
       const signedOut = page.waitForEvent("framenavigated", frame => frame === page.mainFrame());
@@ -964,13 +976,37 @@ async function main() {
       await cleared;
       await signedOut;
       await page.getByRole("button", { name: "Email a code" }).waitFor();
+      await checkSignedOutPage();
       await page.waitForFunction(()=> { const m=JSON.parse(localStorage.getItem("groupride.organizer")??"null"); return m?.instance===null && !m.pending; });
+      await page.goBack();
+      await checkSignedOutPage();
       await page.goto(origin + "/my-trips");
       await page.getByRole("button", { name: "Sign in to see your trips" }).waitFor();
       console.log("My Trips reopened after app and persistent Chromium profile restart at phone width; explicit all-browser logout cleared the view.");
       await checkLateCookie(context, page, localDir);
       await checkVerifyReadback(page, localDir);
       console.log("A lost verify response required a fresh code without a cookie and recovered the intended account when the cookie arrived.");
+      await page.goto(origin + "/");
+      await page.getByText("You have no active trips.").waitFor();
+      await page.goto(origin + "/my-trips");
+      await page.getByText("You have no active trips.").waitFor();
+      await page.getByRole("button", { name: "Organizer account" }).click();
+      const browserLogout = page.waitForResponse(r => r.url().endsWith("/api/auth/sign-out") && r.status() === 204);
+      await page.getByRole("button", { name: "Sign out", exact: true }).click();
+      await browserLogout;
+      await checkSignedOutPage();
+      for (const step of ["back", "back", "forward"]) {
+        if (step === "back") await page.goBack();
+        else await page.goForward();
+        await checkSignedOutPage();
+      }
+      await page.goto(origin + "/my-trips");
+      await page.getByRole("button", { name: "Sign in to see your trips" }).waitFor();
+      console.log("Profile dropdown signed out the current browser. Back and Forward returned to sign-in.");
+      await page.goto(origin + "/sign-in");
+      await codeFromForm(page, localDir, "before-late-logout@example.test");
+      await verifyFromForm(page, "/my-trips");
+      await page.getByText("You have no active trips.").waitFor();
       await checkLateLogout(context, page, localDir);
       // A rejected code from this tab's own verification keeps its challenge
       // usable, with a cleared code input, while external transitions erase it.

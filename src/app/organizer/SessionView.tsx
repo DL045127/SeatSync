@@ -3,7 +3,7 @@
 // Organizer navigation uses document loads so private component state cannot survive a route change.
 
 import { createPortal } from "react-dom";
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   authRequest, browserSession, currentMarker, deliberateNavigation, legacyHeaders, onSessionChange, openSignIn,
   organizerHeaders, signOutBrowser, transitionPending, type BrowserSession,
@@ -19,6 +19,7 @@ interface OrganizerView {
   recheck: () => void;
   renewActivity: () => void;
   beginNavigation: () => boolean;
+  signOut: (state: Ready) => Promise<void>;
 }
 
 const Context = createContext<OrganizerView | null>(null);
@@ -39,6 +40,8 @@ export function SessionView({ children, heading }: {
   const surface = useRef<HTMLDivElement>(null);
   const controller = useRef<AbortController | null>(null);
   const navigationStarted = useRef(false);
+  // Keep any sign-out error outside the private view, which unmounts during logout.
+  const { logout, error } = useSignOut();
 
   useEffect(() => {
     let mounted = true;
@@ -46,6 +49,9 @@ export function SessionView({ children, heading }: {
     let displayed: Ready | undefined;
     let confirmedOrganizer: string | undefined;
     let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+    // A history traversal can reload the document or restore it from the back/forward cache.
+    const navigation = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+    let restoring = navigation?.type === "back_forward";
     function mask() {
       if (surface.current) surface.current.hidden = true;
     }
@@ -67,11 +73,21 @@ export function SessionView({ children, heading }: {
         setState(next.kind === "signed-out" ? { kind: "unavailable" } : next);
         return;
       }
+      if (restoring && next.kind === "signed-out" && history.state?.organizerPage) {
+        invalidate();
+        location.replace("/sign-in");
+        return;
+      }
+      restoring = false;
       if (next.kind === "signed-in") {
         if (confirmedOrganizer && confirmedOrganizer !== next.session.user.id) {
           invalidate();
           setState({ kind: "account-changed" });
           return;
+        }
+        // Mark only this entry, without storing identity or granting access to a trip.
+        if (!history.state?.organizerPage) {
+          history.replaceState({ ...history.state, organizerPage: true }, "");
         }
         confirmedOrganizer = next.session.user.id;
       }
@@ -82,6 +98,7 @@ export function SessionView({ children, heading }: {
         displayed = next;
         setView({
           state: next,
+          signOut: logout,
           headers: next.kind === "signed-in" ? organizerHeaders(next.session) : legacyHeaders,
           signal: guard.signal,
           active: () => !guard.signal.aborted && currentMarker(next.marker),
@@ -109,10 +126,14 @@ export function SessionView({ children, heading }: {
     }
     function changed() { invalidate(); void check(); }
     function resumed() { void check(true); }
+    function pageShown(event: PageTransitionEvent) {
+      if (event.persisted) restoring = true;
+      resumed();
+    }
     function visibility() { if (document.visibilityState === "hidden") mask(); else resumed(); }
     const unsubscribe = onSessionChange(changed);
     window.addEventListener("pagehide", invalidate);
-    window.addEventListener("pageshow", resumed);
+    window.addEventListener("pageshow", pageShown);
     window.addEventListener("focus", resumed);
     document.addEventListener("visibilitychange", visibility);
     const timer = setInterval(() => void check(), 20_000);
@@ -124,11 +145,11 @@ export function SessionView({ children, heading }: {
       clearTimeout(expiryTimer);
       unsubscribe();
       window.removeEventListener("pagehide", invalidate);
-      window.removeEventListener("pageshow", resumed);
+      window.removeEventListener("pageshow", pageShown);
       window.removeEventListener("focus", resumed);
       document.removeEventListener("visibilitychange", visibility);
     };
-  }, []);
+  }, [logout]);
 
   return <>
     {!view && <main id="main-content" className="page">
@@ -140,6 +161,7 @@ export function SessionView({ children, heading }: {
           <a href="/sign-in">Open sign-in</a></>
           : <>{heading && <h1>{heading}</h1>}<p role="status">Checking organizer session…</p></>}
     </main>}
+    {error && <p className="page" role="alert">{error}</p>}
     <div ref={surface}>
       {view && <Context.Provider key={view.state.marker + ":" + view.state.kind} value={view}>{children}</Context.Provider>}
     </div>
@@ -151,22 +173,28 @@ export function OrganizerNav({ page = "trip" }: { page?: "home" | "trip" | "acco
   const view = useOrganizerView();
   const header = typeof document !== "undefined" && document.getElementById("site-navigation");
   if (!header) return null;
-  const label = view?.state.kind === "signed-in" ? "Organizer account" : "Sign in";
+  const signedIn = view?.state.kind === "signed-in";
+  const label = signedIn ? "Organizer account" : "Sign in";
+  const openAccount = () => openSignIn(location.pathname);
   return createPortal(<>
     {page !== "home" && <a className="nav-icon back-trips" href="/my-trips" aria-label="Back to My Trips" title="Back to My Trips">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7" /></svg>
     </a>}
     {page !== "account" && <button className="nav-icon profile" type="button" title={label} aria-label={label}
-      onClick={() => openSignIn(location.pathname)}>
+      popoverTarget={signedIn ? "organizer-menu" : undefined} onClick={signedIn ? undefined : openAccount}>
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4" /><path d="M4 21a8 7 0 0 1 16 0" /></svg>
     </button>}
+    {page !== "account" && signedIn && <div id="organizer-menu" popover="auto" className="profile-dropdown">
+      <button type="button" onClick={openAccount}>View profile</button>
+      <button type="button" onClick={() => void view.signOut(view.state)}>Sign out</button>
+    </div>}
   </>, header);
 }
 
-export function AccountActions({ state }: { state: BrowserSession }) {
+function useSignOut() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  async function logout(all: boolean) {
+  const logout = useCallback(async (state: BrowserSession, all = false) => {
     if (all && !window.confirm("Sign out of every browser for this organizer account?")) return;
     if (readPending() && !window.confirm("A pending request may contain names, locations or private guest details. This tab will keep the request. Sign out now?")) return;
     setBusy(true);
@@ -177,12 +205,17 @@ export function AccountActions({ state }: { state: BrowserSession }) {
     } catch (error) {
       setError(error instanceof Error ? error.message : "Could not sign out.");
     } finally { setBusy(false); }
-  }
+  }, []);
+  return { logout, busy, error };
+}
+
+export function AccountActions({ state }: { state: BrowserSession }) {
+  const { logout, busy, error } = useSignOut();
   if (state.kind !== "signed-in" && state.kind !== "changed") return null;
   return <section className="card">
     {state.kind === "signed-in" && <p>Signed in as <strong>{state.session.user.email}</strong></p>}
-    <button type="button" disabled={busy} onClick={() => void logout(false)}>Sign out of this browser</button>{" "}
-    {state.kind === "signed-in" && <button type="button" disabled={busy} onClick={() => void logout(true)}>Sign out all browsers</button>}
+    <button type="button" disabled={busy} onClick={() => void logout(state)}>Sign out of this browser</button>{" "}
+    {state.kind === "signed-in" && <button type="button" disabled={busy} onClick={() => void logout(state, true)}>Sign out all browsers</button>}
     {error && <p role="alert">{error}</p>}
   </section>;
 }

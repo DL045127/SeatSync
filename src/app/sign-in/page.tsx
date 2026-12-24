@@ -141,9 +141,10 @@ export default function SignIn() {
 
   return <main className="page sign-in-page" id="main-content" tabIndex={-1}>
     <header className="page-heading">
-      <h1>Organizer sign-in</h1>
+      <h1>{session?.kind === "signed-in" ? "Organizer profile" : "Organizer sign-in"}</h1>
       {session?.kind === "signed-in" && <OrganizerNav page="account" />}
-      <p>We’ll email you a six-digit code. Your verified mailbox controls access to your active trips.</p>
+      <p>{session?.kind === "signed-in" ? "To switch accounts, request a code for another email address."
+        : "We’ll email you a six-digit code. Your verified mailbox controls access to your active trips."}</p>
     </header>
     {session && <AccountActions state={session} />}
     {challenge ? <form className="card create-form" onSubmit={verify}>

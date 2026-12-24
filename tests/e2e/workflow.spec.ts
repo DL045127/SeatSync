@@ -1103,6 +1103,16 @@ test("My Trips opens a creation dialog and provides header navigation on phone s
   const profile = header.getByRole("button", { name: "Organizer account" });
   const back = header.getByRole("link", { name: "Back to My Trips" });
   await profile.click();
+  const viewProfile = header.getByRole("button", { name: "View profile" });
+  await expect(viewProfile).toBeVisible();
+  await expect(header.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(viewProfile).toBeHidden();
+  await expect(profile).toBeFocused();
+  await profile.click();
+  await viewProfile.click();
+  await expect(page.getByRole("heading", { name: "Organizer profile" })).toBeVisible();
+  await expect(page.getByText(/Signed in as/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Sign out of this browser" })).toBeVisible();
   await back.click();
   const create = page.getByRole("button", { name: "Create trip", exact: true });
@@ -1125,6 +1135,8 @@ test("My Trips opens a creation dialog and provides header navigation on phone s
   await dialog.getByRole("button", { name: "Create trip" }).click();
   await expect(page.getByRole("heading", { name: "Navigation check" })).toBeVisible();
   await expect(profile).toBeVisible();
+  await profile.click();
+  await expect(viewProfile).toBeVisible();
   await back.click();
   await page.getByRole("link", { name: "Manage Navigation check" }).click();
   await back.click();
