@@ -45,7 +45,7 @@ npm run test:readiness
 
 Stop any app using `groupride_test`, then run `npm run test:unit` and `npm run test:concurrency -- --reporter=verbose`. The concurrency suite uses the two test URLs in `.env` and resets the designated test database before each case. It covers shared transaction and receipt behavior, routing races, and a guest registration that invalidates a competing organizer save. [Concurrency verification](docs/EVIDENCE.md#regression-audit-follow-up)
 
-For W3, run the preview/commit integration cases (part of `npm run test:concurrency`) and the browser workflow checks. Install Chromium once with `npx playwright install chromium`. With the database running and `groupride_test` free, run `npm run test:e2e`. It builds a production server on loopback port 3100, resets the test database, and drives Chromium through the zone and address workflows, including a rematch after a late guest joins. Reducer ordering (U-01, U-04) is covered database-free by `npm run test:unit`.
+The W3 preview/commit cases are part of `npm run test:concurrency`. Install Chromium once with `npx playwright install chromium`. With the designated test database free, run `npm run test:e2e` for zone, address and guest browser regressions with a verified fictional organizer. The runner migrates and resets the test database before starting its production server. Run `npm run test:auth-http` after building for the authentication, authorization and pending-request recovery probe. Reducer ordering (U-01, U-04) is covered by `npm run test:unit`.
 
 For W5 evaluation, `npm run eval:matching` runs the exact-size classes and 100 oracle seeds. On the dense 20-driver, 50-passenger fixture it checks each measured plan against the expected 50 matches at cost 113. The output in `eval/d1-matching.json` retains 100 timings per solver in acquisition order under `maxBoundTiming`. The median and p95 are the 50th and 95th values after sorting each array. With the designated `groupride_test` database free, `npm run eval:concurrency` runs D-2. After `npm run build`, `npm run eval:responsiveness` starts the production server on port 3100 and writes `eval/p01-responsiveness.json`. Both database experiments reset `groupride_test`. P-01 verifies the persisted 20-driver/50-passenger roster before timing, ends the measured window the instant the preview load finishes (classifying competing requests by start time against that boundary), requires 100 distinct freshly-computed previews each with a finite matcher duration, and records competing GET/PATCH latency, matcher duration, cache hits and event-loop delay. The `roster`, `duplicate`, `preview`, and `edits` values of `P01_NEGATIVE_CONTROL` each produce a failing run and write `eval/p01-control.json`. Observed on this host (Node 24, commit `8f3187a`): D-1 oracle 100/100, solver p95 ≈ 1.8 ms; D-2 both variants `STALE_VERSION` with the full blocking interval; P-01 roster `20d/50p`, 100 fresh previews, competing under-load p95 ≈ 12 ms, increase ≈ 2 ms.
 
@@ -53,9 +53,33 @@ To open the app against your demo database, run `npm start` after building or us
 
 `npm run demo:reset` replaces all data in the designated demo database and prints its new starter trip ID. Stop the app before running it and wait for reset to finish before restarting. A startup read overlapping reset may briefly report `DATASET_MISMATCH` (ISSUE-004). `npm run test:database` replaces data only in the designated test database. Both databases are bootstrapped on first start with an empty Compose volume. For a clean rehearsal, use a fresh Compose project with port 55432 available.
 
+### Organizer accounts
+
+The browser supports email sign-in, My Trips, authenticated creation, and explicit ownership claim from an unclaimed private organizer link. Guest invitations remain account-free. Stop the app and run `npm run db:migrate` to apply migrations through 018 without resetting existing data. Set `GROUPRIDE_AUTH_ORIGIN` to the configured listening origin. Off mode preserves valid sessions and legacy/guest access while disabling email sign-in. [Organizer account contract](docs/ARCHITECTURE-v2.md#14-proposed-organizer-accounts-and-trip-recovery)
+
+For an offline sign-in walkthrough, use the fictional fixture mail mode on the direct HTTP loopback listener. Set `GROUPRIDE_EMAIL_MODE=fixture`, `GROUPRIDE_AUTH_FIXTURE_LOCAL=1`, key versions of `1` and distinct random 32-byte base64url HMAC keys as listed in `.env.example`. Open **Organizer sign-in**, enter an `example.test` address, and read the code from the owner-only `demo-auth-mail` directory under `GROUPRIDE_LOCAL_DIR` (default `.groupride-local`). The code and request label are in the matching JSON file. Use a separate dataset for SMTP mode.
+
+Verified offline checks on the designated test database:
+```sh
+npm run test:concurrency -- tests/concurrency/auth-ownership.integration.test.ts tests/concurrency/mutations.integration.test.ts tests/concurrency/preview-commit.integration.test.ts tests/concurrency/auth-sessions.integration.test.ts tests/concurrency/auth-smtp.integration.test.ts
+npm run build
+npm run test:auth-http
+npm run test:readiness
+```
+
+The HTTP check creates temporary fictional fixture identities and sends no live mail. It rejects a mismatched SMTP launch and uses browser-generated requests, inter-tab Web Locks and persistent Chromium profile recovery. An authenticated browser request creates and lists an owned trip. An old protocol request and an uncredentialed legacy request cannot read that trip. Both enabled email modes currently require an explicit direct HTTP loopback bind on 127.0.0.1 and matching configured origin/port. It resets only the designated test database. SMTP configuration and live delivery remain unverified.
+
+To run the populated legacy upgrade and rollback rehearsal, install the lockfile dependencies and run from the repository root:
+
+```sh
+bash scripts/check-auth-upgrade.sh
+```
+
+The script uses disposable PostgreSQL 18.7 and Node 26 containers sharing a network-isolated loopback. It restores a pre-auth saved plan, applies the guarded application migrations, claims the trip, checks recovery of its existing Save receipt and compares the persisted plan, roster and assignments. It restores the original backup separately to check rollback.
+
 ### Create and reopen a trip
 
-Create a trip from the home page and bookmark its private organizer URL. You can use it in a fresh browser on the same reachable server. New trips use the same link-based organizer access as existing trips, and the browser needs no organizer account or session cookie.
+Sign in from the home page, then choose **Create trip**. Use **My Trips** to reopen active trips. An existing unclaimed trip opens from its original private organizer link. Select **Claim trip** and confirm the organizer account to add it to My Trips. After claim, managing the trip requires that organizer’s session. Existing invitations still work.
 
 Select **Edit trip details** on the organizer dashboard to change the name or departure. The existing invite shows the new details when reopened, and saved rides stay assigned. A later departure extends the deletion deadline to at least 24 hours after the new departure. Earlier departures leave the deadline in place, and any longer extension is preserved.
 
@@ -63,7 +87,7 @@ New trips expire 24 hours after departure. If the departure has already passed a
 
 At expiry, the organizer and invite links stop serving trip data. The running app sweeps expired trips at startup and about once a minute. It deletes the roster, locations, previews, routing evidence and saved assignments. Same-key retries receive an expiry response. An optional remembered pickup has its own retention period, and any separately managed backups follow their own policy. Apply `npm run db:migrate` to the existing local database before starting this build.
 
-API callers can post directly to `/api/trips` with an `Idempotency-Key` UUID. If creation's outcome is uncertain, retry with the original key and body.
+Authenticated API callers can post directly to `/api/trips` with an `Idempotency-Key` UUID and the protocol, organizer and session headers. If creation's outcome is uncertain, retry with the original key and body under the same organizer account. [Request contract](docs/ARCHITECTURE-v2.md#14-proposed-organizer-accounts-and-trip-recovery)
 
 ### Share a trip invitation
 
