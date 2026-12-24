@@ -193,7 +193,7 @@ Authenticated API callers can post directly to `/api/trips` with an `Idempotency
 
 On the dashboard of an active trip, select **Copy invite link** and share that link with participants. Guests open it, choose **Passenger** or **Driver**, and submit their details. A driver also enters available seats and, for an address trip, a detour limit per passenger. The limit is the maximum estimated extra drive to pick up that rider on the way to the venue. The visible organizer dashboard polls every two seconds when idle and checks again when the tab becomes visible. A newer matching version updates the roster and clears an older draft. [Polling and version guards](docs/ARCHITECTURE.md#5-public-api-request-identity-and-browser-state)
 
-After registering through an invite, save the **Private registration link** on the confirmation screen. Open that link to check whether you are waiting for a plan, assigned, or have already left. Click **Leave trip** to remove your own active registration. Guests who joined before this link was added can ask the organizer to remove them.
+After registering through an invite, save the **Private registration link** on the confirmation screen. Open that link to check whether you are waiting for a plan, assigned, or have already left. While visible, an active registration checks for changes every five seconds and when you return to the tab. Click **Leave trip** to remove your own active registration. Guests who joined before this link was added can ask the organizer to remove them.
 
 If you switch links before the registration confirmation appears, return to the shared invite in the same tab and click **Retry registration** to recover your confirmation and private link.
 
@@ -205,9 +205,9 @@ Use the running [offline organizer demo](#offline-organizer-demo) or [Resend ses
 
 1. **Organizer** — Sign in at [GroupRide](http://127.0.0.1:3000/sign-in). Create a **Zones** trip with a name, destination and future departure. Keep the dashboard open and select **Copy invite link**.
 2. **Guests:** Open the shared invite in separate guest browser profiles. Join as driver Dana with one seat in `north`, and as passenger Alex in `east`. Save each guest’s **Private registration link**. The shared invite should still show **Join this trip** when reopened.
-3. **Organizer:** Bring the dashboard into view. Both names should appear automatically. Select **Preview**, then **Save plan**. Reopen each private link. Dana should see one assigned passenger and Alex should see a saved ride assignment.
+3. **Organizer:** Bring the dashboard into view. Both names should appear automatically. Select **Preview**, open **View profile**, then press Back. Confirm the same preview is available and choose **Save plan**. Return to each open private link without reloading. Dana should see one assigned passenger and Alex should see a saved ride assignment.
 4. **Passenger:** On Alex’s private link, click **Leave trip** and confirm. Switch back to the organizer dashboard without reloading. Within a polling interval (about two seconds), Alex should disappear, Dana should remain, and the status should read **Needs a new plan**. Reopen Alex’s saved link to see **You left the trip**.
-5. **Driver:** Reopen Dana’s private link. It should now say **Awaiting a saved plan from the organizer**. Leave and confirm. The visible organizer dashboard should show **No active drivers** and **No active passengers**.
+5. **Driver:** Return to Dana’s private link. It should now say **Awaiting a saved plan from the organizer**. Leave and confirm. The visible organizer dashboard should show **No active drivers** and **No active passengers**.
 
 If a departure reply is interrupted, reopen that guest’s private link in the same tab and select **Retry leaving**. The automated companion checks exercise delayed replies and retries against the designated test database: `npm run test:e2e -- invite-leave.spec.ts invite.spec.ts`.
 

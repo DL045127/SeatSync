@@ -169,13 +169,19 @@ export function SessionView({ children, heading }: {
 }
 
 // Mount only the controls for the current view in the shared header.
-export function OrganizerNav({ page = "trip" }: { page?: "home" | "trip" | "account" }) {
+export function OrganizerNav({ page = "trip", onViewProfile }: {
+  page?: "home" | "trip" | "account";
+  onViewProfile?: () => void;
+}) {
   const view = useOrganizerView();
   const header = typeof document !== "undefined" && document.getElementById("site-navigation");
   if (!header) return null;
   const signedIn = view?.state.kind === "signed-in";
   const label = signedIn ? "Organizer account" : "Sign in";
-  const openAccount = () => openSignIn(location.pathname, "profile");
+  const openAccount = () => {
+    onViewProfile?.();
+    openSignIn(location.pathname, "profile");
+  };
   return createPortal(<>
     {page !== "home" && <button className="nav-icon back-trips" type="button" aria-label="Back" title="Back" onClick={backFromOrganizerPage}>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7" /></svg>

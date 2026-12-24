@@ -143,6 +143,7 @@ Use JSON route handlers. Creation, deletion, trip-detail and roster mutations, a
 | `POST /api/trips/:id/requests` | `{ name, zoneId }` | Append passenger within record limit |
 | `PATCH /api/trips/:id/drivers/:driverId` | `{ baseVersion, details: { name, zoneId, seatCapacity } }`, `{ baseVersion, seatCapacity }` or `{ baseVersion, active: false }` | Edit or cancel a driver at the current version |
 | `PATCH /api/trips/:id/requests/:requestId` | `{ baseVersion, details: { name, zoneId } }` or `{ baseVersion, active: false }` | Edit or withdraw a passenger at the current version |
+| `GET /api/trips/:id/match/preview?previewId=:id` | None | Read the authorized, uncommitted preview at the current version and algorithm. Return 404 for an unknown preview and 409 for a stale or superseded preview. |
 | `POST /api/trips/:id/match/preview` | `{}` | Return `{ previewId, baseVersion, algorithmVersion, optimal, greedy }` from a persisted server preview |
 | `POST /api/trips/:id/match/edit` | `{ baseVersion, previewId, passengerId, driverId }` with a UUID or null driver | Publish and return an edited preview with `manual: true` |
 | `POST /api/trips/:id/match/reopen` | `{ baseVersion }` | Publish an editable preview of the current saved arrangement with `reopened: true` |

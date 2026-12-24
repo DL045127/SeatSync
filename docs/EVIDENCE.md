@@ -1,5 +1,26 @@
 # Project evidence
 
+## Preview restoration and guest status refresh
+
+The working diff over `d1650c6` fixes ISSUE-209 and ISSUE-210. Opening View profile leaves a preview reference and public session instance on the dashboard history entry. The dashboard consumes it after an authorized snapshot and reads the immutable preview through the existing match/preview route. The service checks access, current trip version and algorithm before returning the public plan. Active private guest status refreshes on return and every five seconds while visible, with abort and link checks. Pending leave recovery retains the original operation.
+
+The new Chromium tests recovered the same automatic preview ID, restored a manual move at cost 7 and saved it. A roster change during the profile visit left Save disabled. The guest test showed the saved assignment after tab return and an invalidated plan after a visible refresh, without a page reload. The initial guest test attempted Preview before both participants appeared and timed out. Waiting for both names made the starting roster explicit. The production authentication probe passed its 17-operation matrix and checked account switching during a profile visit, wrong-owner and stale-session denial, and rejection of committed or stale previews.
+
+The full isolated production build and 69 Chromium workflows passed with local fixtures. All 360 PostgreSQL integration tests, one database test, 503 unit tests, 80 matching tests, two setup checks, TypeScript, lint, whitespace and readiness passed. The readiness check included deliberate dataset drift and development recovery. The test copy used PostgreSQL on 55433 with its local target guard adjusted. Student review pending. Rebuild and restart the manual app for review.
+
+## Organizer and guest workflow review
+
+Follow-up over `d1650c6`. The student requested fixes for ISSUE-209 and ISSUE-210. Scope covers authorized restoration of the unsaved preview after a profile visit, private guest status refresh, regression checks and documentation. Student review pending.
+
+The student asked whether trip creation, invitations, onboarding and plan generation still work after `d1650c6` and what failures remain. This review used the existing suites and a temporary Chromium journey. No application changes. Student review pending.
+
+The production build, 503 unit tests, 80 matching tests, one database test, 360 integration cases and 67 Chromium workflows passed. The first integration run passed 356 cases and could not load the shared-pickup loopback file because the isolated copy omitted the tracked reference objectives. After copying the file, all four remaining cases passed. The production authentication probe and readiness checks passed, including deliberate drift rejection and development recovery. The isolated copy used the example environment and a disposable PostgreSQL instance on 55433 with its target guard adjusted. The manual and demo databases stayed available. No live email, live routing, other browsers or cross-device hosting were tested.
+
+A separate Chromium journey signed in a new organizer from the home page with fixture email, opened the empty My Trips list and created a zone trip in the dialog. The copied invite opened in two independent guest contexts. The driver offered one seat from north and the passenger joined from east. Both appeared in the organizer dashboard without reloading. The organizer generated a preview, visited the profile, returned and generated the preview again. Save persisted one assignment at cost 7. Reopening the trip from My Trips displayed the saved rider. Reloading the private guest pages showed the assignment. After the passenger left, the organizer saw Needs a new plan and the old assignment disappeared. The driver saw the awaiting-plan status after reload.
+
+- ISSUE-209. The unsaved preview disappeared on the profile round trip. The roster survived, and Preview generated a new plan. The dashboard initializes its preview in memory and the session wrapper invalidates the view on pagehide. The probe used an automatic preview. It did not separately exercise manual edits.
+- ISSUE-210. The passenger page still displayed Awaiting a saved plan after being brought to the foreground and waiting 2.3 seconds following Save. Reload displayed the correct assignment. The private status effect runs on link or pending-state changes and explicit error retry. It has no normal focus or visibility refresh.
+
 ## Organizer back navigation
 
 Follow-up on the working diff over `20188f7`. The student asked to verify browser Back first, then reopening the page and using its arrow. Scope covers the profile and managed trip browser checks. Student review pending.

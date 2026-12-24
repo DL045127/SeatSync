@@ -257,6 +257,27 @@ async function authorizedTrip(client: PoolClient, tripId: string, caller: TripCa
   return trip;
 }
 
+/** Read an existing draft without running the matcher, publishing or renewing activity. */
+export async function readCurrentPreview(
+  pool: Pool, tripIdRaw: string, previewIdRaw: string, caller: TripCaller,
+): Promise<PreviewResponse> {
+  const tripId = normalizeUuid(tripIdRaw);
+  const previewId = normalizeUuid(previewIdRaw);
+  return withTransaction(pool, "read", async client => {
+    await client.query("SELECT pg_advisory_xact_lock_shared($1::int, $2::int)", [...datasetLock]);
+    await assertDataset(client);
+    const trip = await authorizedTrip(client, tripId, caller, false);
+    const { source, algorithm } = await readEditablePreview(client, trip, trip.version, previewId);
+    const context = await responseContext(client, trip, algorithm);
+    const response = toResponse(source, context, source.manually_edited);
+    // Only drafts copied from a saved plan carry this explicit flag.
+    if (typeof (source.optimal_result as { manuallyEdited?: unknown }).manuallyEdited === "boolean") {
+      response.body.reopened = true;
+    }
+    return response;
+  }).catch(error => { throw classifyUnkeyedFailure(error); });
+}
+
 export async function publishPreview(
   pool: Pool,
   tripIdRaw: string,

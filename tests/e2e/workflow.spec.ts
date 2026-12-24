@@ -1096,6 +1096,51 @@ test("home separates sign-in from organizer actions and recovers a lost deletion
   await expect(confirmed).toHaveCount(0);
 });
 
+test("ISSUE-209: profile navigation restores only the current organizer's reviewed preview", async ({ page }) => {
+  const tripId = await createTrip(page, "Preview return");
+  await addDriver(page, "Dana", "north", 1);
+  await addDriver(page, "Eli", "east", 1);
+  await addPassenger(page, "Alex", "east");
+  const preview = page.getByTestId("preview-ready");
+  const save = page.getByRole("button", { name: "Save plan" });
+  const openProfile = async () => {
+    await page.getByRole("button", { name: "Organizer account" }).click();
+    await page.getByRole("button", { name: "View profile" }).click();
+    await expect(page.getByRole("heading", { name: "Organizer profile" })).toBeVisible();
+  };
+  const automatic = page.waitForResponse(r => r.url().endsWith("/match/preview") && r.ok());
+  await page.getByRole("button", { name: "Preview", exact: true }).click();
+  const original = await (await automatic).json();
+  await expect(preview).toContainText("Optimal: 1 matched, cost 0");
+  await openProfile();
+  const restored = page.waitForResponse(r => r.url().includes("/match/preview?") && r.ok());
+  await page.goBack();
+  expect((await (await restored).json()).previewId).toBe(original.previewId);
+  await expect(preview).toContainText("Optimal: 1 matched, cost 0");
+  await preview.getByRole("button", { name: /^Alex/ }).click();
+  await preview.getByRole("button", { name: "Move Alex to Dana" }).click();
+  await expect(preview).toContainText("Edited plan: 1 matched, cost 7");
+  await openProfile();
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(preview).toContainText("Edited plan: 1 matched, cost 7");
+  await expect(preview.getByRole("article", { name: "Dana" })).toContainText("Alex");
+  await save.click();
+  await expect(page.getByTestId("saved-plan-origin")).toHaveText("Manually edited");
+  await page.getByRole("button", { name: "Edit saved plan" }).click();
+  await expect(preview).toContainText("Saved arrangement: 1 matched, cost 7");
+  await openProfile();
+  const changed = await page.request.post("/api/trips/" + tripId + "/requests", {
+    headers: { ...await organizerHeaders(page), "idempotency-key": crypto.randomUUID() },
+    data: { name: "Late passenger", zoneId: "north" },
+  });
+  expect(changed.status()).toBe(201);
+  await page.goBack();
+  await expect(page.getByText(/previous preview is unavailable or out of date/)).toBeVisible();
+  await expect(preview).toHaveCount(0);
+  await expect(save).toBeDisabled();
+  await expect(page.getByText(/Late passenger \(north\)/)).toBeVisible();
+});
+
 test("profile arrow and browser Back return to the same organizer page", async ({ page }) => {
   await page.goto("/my-trips");
   const openProfile = async () => {

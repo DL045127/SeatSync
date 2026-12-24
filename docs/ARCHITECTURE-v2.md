@@ -1078,6 +1078,7 @@ In the table, T means `/api/trips/:tripId`, I means `/api/invites/:inviteId`. L 
 | POST /api/locations/search, driver start or pickup scoped by tripId | L | Allow | L | Deny |
 | PATCH T editTripDetails, POST T/expiry extendTripExpiry | L | Allow | L | Deny |
 | POST T/drivers or T/requests, PATCH T/drivers/:driverId or T/requests/:requestId, addDriver/addRequest, editDriver/editRequest including cancel/withdraw | L | Allow | L | Deny |
+| GET T/match/preview?previewId=:id, readCurrentPreview | L | Allow | L | Deny |
 | POST T/match/preview, T/match/edit, T/match/participants, T/match/reopen including cached reads and publication | L | Allow | L | Deny |
 | POST T/match/commit or T/match/clear, commitPreview or clearPlan | L | Allow | L | Deny |
 | POST T/claim, claimTrip | Deny | Idempotent | L + confirm | Deny |
@@ -1149,6 +1150,10 @@ Check scope, generation, instance, route and slot key before dispatch and again 
 Mask private views on pagehide, transition, revocation or expiry. Stop polling and abort requests. Drop private component state, drafts and caches. Broadcast only generation changes via storage events or BroadcastChannel. Compare the shared generation before applying **any** response including location suggestions, preview, snapshot, pending retries and redirects. Preserve monotonic version and atomic preview invalidation within an authorized view. Use full document replacement after auth changes to drop the Next.js client router cache, disable protected prefetch and shared caches, render a neutral shell on Back/Forward and revalidate on pageshow (including bfcache), focus and visibility restoration before unmasking. A failed probe keeps data hidden. Return targets are allowlisted application paths with a validated local trip ID where needed. Keep the allowlisted return path in the initiating tab’s session storage during sign-in and remove it when sign-in completes. Reauthorize on arrival. A tab that displayed a different verified organizer shows a neutral account-change prompt until the visitor explicitly reloads.
 
 Organizer pages mark signed-in history entries with a boolean. On Back or Forward, including a restored browser cache entry, a verified signed-out session replaces a marked entry with `/sign-in` before rendering the trip view. Direct visits retain normal session and legacy-link checks.
+
+When opening View profile from a dashboard, the browser marks the departing history entry with only the immutable preview ID and the public session instance. On return, the dashboard consumes this reference after the first authorized trip read. It requires the same instance, no pending operation and no newer preview. The read-only preview endpoint verifies the trip, scope, current version, algorithm and stored result, then returns the normal public preview projection. It performs no matching, routing, publication or activity renewal. The existing preview generation and version guards still apply. A stale or missing draft requires a fresh preview.
+
+An active private guest link checks its own status when visible, on focus and on page restoration. After a successful active status read it schedules the next read in five seconds. Hiding the page, changing the link or leaving cancels obsolete requests. Terminal status stops polling. Pending guest leave retains its receipt recovery and does not poll. A failed status request offers a manual retry.
 
 #### Operating limits and rollout
 

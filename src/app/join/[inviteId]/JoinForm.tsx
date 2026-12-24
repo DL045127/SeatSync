@@ -78,6 +78,7 @@ export function JoinForm({ inviteId, mode, unavailable = false }: {
   const driver = role === "drivers";
 
   const visiblePending = pending && matchesPage(pending, route, joined) ? pending : null;
+  const terminalStatus = status === "invalid" || (typeof status === "object" && status?.state === "left");
 
   useEffect(() => {
     function readLink() {
@@ -96,10 +97,20 @@ export function JoinForm({ inviteId, mode, unavailable = false }: {
   }, [route]);
 
   useEffect(() => {
-    if (!joined || unavailable) return;
-    const controller = new AbortController();
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]);
-    void (async () => {
+    if (!joined || unavailable || terminalStatus) return;
+    let controller: AbortController | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    function stop() {
+      clearTimeout(timer);
+      controller?.abort();
+      controller = undefined;
+    }
+    async function refresh() {
+      if (document.visibilityState !== "visible" || controller || !sameRegistration(joined, registrationFromUrl())) return;
+      clearTimeout(timer);
+      const currentRequest = new AbortController();
+      controller = currentRequest;
+      const signal = AbortSignal.any([currentRequest.signal, AbortSignal.timeout(10_000)]);
       try {
         const response = await fetch(route + "/status", {
           method: "POST",
@@ -110,13 +121,35 @@ export function JoinForm({ inviteId, mode, unavailable = false }: {
         });
         const current = response.ok ? await response.json() as GuestTripStatus
           : response.status === 404 ? "invalid" : "error";
-        if (!controller.signal.aborted && sameRegistration(joined, registrationFromUrl())) setStatus(current);
+        if (currentRequest.signal.aborted || !sameRegistration(joined, registrationFromUrl())) return;
+        setStatus(current);
+        // A pending leave still needs its own receipt, even if status now says left.
+        if (!visiblePending && typeof current === "object" && current.state !== "left") {
+          timer = setTimeout(refresh, 5_000);
+        }
       } catch {
-        if (!controller.signal.aborted && sameRegistration(joined, registrationFromUrl())) setStatus("error");
+        if (!currentRequest.signal.aborted && sameRegistration(joined, registrationFromUrl())) setStatus("error");
+      } finally {
+        if (controller === currentRequest) controller = undefined;
       }
-    })();
-    return () => controller.abort();
-  }, [joined, route, statusAttempt, unavailable, visiblePending]);
+    }
+    function visibilityChanged() {
+      if (document.visibilityState === "visible") void refresh();
+      else stop();
+    }
+    void refresh();
+    document.addEventListener("visibilitychange", visibilityChanged);
+    window.addEventListener("focus", refresh);
+    window.addEventListener("pageshow", refresh);
+    window.addEventListener("pagehide", stop);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", visibilityChanged);
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("pageshow", refresh);
+      window.removeEventListener("pagehide", stop);
+    };
+  }, [joined, route, statusAttempt, unavailable, visiblePending, terminalStatus]);
 
   useEffect(() => {
     if (mode !== "address") return;

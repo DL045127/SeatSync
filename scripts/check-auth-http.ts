@@ -34,6 +34,7 @@ async function checkTripAuthorization(
     ["PATCH",trip+"/drivers/"+fake,{baseVersion:0,seatCapacity:1}],
     ["PATCH",trip+"/requests/"+fake,{baseVersion:0,active:false}],
     ["POST",trip+"/match/preview",{}],
+    ["GET",trip+"/match/preview?previewId="+fake],
     ["POST",trip+"/match/edit",{baseVersion:0,previewId:fake,passengerId:fake,driverId:null}],
     ["POST",trip+"/match/participants",{baseVersion:0,exclusions:{driverIds:[],passengerIds:[]}}],
     ["POST",trip+"/match/reopen",{baseVersion:0}],
@@ -109,6 +110,13 @@ async function checkTripAuthorization(
   assert.equal((await send("PATCH",trip+"/requests/"+ownedPassenger.body.id,{baseVersion:version,active:false},organizer)).status,200);
   const preview=await send("POST",trip+"/match/preview",{},organizer);
   assert.equal(preview.status,200);
+  const restorePath=trip+"/match/preview?previewId="+preview.body.previewId;
+  const restored=await send("GET",restorePath,undefined,organizer);
+  assert.equal(restored.status,200);
+  assert.deepEqual(restored.body,preview.body);
+  assert.equal((await send("GET",restorePath,undefined,other)).status,404);
+  assert.equal((await send("GET",restorePath,undefined,legacy)).status,401);
+  assert.equal((await send("GET",restorePath,undefined,{...organizer,"X-GroupRide-Session":fake})).status,409);
   const deniedCachedPreview=await send("POST",trip+"/match/preview",{},other);
   assert.equal(deniedCachedPreview.status,404);
   assert.equal(deniedCachedPreview.body.previewId,undefined);
@@ -123,6 +131,8 @@ async function checkTripAuthorization(
   assert.equal(edited.status,200);
   const saved=await send("POST",trip+"/match/commit",{previewId:edited.body.previewId},organizer);
   assert.equal(saved.status,200);
+  assert.equal((await send("GET",restorePath,undefined,organizer)).status,409);
+  assert.equal((await send("GET",trip+"/match/preview?previewId="+edited.body.previewId,undefined,organizer)).status,409);
   const reopened=await send("POST",trip+"/match/reopen",{baseVersion:saved.body.mutationVersion},organizer);
   assert.equal(reopened.status,200);
   assert.equal((await send("POST",trip+"/match/clear",{baseVersion:saved.body.mutationVersion},organizer)).status,200);
@@ -269,6 +279,13 @@ async function checkOrganizerBrowser(context: BrowserContext, page: Page, localD
   await history.goto(origin + "/my-trips");
   await history.getByRole("link", { name: "Manage Browser-owned trip" }).waitFor();
   await history.goto("about:blank");
+  const draft = await context.newPage();
+  await draft.goto(origin + ownedPath);
+  await draft.getByRole("button", { name: "Preview", exact: true }).click();
+  await draft.getByTestId("preview-ready").waitFor();
+  await draft.getByRole("button", { name: "Organizer account" }).click();
+  await draft.getByRole("button", { name: "View profile" }).click();
+  await draft.waitForURL(origin + "/sign-in?view=profile");
   const poll = await context.newPage();
   await poll.goto(origin + ownedPath);
   await poll.getByRole("heading", {name:"Browser-owned trip"}).waitFor();
@@ -304,6 +321,13 @@ async function checkOrganizerBrowser(context: BrowserContext, page: Page, localD
   await preview.close();
   await search.close();
   await poll.close();
+  await draft.goBack();
+  const accountChanged = draft.getByRole("heading", { name: "Organizer account changed" });
+  const deniedTrip = draft.getByText("Could not load the current trip.");
+  await accountChanged.or(deniedTrip).waitFor();
+  assert.equal(await draft.getByTestId("preview-ready").count(), 0);
+  assert.equal(await draft.getByText("Recovery driver").count(), 0);
+  await draft.close();
   // This entry was created before the account change. A restored document
   // may require explicit confirmation, while a new document loads the new list.
   await history.goBack();

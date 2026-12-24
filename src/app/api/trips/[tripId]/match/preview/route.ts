@@ -1,9 +1,18 @@
 import { appPool, readEmptyBody, runTripPreview, readOrganizerRequest } from "../../../../http.ts";
-import { publishPreview } from "../../../../../../trips/preview.ts";
+import { publishPreview, readCurrentPreview } from "../../../../../../trips/preview.ts";
 
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+export async function GET(
+  request: Request,
+  { params }: { params: Promise<{ tripId: string }> },
+): Promise<Response> {
+  const { tripId } = await params;
+  const previewId = new URL(request.url).searchParams.get("previewId") ?? "";
+  return runTripPreview(() => readCurrentPreview(appPool(), tripId, previewId, readOrganizerRequest(request)));
+}
 
 export async function POST(
   request: Request,

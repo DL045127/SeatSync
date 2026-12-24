@@ -611,8 +611,8 @@ function TripDashboard({ tripId }: { tripId: string }) {
     }
   }, [state.previewGeneration]);
 
-  async function preview(request?: { path: "edit"; body: PlanEdit } | { path: "participants"; body: PlanParticipantChange | PlanParticipantSelection }
-    | { path: "reopen"; body: { baseVersion: number } }): Promise<void> {
+  const preview = useCallback(async (request?: { path: "edit"; body: PlanEdit } | { path: "participants"; body: PlanParticipantChange | PlanParticipantSelection }
+    | { path: "reopen"; body: { baseVersion: number } } | { path: "restore"; previewId: string }): Promise<void> => {
     if (!view?.active() || inFlight.current || state.pendingOperation) return;
     const generation = state.previewGeneration + 1;
     const controller = new AbortController();
@@ -620,13 +620,15 @@ function TripDashboard({ tripId }: { tripId: string }) {
     setMessage(null);
     setPlanEditError(undefined);
     setReopenError(undefined);
-    const keepCurrent = !!request && !("exclusions" in request.body);
+    const keepCurrent = !!request && request.path !== "restore" && !("exclusions" in request.body);
     dispatch({ type: "preview/start", keepCurrent });
     const signal = AbortSignal.any([controller.signal, view.signal, AbortSignal.timeout(12_000)]);
 
     function failed(message?: string, version?: number) {
       if (!view?.active()) return;
-      if (request && !controller.signal.aborted) {
+      if (request?.path === "restore" && !controller.signal.aborted) {
+        setMessage("The previous preview is unavailable or out of date. Select Preview to generate a new plan.");
+      } else if (request && request.path !== "restore" && !controller.signal.aborted) {
         if ("exclusions" in request.body || (version !== undefined && version !== request.body.baseVersion)) {
           setMessage(message ?? "Could not open the preview. Try again.");
         } else if (request.path !== "reopen") {
@@ -643,10 +645,12 @@ function TripDashboard({ tripId }: { tripId: string }) {
     }
 
     try {
-      const res = await fetch(`/api/trips/${tripId}/match/${request?.path ?? "preview"}`, {
-        method: "POST", cache: "no-store", signal,
-        headers: { ...(isLegacy ? legacyHeaders : view.headers), ...(request && { "Content-Type": "application/json" }) },
-        ...(request && { body: JSON.stringify(request.body) }),
+      const restore = request?.path === "restore";
+      const path = restore ? `preview?previewId=${encodeURIComponent(request.previewId)}` : request?.path ?? "preview";
+      const res = await fetch(`/api/trips/${tripId}/match/${path}`, {
+        method: restore ? "GET" : "POST", cache: "no-store", signal,
+        headers: { ...(isLegacy ? legacyHeaders : view.headers), ...(request && !restore && { "Content-Type": "application/json" }) },
+        ...(request && !restore && { body: JSON.stringify(request.body) }),
       });
       if (!view.active()) return;
       if (!res.ok) {
@@ -662,7 +666,7 @@ function TripDashboard({ tripId }: { tripId: string }) {
       }
       const body = (await res.json()) as PreviewPayload;
       if (!view.active()) return;
-      if (!isLegacy) view.renewActivity();
+      if (!isLegacy && !restore) view.renewActivity();
       dispatch({ type: "preview/received", generation,
         preview: request?.path === "participants" && "participantId" in request.body ? { ...body, participantChange: true } : body });
     } catch {
@@ -670,7 +674,25 @@ function TripDashboard({ tripId }: { tripId: string }) {
     } finally {
       if (inFlight.current?.controller === controller) inFlight.current = null;
     }
+  }, [view, state.pendingOperation, state.previewGeneration, tripId, isLegacy]);
+
+  function rememberProfilePreview() {
+    if (!session || !view?.active() || !previewDetail) return;
+    // Keep only a reference on the departing entry. Never store the plan or roster.
+    const profilePreview = { id: previewDetail.previewId, instance: session.instance };
+    history.replaceState({ ...history.state, profilePreview }, "");
   }
+
+  useEffect(() => {
+    if (!snapshot || !view?.active()) return;
+    const draft = history.state?.profilePreview;
+    if (!draft) return;
+    history.replaceState({ ...history.state, profilePreview: null }, "");
+    if (draft.instance !== session?.instance || typeof draft.id !== "string" ||
+        state.pendingOperation || state.previewGeneration !== 0) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void preview({ path: "restore", previewId: draft.id });
+  }, [snapshot, view, session, state.pendingOperation, state.previewGeneration, preview]);
 
   function commit(): void {
     if (inFlight.current || !canCommit(state) || !state.preview) return;
@@ -831,7 +853,7 @@ function TripDashboard({ tripId }: { tripId: string }) {
 
   return (
     <LegacyTripSearch legacy={isLegacy}><main className="page dashboard" id="main-content" tabIndex={-1}>
-      <OrganizerNav />
+      <OrganizerNav onViewProfile={rememberProfilePreview} />
       {snapshot && isLegacy && <section className="notice">
         <p>This trip is still managed through its private organizer link.</p>
         {session ? <button type="button" disabled={!!pending || storageBlocked} onClick={() => {

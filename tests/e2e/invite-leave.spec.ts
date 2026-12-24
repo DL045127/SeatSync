@@ -76,6 +76,52 @@ test("a late registration reply remains recoverable from the shared invite", asy
   expect(roster.requests).toMatchObject([{ name: "Alex", active: true }]);
 });
 
+test("ISSUE-210: open guest links refresh on return and while visible without a reload", async ({ page, browser }) => {
+  await page.goto("/create");
+  const created = await page.request.post("/api/trips", {
+    headers: { ...await organizerHeaders(page), "idempotency-key": crypto.randomUUID() },
+    data: { name: "Live guest status", destinationLabel: "Union", departAt: "2028-04-10T09:30Z" },
+  });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  await page.goto("/trips/" + id);
+  const invite = new URL((await page.getByRole("link", { name: "Open invite" }).getAttribute("href"))!, page.url());
+  const guest = await browser.newPage({ storageState: { cookies: [], origins: [] } });
+  try {
+    await guest.clock.install();
+    const driverLink = await join(guest, invite, "Dana", "driver");
+    const passengerLink = await join(guest, invite, "Alex", "passenger");
+    const waiting = guest.getByText("Awaiting a saved plan from the organizer.");
+    await expect(waiting).toBeVisible();
+    const loaded = await guest.evaluate(() => performance.timeOrigin);
+    await page.bringToFront();
+    await expect(page.getByText(/Dana \(north\)/)).toBeVisible();
+    await expect(page.getByText(/Alex \(north\)/)).toBeVisible();
+    await page.getByRole("button", { name: "Preview", exact: true }).click();
+    await page.getByRole("button", { name: "Save plan" }).click();
+    await expect(page.getByTestId("trip-status")).toContainText("Plan saved");
+    await guest.bringToFront();
+    await expect(guest.getByText("You have a saved ride assignment.")).toBeVisible();
+    expect(await guest.evaluate(() => performance.timeOrigin)).toBe(loaded);
+
+    // Switch the fragment in place. Only the new registration may receive updates.
+    await guest.evaluate(hash => { location.hash = hash; }, driverLink.hash);
+    await expect(guest.getByText("The saved plan assigns you 1 passenger.")).toBeVisible();
+    const [role, token] = passengerLink.hash.slice("#leave=".length).split(".");
+    const left = await guest.request.post(new URL("/api/invites/" + invite.pathname.split("/").pop() + "/leave", invite).href, {
+      headers: { "idempotency-key": crypto.randomUUID() }, data: { role, token },
+    });
+    expect(left.status()).toBe(200);
+    await guest.clock.fastForward(5_000);
+    await expect(waiting).toBeVisible();
+    expect(await guest.evaluate(() => performance.timeOrigin)).toBe(loaded);
+    await guest.evaluate(hash => { location.hash = hash; }, passengerLink.hash);
+    await expect(guest.getByRole("heading", { name: "You left the trip" })).toBeVisible();
+  } finally {
+    await guest.close();
+  }
+});
+
 test("private registration status and leave recovery stay scoped while the organizer updates", async ({ page, browser }) => {
   await page.goto("/create");
   const created = await page.request.post("/api/trips", {
