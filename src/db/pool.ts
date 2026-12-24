@@ -3,9 +3,13 @@ import { assertDataset } from "./dataset.ts";
 import { appRole, assertLocalTarget, datasetLock, demoDatabase, testDatabase } from "./local-target.ts";
 import { withTransaction } from "./transaction.ts";
 import { validateDeploymentEnvironment } from "../deployment/config.ts";
+import { hostedDatabaseUrl } from "./hosted-target.ts";
 
-export function createPool(connectionString: string, max = 5): Pool {
-  const pool = new Pool({ connectionString, max, connectionTimeoutMillis: 2_000 });
+export function createPool(connectionString: string, max = 5, hosted = false): Pool {
+  const pool = new Pool({
+    connectionString, max, connectionTimeoutMillis: hosted ? 10_000 : 2_000,
+    ...(hosted && { idleTimeoutMillis: 5_000 }),
+  });
   pool.on("error", () => console.error("An idle PostgreSQL connection failed."));
   return pool;
 }
@@ -13,9 +17,8 @@ export function createPool(connectionString: string, max = 5): Pool {
 const globals = globalThis as typeof globalThis & { groupRidePool?: Pool };
 
 export function appDatabaseUrl(): string {
-  if (validateDeploymentEnvironment() !== "local") {
-    throw new Error("Hosted database access is unavailable until the deployment database checkpoint is implemented.");
-  }
+  const mode = validateDeploymentEnvironment();
+  if (mode !== "local") return hostedDatabaseUrl(process.env, mode, "runtime");
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error("DATABASE_URL is required.");
   const database = process.env.GROUPRIDE_USE_TEST_DATABASE === "1" ? testDatabase : demoDatabase;
@@ -24,7 +27,10 @@ export function appDatabaseUrl(): string {
 }
 
 export function appPool(): Pool {
-  globals.groupRidePool ??= createPool(appDatabaseUrl());
+  if (!globals.groupRidePool) {
+    const hosted = validateDeploymentEnvironment() !== "local";
+    globals.groupRidePool = createPool(appDatabaseUrl(), hosted ? 2 : 5, hosted);
+  }
   return globals.groupRidePool;
 }
 

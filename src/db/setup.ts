@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import type { PoolClient } from "pg";
 import demoTrip from "../../data/demo-trip.json" with { type: "json" };
-import { canonicalDataset, DatasetMismatch, readDataset, sameDataset } from "./dataset.ts";
+import { assertDataset, canonicalDataset } from "./dataset.ts";
 import { appRole, assertLocalTarget, datasetLock, type LocalDatabase, setupRole } from "./local-target.ts";
 import { createPool } from "./pool.ts";
 import { withTransaction } from "./transaction.ts";
@@ -10,6 +10,15 @@ import { assertBoundAuthConfig, authConfig, keyFingerprint, type BoundAuthConfig
 import { audit } from "../auth/audit.ts";
 
 const migrationDirectory = new URL("../../db/migrations/", import.meta.url);
+
+async function migrationFiles() {
+  return (await readdir(migrationDirectory)).filter((name) => /^\d{3}_\w+\.sql$/.test(name)).sort();
+}
+
+async function migrationLedger(client: PoolClient) {
+  const applied = await client.query<{ name: string; checksum: string }>("SELECT name, checksum FROM schema_migrations");
+  return new Map(applied.rows.map(({ name, checksum }) => [name, checksum]));
+}
 
 async function migrate(client: PoolClient) {
   await client.query(`
@@ -19,12 +28,9 @@ async function migrate(client: PoolClient) {
       applied_at timestamptz NOT NULL DEFAULT now()
     )
   `);
-  const applied = await client.query<{ name: string; checksum: string }>(
-    "SELECT name, checksum FROM schema_migrations",
-  );
-  const checksums = new Map(applied.rows.map(({ name, checksum }) => [name, checksum]));
-  const files = (await readdir(migrationDirectory)).filter((name) => /^\d{3}_\w+\.sql$/.test(name)).sort();
-  if (files.length === 0 || applied.rows.some(({ name }) => !files.includes(name))) {
+  const checksums = await migrationLedger(client);
+  const files = await migrationFiles();
+  if (files.length === 0 || [...checksums.keys()].some(name => !files.includes(name))) {
     throw new Error("Database migration files are missing.");
   }
   for (const name of files) {
@@ -50,6 +56,27 @@ async function seed(client: PoolClient): Promise<void> {
       [driver_zone_id, passenger_zone_id, cost],
     );
   }
+}
+
+/** The caller must have acquired the offline migration lock and verified the target. */
+export async function migrateDataset(client: PoolClient) {
+  const migration = await migrate(client);
+  if (migration.fresh) await seed(client);
+  await assertDataset(client);
+  return migration.applied;
+}
+
+export async function verifyMigrationLedger(client: PoolClient) {
+  const applied = await migrationLedger(client);
+  const files = await migrationFiles();
+  if (!files.length || applied.size !== files.length) throw new Error("Database migration ledger is incomplete or unexpected.");
+  for (const name of files) {
+    const sql = await readFile(new URL(name, migrationDirectory), "utf8");
+    if (applied.get(name) !== createHash("sha256").update(sql).digest("hex")) {
+      throw new Error(`Database migration ledger differs for ${name}.`);
+    }
+  }
+  return applied.size;
 }
 
 export async function runSetup(
@@ -82,12 +109,8 @@ export async function runSetup(
       `, [appRole]);
       if (sessions.rows[0]?.present) throw new Error("Stop the app and disconnect app clients before setup.");
 
-      const migration = await migrate(client);
-      const { fresh } = migration;
-      applied = migration.applied;
       if (action === "migrate" || action === "rotate-auth") {
-        if (fresh) await seed(client);
-        if (!sameDataset(await readDataset(client), canonicalDataset)) throw new DatasetMismatch();
+        applied = await migrateDataset(client);
         if (action === "rotate-auth") {
           const config = authConfig();
           if (config.mode === "off") throw new Error("Enable the existing mail mode for rotation.");
@@ -133,6 +156,7 @@ export async function runSetup(
         return;
       }
 
+      applied = (await migrate(client)).applied;
       await client.query(`
         TRUNCATE expired_trip_scopes, organizer_sessions, organizer_email_challenges, organizer_auth_attempts, organizer_auth_config, organizer_users,
           assignments, match_previews, drivers, ride_requests, participant_location_history, trips, mutation_receipts,

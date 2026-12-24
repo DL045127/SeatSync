@@ -153,9 +153,31 @@ If readiness stops with deliberate dataset drift, first stop its test server. On
 
 The current configuration supports the direct-loopback pilot. Shared hosting requires verified HTTPS ingress, a dedicated database target and a staging rehearsal. See the [deployment readiness steps](WORKPLAN.md#shared-deployment-readiness).
 
-`GROUPRIDE_ENVIRONMENT` selects `local`, `staging`, or `production` independently of Next.js build mode. Existing local configurations can omit it. Hosted Vercel requires an explicit hosted profile. Hosted profiles require one exact HTTPS origin, SMTP settings and separately provisioned authentication keys, an explicit `GROUPRIDE_ADDRESS_PROVIDER=off` and a non-local PostgreSQL URL. DEPLOY-0 validates these settings. Hosted runtime database access becomes available in DEPLOY-1, with hosted sign-in in DEPLOY-2. The local migration, reset and key rotation commands remain local-only.
+`GROUPRIDE_ENVIRONMENT` selects `local`, `staging`, or `production` independently of Next.js build mode. Existing local configurations can omit it. Hosted Vercel requires an explicit hosted profile. Hosted profiles require one exact HTTPS origin, SMTP settings and separately provisioned authentication keys, an explicit `GROUPRIDE_ADDRESS_PROVIDER=off` and a Neon runtime URL. The local migration, reset and key rotation commands remain local-only. Hosted web startup is gated on DEPLOY-2.
 
 When the address provider is off, the creation dialog and standalone form offer Zones. A fresh authenticated address creation receives a terminal response. A matching authorized retry still replays its previous receipt. The [production authentication probe](#organizer-accounts) verifies this using fixture email. The ISSUE-207 legacy demo commands remain outside the regression gate. Public release requires explicit approval at DEPLOY-6.
+
+#### Hosted PostgreSQL setup
+
+Use separate Neon PostgreSQL 18 projects and credentials for staging and production. Work on staging first. In the staging project, use the administrative role to create `groupride_setup` and `groupride_app` as ordinary SQL login roles with distinct passwords and no role memberships or elevated attributes. Use the provider's password-management flow or `psql`'s interactive `\password` to set credentials. Create `groupride_staging` owned by `groupride_setup`. If needed to assign ownership, grant the administrative login permission to set the setup role. In that database, revoke public access and creation privileges and grant the app role only `CONNECT` and `USAGE` as shown below. Shipped migrations add the application grants. Use `groupride_production` only in the separate production project. [Neon role guidance](https://neon.com/docs/security/security-overview)
+
+```sql
+REVOKE ALL ON DATABASE groupride_staging FROM PUBLIC;
+GRANT CONNECT ON DATABASE groupride_staging TO groupride_app;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+GRANT USAGE ON SCHEMA public TO groupride_app;
+```
+
+Set these values in a private operator environment or load them from a private file outside the checkout with Node's `--env-file` option. The hosted CLI reads the process environment. Keep the direct migration credential out of the web service.
+
+| Variable | Staging value |
+|---|---|
+| `GROUPRIDE_ENVIRONMENT` | `staging` |
+| `GROUPRIDE_NEON_ENDPOINT` | Direct Neon hostname for the designated compute |
+| `GROUPRIDE_MIGRATION_DATABASE_URL` | Direct endpoint, role `groupride_setup`, database `groupride_staging`, query `sslmode=verify-full` |
+| `DATABASE_URL` | Matching `-pooler` endpoint, role `groupride_app`, database `groupride_staging`, query `sslmode=verify-full` |
+
+Run `npm run db:hosted -- migrate` with writers drained and runtime connections disconnected. Then run `npm run db:hosted -- check` through the pooled endpoint. Record the first check after Neon reports suspension, a warm rerun and concurrent use within the pilot's connection budget. The check reports elapsed time and verifies the ledger and zone dataset. Run the release rehearsal using a direct PostgreSQL 18 `pg_dump` and `pg_restore` against a fresh isolated restore branch or database, with corresponding roles and grants. Keep the backup out of Git. The local equivalent, `node --import tsx scripts/check-hosted-db.ts`, creates its own disposable PostgreSQL and tests migration, privileges and a portable restore. Hosted operation has its own verification gate.
 
 ### Organizer accounts
 

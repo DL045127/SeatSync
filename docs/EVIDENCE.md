@@ -1,5 +1,17 @@
 # Project evidence
 
+## DEPLOY-1 hosted database
+
+The student requested DEPLOY-1 over `55d9170`. Scope covers the Neon target and role contract, pooled runtime, direct migrations and backup rehearsal. Local reset and hosted ingress boundaries remain in force. No Neon connector or authorized database credentials were available at the start of this work. Student review pending.
+
+The hosted CLI validates the selected database and exact Neon endpoint for each role before opening a connection. The migration uses the existing ledger and offline lock. The runtime check uses the pooled endpoint, a capped pg pool, checksum checks and the canonical zone data. The local reset command remains separate. A hosted reset and a hosted check with a local profile were both rejected without connecting.
+
+The disposable PostgreSQL 18.7 rehearsal applied migrations 001–018 and applied zero on rerun. It rejected the wrong environment or role, an open runtime session and a held dataset lock. The runtime role could write an owned trip and its receipt, and could not create schema objects, truncate trips or alter the migration ledger. The runtime check rejected a checksum modification. A portable dump restored the ledger, trip owner, receipt, zone data and checked permissions to a fresh database. The first rehearsal attempted an app-role denial before the migration baseline, which left a connection visible to PostgreSQL's drain check. Moving that case after the baseline preserves the intended test order. The final rehearsal passed.
+
+ISSUE-214 remains open for provisioning designated Neon environments and measuring cold and concurrent pooled connections and restore behavior there. The local rehearsal used direct loopback PostgreSQL and did not verify Neon TLS, pooler scheduling or hosted restore. Hosted web startup remains gated on DEPLOY-2. No deployments or live email occurred.
+
+The working diff passed TypeScript, ESLint, whitespace, 505 unit cases, two setup checks, the production build, the authentication probe, one database check, 360 PostgreSQL integration cases and 69 Chromium workflows. Readiness passed in production, with deliberate dataset drift rejection, and in development after reset. The regression copy used disposable PostgreSQL on 55433 with its local target guard adjusted. The workspace's configured databases and mail settings were left intact.
+
 ## DEPLOY-0 environment and Zones-only creation
 
 The student approved DEPLOY-0 over `6234c9a`. Scope includes environment validation, authenticated receipt-backed address creation rejection when disabled, browser recovery and local regressions. Student review pending.

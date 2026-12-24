@@ -13,6 +13,7 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "db:migrate": "tsx scripts/db.ts migrate",
+    "db:hosted": "tsx scripts/db-hosted.ts",
     "auth:rotate": "tsx scripts/db.ts rotate-auth",
     "demo:reset": "tsx scripts/db.ts reset",
     "demo": "tsx scripts/demo.ts",
