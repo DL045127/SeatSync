@@ -149,6 +149,14 @@ For W5 evaluation, `npm run eval:matching` runs the exact-size classes and 100 o
 
 If readiness stops with deliberate dataset drift, first stop its test server. Only if you intend to replace all disposable test data, use `npm run demo:reset -- test`. Omitting `-- test` selects the demo database.
 
+### Shared deployment
+
+The current configuration supports the direct-loopback pilot. Shared hosting requires verified HTTPS ingress, a dedicated database target and a staging rehearsal. See the [deployment readiness steps](WORKPLAN.md#shared-deployment-readiness).
+
+`GROUPRIDE_ENVIRONMENT` selects `local`, `staging`, or `production` independently of Next.js build mode. Existing local configurations can omit it. Hosted Vercel requires an explicit hosted profile. Hosted profiles require one exact HTTPS origin, SMTP settings and separately provisioned authentication keys, an explicit `GROUPRIDE_ADDRESS_PROVIDER=off` and a non-local PostgreSQL URL. DEPLOY-0 validates these settings. Hosted runtime database access becomes available in DEPLOY-1, with hosted sign-in in DEPLOY-2. The local migration, reset and key rotation commands remain local-only.
+
+When the address provider is off, the creation dialog and standalone form offer Zones. A fresh authenticated address creation receives a terminal response. A matching authorized retry still replays its previous receipt. The [production authentication probe](#organizer-accounts) verifies this using fixture email. The ISSUE-207 legacy demo commands remain outside the regression gate. Public release requires explicit approval at DEPLOY-6.
+
 ### Organizer accounts
 
 Organizer accounts support email sign-in, My Trips and explicit claiming of active legacy trips. Invitations remain account-free. Use the [migration command for your chosen database](#first-checkout) before starting the app. Set `GROUPRIDE_AUTH_ORIGIN` to the exact listening origin. Mail mode `off` preserves valid sessions and legacy or guest access while disabling email sign-in. [Organizer account contract](docs/ARCHITECTURE-v2.md#14-organizer-accounts-and-trip-recovery)

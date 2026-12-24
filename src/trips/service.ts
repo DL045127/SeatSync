@@ -28,6 +28,7 @@ import {
   type GuestTripStatus,
 } from "../contracts/index.ts";
 import { saveGuestPass } from "../locations/place-passes.ts";
+import { addressProvider } from "../locations/config.ts";
 import { verifyAttachment } from "../locations/selection-service.ts";
 import { parseStoredSnapshot, type LocationSnapshot } from "../locations/snapshot.ts";
 import { isSharedPickupAlgorithm, parseSummary, type EstimateSummary } from "./address-evidence.ts";
@@ -305,6 +306,9 @@ export function createTrip(
       if (!organizerId) throw authRequired();
       let trip: repo.TripRow;
       if (isAddressCreateTrip(body)) {
+        if (addressProvider() === "off") {
+          throw new TerminalBusinessError(422, "ADDRESS_CREATION_DISABLED", "Address trip creation is disabled. Choose Zones to create a new trip.");
+        }
         const venue = await verifyAttachment(client, body.venueSelectionToken, { purpose: "venue", tripId: null });
         trip = await repo.insertTrip(client, {
           name: body.name, departAt: body.departAt, destinationLabel: venue.label,

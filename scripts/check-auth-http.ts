@@ -736,8 +736,10 @@ async function main() {
     if(wrongOrigin.exitCode===null && wrongOrigin.signalCode===null){wrongOrigin.kill("SIGKILL");await wrongExited;}
   }
   const audited = new Set<string>();
-  function launch() {
-    const processHandle = spawn(process.execPath,args,{env,stdio:["ignore","pipe","inherit"]});
+  function launch(addressProvider: "fixture" | "off" = "fixture") {
+    const processHandle = spawn(process.execPath,args,{
+      env:{...env,GROUPRIDE_ADDRESS_PROVIDER:addressProvider},stdio:["ignore","pipe","inherit"],
+    });
     let output = "";
     processHandle.stdout.on("data", chunk => { output += String(chunk); });
     return { processHandle, output: () => output, exited: new Promise(resolve => processHandle.once("close", resolve)) };
@@ -982,15 +984,70 @@ async function main() {
       assert.deepEqual(absent.body,{user:null});
       console.log("Production auth probe: browser fetch, inter-tab Web Locks, persistent profile login, cookie writers, synthetic origin rejection, activity and revocation passed.");
       await checkOrganizerBrowser(context, page, localDir, setupUrl, legacyTrip);
+      const organizer = await page.evaluate(() => JSON.parse(localStorage.getItem("groupride.organizer")!).instance as string);
+      const who = await page.request.get(origin + "/api/auth/session", {headers:{"X-GroupRide-Session":organizer}});
+      assert.equal(who.status(), 200);
+      const {user} = await who.json();
+      const identity = {
+        Origin:origin, "X-GroupRide-Protocol":"2", "X-GroupRide-Session":organizer, "X-GroupRide-Organizer":user.id,
+      };
+      const search = await page.request.post(origin + "/api/locations/search", {
+        headers:identity,data:{query:"Event Hall",purpose:"venue"},
+      });
+      assert.equal(search.status(),200);
+      const venue = (await search.json()).suggestions.find((item:{selectable:boolean})=>item.selectable).token;
+      const addressBody = {name:"Earlier address creation",departAt:"2099-01-01T12:00:00Z",locationMode:"address",venueSelectionToken:venue};
+      const addressKey = randomUUID();
+      const create = (key:string) => page.request.post(origin + "/api/trips", {
+        headers:{...identity,"Idempotency-Key":key},data:addressBody,
+      });
+      const createdAddress = await create(addressKey);
+      assert.equal(createdAddress.status(),201);
+      const addressId = (await createdAddress.json()).id;
       await context.close();
       await stop(server);
-      server = launch();
+      server = launch("off");
       await ready(server);
       context=await chromium.launchPersistentContext(profile,{headless:true,viewport:{width:390,height:840}});
       page=await context.newPage();
       await page.goto(origin + "/my-trips");
       await page.getByRole("link", { name: "Manage Browser-owned trip" }).waitFor();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+      const replay = await create(addressKey);
+      assert.equal(replay.status(),201);
+      assert.equal(replay.headers()["idempotency-replayed"],"true");
+      assert.equal((await replay.json()).id,addressId);
+      const slot = "groupride.pending.v1";
+      const staleKey = randomUUID();
+      const disabledCreation = await create(staleKey);
+      assert.equal(disabledCreation.status(),422);
+      const rejection = await disabledCreation.json();
+      assert.equal(rejection.error.code,"ADDRESS_CREATION_DISABLED");
+      assert.deepEqual(rejection.operation,{key:staleKey,outcome:"not_applied"});
+      await page.evaluate(({slot,key,body,organizerId}) => sessionStorage.setItem(slot,JSON.stringify({
+        version:2,scope:"organizer",organizerId,
+        operation:{key,method:"POST",canonicalRoute:"/api/trips",tripId:null,normalizedBody:body},
+      })), {slot,key:staleKey,body:addressBody,organizerId:user.id});
+      const dialog = page.getByRole("dialog", {name:"Create a trip"});
+      await page.reload();
+      await page.getByRole("button", {name:"Resume creation"}).click();
+      assert.equal(await dialog.getByLabel("Trip type").count(),0);
+      const retry = page.waitForResponse(r=>r.url()===origin+"/api/trips" && r.status()===422);
+      await dialog.getByRole("button", {name:"Retry creation"}).click();
+      const addressRetry = await retry;
+      assert.equal(addressRetry.headers()["idempotency-replayed"],"true");
+      assert.deepEqual(await addressRetry.json(),rejection);
+      await dialog.getByText("Address trip creation is disabled. Choose Zones to create a new trip.").waitFor();
+      assert.equal(await page.evaluate(key=>sessionStorage.getItem(key),slot),null);
+      await dialog.getByLabel("Trip name").fill("Zones after address rejection");
+      await dialog.getByLabel("Destination").fill("Union");
+      await fillDeparture(page,"2099-01-02","12:00");
+      await dialog.getByRole("button", {name:"Create trip",exact:true}).click();
+      await page.getByRole("heading", {name:"Zones after address rejection"}).waitFor();
+      await page.goto(origin + "/create");
+      await dialog.getByLabel("Destination").waitFor();
+      assert.equal(await dialog.getByLabel("Trip type").count(),0);
+      console.log("Zones-only launch replayed earlier address creation and cleared a stale address request with a durable rejection before Zones creation.");
       await page.goto(origin + "/sign-in");
       await page.waitForURL(origin + "/my-trips");
       await page.getByRole("link", { name: "Manage Browser-owned trip" }).waitFor();

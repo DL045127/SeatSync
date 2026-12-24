@@ -25,7 +25,7 @@ const statusText = { open: "Open for registration", assigned: "Plan saved", need
 
 const tripTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
-function TripList() {
+function TripList({ addressesEnabled }: { addressesEnabled: boolean }) {
   const view = useOrganizerView();
   const [trips, setTrips] = useState<TripSummary[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
@@ -129,7 +129,7 @@ function TripList() {
         {pending?.canonicalRoute === "/api/trips" ? "Resume creation" : "Create trip"}
       </button>
     </div>
-    {creating && <CreateTrip onDismiss={() => {
+    {creating && <CreateTrip addressesEnabled={addressesEnabled} onDismiss={() => {
       setCreating(false);
       setSlot(readPending());
     }} />}
@@ -182,11 +182,11 @@ function Landing({ tripsPage = false }: { tripsPage?: boolean }) {
   </main>;
 }
 
-function HomeContent({ tripsPage }: { tripsPage: boolean }) {
+function HomeContent({ tripsPage, addressesEnabled }: { tripsPage: boolean; addressesEnabled: boolean }) {
   const view = useOrganizerView();
-  return view?.state.kind === "signed-in" ? <TripList /> : <Landing tripsPage={tripsPage} />;
+  return view?.state.kind === "signed-in" ? <TripList addressesEnabled={addressesEnabled} /> : <Landing tripsPage={tripsPage} />;
 }
 
-export function OrganizerHome({ tripsPage = false }: { tripsPage?: boolean }) {
-  return <SessionView><HomeContent tripsPage={tripsPage} /></SessionView>;
+export function OrganizerHome({ tripsPage = false, addressesEnabled }: { tripsPage?: boolean; addressesEnabled: boolean }) {
+  return <SessionView><HomeContent tripsPage={tripsPage} addressesEnabled={addressesEnabled} /></SessionView>;
 }

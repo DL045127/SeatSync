@@ -1,6 +1,7 @@
 export async function register() {
   if (process.env.NEXT_RUNTIME !== "nodejs" || process.env.NEXT_PHASE === "phase-production-build") return;
-  if (!process.env.DATABASE_URL) return;
+  const { deploymentEnvironment } = await import("./deployment/config.ts");
+  if (deploymentEnvironment() === "local" && !process.env.DATABASE_URL) return;
 
   const { appDatabaseUrl, createPool } = await import("./db/pool.ts");
   const { startTripExpiry } = await import("./trips/expiry.ts");

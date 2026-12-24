@@ -1,5 +1,19 @@
 # Project evidence
 
+## DEPLOY-0 environment and Zones-only creation
+
+The student approved DEPLOY-0 over `6234c9a`. Scope includes environment validation, authenticated receipt-backed address creation rejection when disabled, browser recovery and local regressions. Student review pending.
+
+The working diff adds explicit environment profiles and rejects hosted startup before local storage, database connections or timers can run. The production build succeeded. Simulated hosted starts with a Vercel Preview selecting local and with a valid fictional staging configuration both failed before readiness, respectively at profile validation and the DEPLOY-1 database gate. The isolated local migration and demo reset also passed.
+
+The production auth probe restarted from fixture address mode to address provider off with the same database and browser identity. An authorized address creation replay returned its original 201 and trip ID. A new protocol-2 address POST returned 422 with a durable `not_applied` receipt. Chromium retried it from the saved pending slot, received the same receipt, cleared the slot and created a Zones trip. The dialog and standalone form both omitted the address choice. The existing auth and authorization probe passed. The workspace's manual databases and mail settings stayed untouched.
+
+Verification passed on the working diff over `6234c9a`: 69 supported Chromium workflows, one PostgreSQL database check, 360 integration cases, 504 unit tests, 80 matching tests, two setup checks, TypeScript, ESLint and whitespace. Readiness passed for production, deliberate dataset drift rejection and development after reset. The isolated copy used PostgreSQL on 55433 with its local target guard adjusted. Regression scope includes the supported production Chromium suite and isolated demo setup. `demo:invites`, `test:demo` and the older reuse search evaluation remain outside the gate under ISSUE-207. No provider accounts were provisioned, no live email was sent, and no deployment was made. DEPLOY-6 requires separate explicit release approval.
+
+## Vercel staging review
+
+Static review of `6234c9a` and the proposed [deployment steps](../WORKPLAN.md#shared-deployment-readiness). The [guest route](../src/app/api/invites/[inviteId]/[action]/route.ts) uses a separate trusted-origin list. Check guest registration and departure on the exact HTTPS host. The [trip purge](../db/migrations/018_guest_receipt_expiry.sql) and [authentication sweep](../src/auth/service.ts) process at most 100 trips, challenges and sessions each per batch. Test overdue queues larger than one batch, skipped locks and a missed run. ISSUE-212 and ISSUE-213 record the logging and UI gaps. No application changes, hosted tests, mail delivery or database operations were performed in this review.
+
 ## Preview restoration and guest status refresh
 
 The working diff over `d1650c6` fixes ISSUE-209 and ISSUE-210. Opening View profile leaves a preview reference and public session instance on the dashboard history entry. The dashboard consumes it after an authorized snapshot and reads the immutable preview through the existing match/preview route. The service checks access, current trip version and algorithm before returning the public plan. Active private guest status refreshes on return and every five seconds while visible, with abort and link checks. Pending leave recovery retains the original operation.

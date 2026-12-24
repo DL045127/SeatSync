@@ -11,7 +11,7 @@ import {
   type OperationResponse, type StoredOperation,
 } from "./trips/pendingStore.ts";
 
-export function CreateTrip({ onDismiss }: { onDismiss?: () => void }) {
+export function CreateTrip({ addressesEnabled, onDismiss }: { addressesEnabled: boolean; onDismiss?: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const element = dialog.current!;
@@ -30,6 +30,8 @@ export function CreateTrip({ onDismiss }: { onDismiss?: () => void }) {
   const [name, setName] = useState("");
   const [destinationLabel, setDestinationLabel] = useState("");
   const [mode, setMode] = useState<"zone" | "address">("zone");
+  const [addressCreationDisabled, setAddressCreationDisabled] = useState(false);
+  const showTripType = addressesEnabled && !addressCreationDisabled;
   const [venue, setVenue] = useState<Selection | null>(null);
   const [pickerReset, setPickerReset] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -78,6 +80,11 @@ export function CreateTrip({ onDismiss }: { onDismiss?: () => void }) {
         if (result.error?.code === "LOCATION_SELECTION_INVALID") {
           setVenue(null);
           setPickerReset(value => value + 1);
+        }
+        if (result.error?.code === "ADDRESS_CREATION_DISABLED") {
+          setAddressCreationDisabled(true);
+          setMode("zone");
+          setVenue(null);
         }
       } else {
         setCanAdopt(probe && result.error?.code === "NO_RECEIPT");
@@ -179,27 +186,31 @@ export function CreateTrip({ onDismiss }: { onDismiss?: () => void }) {
             Trip name
             <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Saturday volunteer day" required maxLength={80} />
           </label>
-          <label>
-            Trip type
-            <select
-              value={mode}
-              aria-describedby="trip-type-hint"
-              onChange={(e) => {
-                setMode(e.target.value === "address" ? "address" : "zone");
-                // Leaving or entering address mode discards the venue: the field is
-                // rebuilt blank, so the parent must not keep a token for it (ISSUE-056).
-                setVenue(null);
-                setPickerReset((n) => n + 1);
-              }}
-              disabled={busy}
-            >
-              <option value="zone">Zones</option>
-              <option value="address">Addresses</option>
-            </select>
-          </label>
-          <p id="trip-type-hint" className="field-hint">
-            {mode === "zone" ? "Use shared pickup zones for drivers and passengers." : "Search for a venue and use street addresses for pickups."}
-          </p>
+          {showTripType && (
+            <>
+              <label>
+                Trip type
+                <select
+                  value={mode}
+                  aria-describedby="trip-type-hint"
+                  onChange={(e) => {
+                    setMode(e.target.value === "address" ? "address" : "zone");
+                    // Leaving or entering address mode discards the venue: the field is
+                    // rebuilt blank, so the parent must not keep a token for it (ISSUE-056).
+                    setVenue(null);
+                    setPickerReset((n) => n + 1);
+                  }}
+                  disabled={busy}
+                >
+                  <option value="zone">Zones</option>
+                  <option value="address">Addresses</option>
+                </select>
+              </label>
+              <p id="trip-type-hint" className="field-hint">
+                {mode === "zone" ? "Use shared pickup zones for drivers and passengers." : "Search for a venue and use street addresses for pickups."}
+              </p>
+            </>
+          )}
           {mode === "zone" ? (
             <label>
               Destination
