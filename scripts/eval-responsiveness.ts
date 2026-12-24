@@ -39,7 +39,7 @@ import { loadEnvFile } from "node:process";
 import { createPool } from "../src/db/pool.ts";
 import { appRole, assertLocalTarget, setupRole, testDatabase } from "../src/db/local-target.ts";
 import { runSetup } from "../src/db/setup.ts";
-import { addDriver, addRequest, createTrip } from "../src/trips/service.ts";
+import { addDriver, addRequest } from "../src/trips/service.ts";
 
 if (existsSync(".env")) loadEnvFile();
 const setupUrl = process.env.TEST_SETUP_DATABASE_URL;
@@ -81,7 +81,11 @@ async function timed(kind: Sample["kind"], url: string, init?: RequestInit): Pro
   const timer = setTimeout(() => ac.abort(), DEADLINE_MS);
   const startedAt = performance.now();
   try {
-    const r = await fetch(url, { ...init, signal: ac.signal });
+    const headers = new Headers(init?.headers);
+    headers.set("X-GroupRide-Protocol","2");
+    headers.set("X-GroupRide-Scope","legacy");
+    headers.set("Origin",BASE);
+    const r = await fetch(url, { ...init, headers, signal: ac.signal });
     // Body read is inside the deadline: a 200 whose body stalls is a timeout.
     const text = await r.text();
     let body: Record<string, unknown> = {};
@@ -101,11 +105,15 @@ async function seed(): Promise<{ previewTrip: string; competeTrip: string; toggl
   await runSetup(SETUP, testDatabase, "migrate");
   await runSetup(SETUP, testDatabase, "reset");
   const pool = createPool(APP, 5);
+  const setup = createPool(SETUP, 1);
   try {
     const zones = ["north", "south", "east", "west"];
     const mk = async (name: string, dest: string) => {
-      const t = await createTrip(pool, key(), { name, destinationLabel: dest, departAt: "2026-03-01T09:30:00+02:00" });
-      return (t.body as { id: string }).id;
+      const inserted=await setup.query<{id:string}>(
+        "INSERT INTO trips(name,destination_label,depart_at) VALUES ($1,$2,$3) RETURNING id",
+        [name,dest,"2026-03-01T09:30:00+02:00"],
+      );
+      return inserted.rows[0].id;
     };
     const passengerTarget = control === "roster" ? 5 : 50;
     let previewTrip: string;
@@ -145,6 +153,7 @@ async function seed(): Promise<{ previewTrip: string; competeTrip: string; toggl
     return { previewTrip, competeTrip, toggleDriver, competeDriver: (cd.body as { id: string }).id, previewDrivers: 20, previewPassengers: passengerTarget };
   } finally {
     await pool.end();
+    await setup.end();
   }
 }
 
@@ -328,7 +337,7 @@ async function main(): Promise<void> {
   const server: ChildProcess = spawn("npm", ["run", "start", "--", "--port", "3100"], {
     stdio: "ignore",
     detached: true,
-    env: { ...process.env, DATABASE_URL: APP, GROUPRIDE_USE_TEST_DATABASE: "1", PORT: "3100" },
+    env: { ...process.env, DATABASE_URL: APP, GROUPRIDE_USE_TEST_DATABASE: "1", GROUPRIDE_EMAIL_MODE:"off", GROUPRIDE_AUTH_ORIGIN:BASE, PORT: "3100" },
   });
   try {
     await waitForHealth();
@@ -487,7 +496,7 @@ async function main(): Promise<void> {
 
     mkdirSync("eval", { recursive: true });
     const experiment = addressLoad ? "l17" : "p01";
-    const outFile = `eval/${experiment}-${isControlRun ? "control" : "responsiveness"}.json`;
+    const outFile = process.env.GROUPRIDE_EVAL_OUTPUT ?? `eval/${experiment}-${isControlRun ? "control" : "responsiveness"}.json`;
     writeFileSync(outFile, JSON.stringify(artifact, null, 2) + "\n");
     console.log(JSON.stringify({
       experiment: artifact.experiment,

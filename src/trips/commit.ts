@@ -1,3 +1,4 @@
+import type { MutationAccess } from "./receipt-access.ts";
 // Matching commit (docs/ARCHITECTURE.md section 6 "Matching commit"). Commit a
 // stored preview by id through the shared keyed-mutation helper. There is NO
 // optimizer invocation here: the reviewed result is re-validated for
@@ -39,19 +40,20 @@ export function commitPreview(
   tripIdRaw: string,
   requestKey: string,
   rawBody: unknown,
+  access: MutationAccess = {},
 ): Promise<MutationResponse> {
   const tripId = normalizeUuid(tripIdRaw);
   const key = normalizeUuid(requestKey);
   const body = normalizeCommit(rawBody);
-  return runKeyedMutation({
+  return runKeyedMutation<repo.TripRow>({
     pool,
+    access,
     request: {
       requestKey: key,
       method: "POST",
       canonicalRoute: `/api/trips/${tripId}/match/commit`,
       normalizedBody: body,
     },
-    lockTrip: (client) => lockTripOr404(client, tripId),
     work: async ({ client, locked: trip }): Promise<AppliedResult> => {
       // Fetch the immutable preview belonging to this trip.
       const preview = await repo.findPreviewById(client, tripId, body.previewId);
@@ -124,10 +126,4 @@ export function commitPreview(
     },
     makeRequestId: requestId,
   });
-}
-
-async function lockTripOr404(client: Parameters<typeof repo.lockTrip>[0], tripId: string) {
-  const trip = await repo.lockTrip(client, tripId);
-  if (!trip) throw new TerminalBusinessError(404, "NOT_FOUND", "Trip not found.");
-  return trip;
 }

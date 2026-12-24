@@ -20,7 +20,7 @@ import { __setFaultHook } from "../../src/trips/mutation.ts";
 import {
   APP,
   SETUP,
-  createAddressTrip,
+  createAddressTrip, fixtureOrganizer,
   key,
   registerDriver,
   registerPassenger,
@@ -79,13 +79,15 @@ test("rescheduling updates the invite and expiry and preserves the original save
 });
 
 test("trip expiry hides data at the deadline, purges related rows and redacts retry receipts", async () => {
+  const caller = await fixtureOrganizer(pool);
+  const access = {caller};
   const departAt = new Date(Date.now() + 3_600_000).toISOString();
   const creation = { name: "Expiry trip", departAt, locationMode: "address",
     venueSelectionToken: await tokenFor(pool, "Event Hall", "venue") };
   const createKey = key();
-  const created = await createTrip(pool, createKey, creation);
+  const created = await createTrip(pool, createKey, creation, access);
   const tripId = (created.body as { id: string }).id;
-  const initial = (await getTripSnapshot(pool, tripId))!;
+  const initial = (await getTripSnapshot(pool, tripId, caller))!;
   const expiry = Date.parse(departAt) + 86_400_000;
   expect(initial.expiresAt).toBe(new Date(expiry).toISOString());
   await registerDriver(pool, tripId, "Dana", "Driver Start Delta", 1);
@@ -97,18 +99,18 @@ test("trip expiry hides data at the deadline, purges related rows and redacts re
   const guestKey = key();
   const guest = { name: "Guest", pickupSelectionToken };
   expect((await addRequest(pool, initial.inviteId, guestKey, guest, true)).body).toMatchObject({ leaveToken: expect.any(String) });
-  const { body: { previewId } } = await publishPreview(pool, tripId);
-  expect((await commitPreview(pool, tripId, key(), { previewId })).httpStatus).toBe(200);
+  const { body: { previewId } } = await publishPreview(pool, tripId, undefined, caller);
+  expect((await commitPreview(pool, tripId, key(), { previewId }, access)).httpStatus).toBe(200);
   const extensionKey = key();
-  const extended = await extendTripExpiry(pool, tripId, extensionKey);
+  const extended = await extendTripExpiry(pool, tripId, extensionKey, access);
   expect(extended.httpStatus).toBe(200);
-  expect((await extendTripExpiry(pool, tripId, extensionKey)).body).toEqual(extended.body);
-  expect(await getTripSnapshot(pool, tripId)).toMatchObject({ status: "assigned", expiresAt: new Date(expiry + 86_400_000).toISOString() });
+  expect((await extendTripExpiry(pool, tripId, extensionKey, access)).body).toEqual(extended.body);
+  expect(await getTripSnapshot(pool, tripId, caller)).toMatchObject({ status: "assigned", expiresAt: new Date(expiry + 86_400_000).toISOString() });
 
   await admin.query("UPDATE trips SET expires_at = now() - interval '1 second' WHERE id = $1", [tripId]);
-  expect(await getTripSnapshot(pool, tripId)).toBeUndefined();
+  expect(await getTripSnapshot(pool, tripId, caller)).toBeUndefined();
   expect(await getTripInvitation(pool, initial.inviteId)).toBeUndefined();
-  expect((await extendTripExpiry(pool, tripId, key())).httpStatus).toBe(404);
+  await expect(extendTripExpiry(pool, tripId, key(), access)).rejects.toMatchObject({status:404});
   expect(await addRequest(pool, initial.inviteId, guestKey, guest, true)).toMatchObject({
     httpStatus: 410, body: { operation: { key: guestKey, outcome: "expired" } },
   });
@@ -120,10 +122,10 @@ test("trip expiry hides data at the deadline, purges related rows and redacts re
   expect((await admin.query("SELECT id FROM trips")).rows).toHaveLength(1); // Legacy demo seed survives.
   expect((await admin.query("SELECT trip_id, response_json FROM mutation_receipts WHERE request_key = ANY($1)",
     [[createKey, guestKey]])).rows).toEqual([{ trip_id: null, response_json: null }, { trip_id: null, response_json: null }]);
-  expect(await createTrip(pool, createKey, creation)).toMatchObject({
+  expect(await createTrip(pool, createKey, creation, access)).toMatchObject({
     httpStatus: 410, body: { error: { code: "TRIP_EXPIRED" }, operation: { key: createKey, outcome: "expired" } },
   });
-  expect((await createTrip(pool, createKey, { ...creation, name: "Different request" })).httpStatus).toBe(409);
+  expect((await createTrip(pool, createKey, { ...creation, name: "Different request" }, access)).httpStatus).toBe(409);
 });
 
 test("participant toggles rematch shared pickups offline and saved exclusions survive edits and reopening", async () => {

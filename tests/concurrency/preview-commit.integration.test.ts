@@ -1,4 +1,4 @@
-import { addDriver, addRequest, editDriver, getTripSnapshot, createTrip } from "../../src/trips/service.ts";
+import { addDriver, addRequest, editDriver, getTripSnapshot } from "../../src/trips/service.ts";
 // W3 preview/commit acceptance checks against real PostgreSQL:
 // WF-1 (persist + totals), WF-4 (directional cost 1/7), C-02 (cancel then stale
 // commit), C-03 (register then stale commit), C-07 (capacity reduction clears
@@ -29,11 +29,15 @@ const APP = appUrl;
 
 let pool: Pool;
 const key = () => randomUUID();
+const routeHeaders = { host:"127.0.0.1",origin:"http://127.0.0.1",
+  "x-groupride-protocol":"2","x-groupride-scope":"legacy" };
 
 beforeEach(async () => {
   await runSetup(SETUP, testDatabase, "migrate");
   await runSetup(SETUP, testDatabase, "reset");
   pool = createPool(APP, 5);
+  process.env.GROUPRIDE_EMAIL_MODE = "off";
+  process.env.GROUPRIDE_AUTH_ORIGIN = "http://127.0.0.1";
 });
 
 afterEach(async () => {
@@ -41,12 +45,14 @@ afterEach(async () => {
 });
 
 async function freshTrip(): Promise<string> {
-  const res = await createTrip(pool, key(), {
-    name: "W3 Trip",
-    destinationLabel: "Student Union",
-    departAt: "2026-03-01T09:30:00+02:00",
-  });
-  return (res.body as { id: string }).id;
+  const fixture = createPool(SETUP, 1);
+  try {
+    const inserted = await fixture.query<{id:string}>(
+      "INSERT INTO trips(name,destination_label,depart_at) VALUES ($1,$2,$3) RETURNING id",
+      ["W3 Trip","Student Union","2026-03-01T09:30:00+02:00"],
+    );
+    return inserted.rows[0].id;
+  } finally { await fixture.end(); }
 }
 
 async function addActiveDriver(tripId: string, zoneId: string, seatCapacity: number): Promise<string> {
@@ -357,7 +363,7 @@ describe("ISSUE-025 preview route input, integrity, and availability", () => {
       const unknownField = await route.POST(
         new Request("http://127.0.0.1/x", {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: { ...routeHeaders, "content-type": "application/json" },
           body: JSON.stringify({ unexpected: true }),
         }),
         params,
@@ -369,7 +375,7 @@ describe("ISSUE-025 preview route input, integrity, and availability", () => {
       const whitespace = await route.POST(
         new Request("http://127.0.0.1/x", {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: { ...routeHeaders, "content-type": "application/json" },
           body: "   ",
         }),
         params,
@@ -381,7 +387,7 @@ describe("ISSUE-025 preview route input, integrity, and availability", () => {
         const res = await route.POST(
           new Request("http://127.0.0.1/x", {
             method: "POST",
-            headers: { "content-type": "application/json" },
+            headers: { ...routeHeaders, "content-type": "application/json" },
             body: literal,
           }),
           params,
@@ -393,7 +399,7 @@ describe("ISSUE-025 preview route input, integrity, and availability", () => {
       const malformed = await route.POST(
         new Request("http://127.0.0.1/x", {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: { ...routeHeaders, "content-type": "application/json" },
           body: "{not json",
         }),
         params,
@@ -404,7 +410,7 @@ describe("ISSUE-025 preview route input, integrity, and availability", () => {
       const oversized = await route.POST(
         new Request("http://127.0.0.1/x", {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: { ...routeHeaders, "content-type": "application/json" },
           body: JSON.stringify({ pad: "a".repeat(17_000) }),
         }),
         params,
@@ -413,7 +419,7 @@ describe("ISSUE-025 preview route input, integrity, and availability", () => {
 
       // An empty body is accepted and returns the preview.
       const ok = await route.POST(
-        new Request("http://127.0.0.1/x", { method: "POST", headers: { "content-type": "application/json" }, body: "" }),
+        new Request("http://127.0.0.1/x", { method: "POST", headers: { ...routeHeaders, "content-type": "application/json" }, body: "" }),
         params,
       );
       expect(ok.status).toBe(200);
@@ -443,7 +449,7 @@ describe("ISSUE-025 preview route input, integrity, and availability", () => {
         [preview.body.previewId],
       );
       const res = await route.POST(
-        new Request("http://127.0.0.1/x", { method: "POST", headers: { "content-type": "application/json" }, body: "" }),
+        new Request("http://127.0.0.1/x", { method: "POST", headers: { ...routeHeaders, "content-type": "application/json" }, body: "" }),
         { params: Promise.resolve({ tripId }) },
       );
       // A corrupt cache is a deterministic invariant violation: 500
@@ -462,7 +468,7 @@ describe("ISSUE-025 preview route input, integrity, and availability", () => {
         [preview.body.previewId],
       );
       const nested = await route.POST(
-        new Request("http://127.0.0.1/x", { method: "POST", headers: { "content-type": "application/json" }, body: "" }),
+        new Request("http://127.0.0.1/x", { method: "POST", headers: { ...routeHeaders, "content-type": "application/json" }, body: "" }),
         { params: Promise.resolve({ tripId }) },
       );
       expect(nested.status).toBe(500);
@@ -479,7 +485,7 @@ describe("ISSUE-025 preview route input, integrity, and availability", () => {
         [preview.body.previewId],
       );
       const semantic = await route.POST(
-        new Request("http://127.0.0.1/x", { method: "POST", headers: { "content-type": "application/json" }, body: "" }),
+        new Request("http://127.0.0.1/x", { method: "POST", headers: { ...routeHeaders, "content-type": "application/json" }, body: "" }),
         { params: Promise.resolve({ tripId }) },
       );
       expect(semantic.status).toBe(500);
@@ -530,7 +536,7 @@ describe("ISSUE-025 preview route input, integrity, and availability", () => {
             [preview.body.previewId, bad, published[other]],
           );
           const res = await route.POST(
-            new Request("http://127.0.0.1/x", { method: "POST", headers: { "content-type": "application/json" }, body: "" }),
+            new Request("http://127.0.0.1/x", { method: "POST", headers: { ...routeHeaders, "content-type": "application/json" }, body: "" }),
             { params: Promise.resolve({ tripId }) },
           );
           // A corrupt cache is a deterministic invariant violation: it must be

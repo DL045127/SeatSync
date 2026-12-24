@@ -1,8 +1,11 @@
+import { historicalSuccess } from "./historical-receipt.ts";
+import { authorizeMutation, type MutationAccess, type ReceiptScope } from "./receipt-access.ts";
+import { AuthDenial } from "../auth/session.ts";
 // The shared keyed-mutation helper. Every create/roster/commit mutation runs
 // through runKeyedMutation so there is one receipt path and one terminal-outcome
 // protocol (docs/ARCHITECTURE.md section 6 "Terminal mutation outcomes").
 //
-// Order within the transaction is always key -> trip -> child rows. A second
+// Order within the transaction is always key -> session -> trip -> child rows. A second
 // operation key is never acquired. The business work runs inside a savepoint so
 // a terminal domain rejection can be rolled back while the key is still
 // finalized with a `not_applied` receipt.
@@ -60,15 +63,6 @@ export interface MutationResponse {
 }
 
 /**
- * Optionally lock an existing trip row before the savepoint. Returning a value
- * passes it to the business callback. Returning a TerminalBusinessError-shaped
- * rejection (by throwing) is allowed; a missing trip is a terminal 404 the
- * caller raises. Runs with the key lock held and before SAVEPOINT, so the trip
- * lock survives a rollback to the savepoint (ISSUE-015).
- */
-export type LockTrip<L> = (client: PoolClient) => Promise<L>;
-
-/**
  * The business work for a mutation. It runs inside the open transaction with
  * the key lock and (when applicable) the trip row lock already held, inside the
  * savepoint. It returns an AppliedResult on success, or throws
@@ -81,6 +75,7 @@ export type BusinessWork<L> = (ctx: {
   client: PoolClient;
   requestKey: string;
   locked: L;
+  organizerId: string | null;
 }) => Promise<AppliedResult>;
 
 const SAVEPOINT = "business_work";
@@ -92,6 +87,7 @@ const SAVEPOINT = "business_work";
  * be exercised with real connections and no public fault-injection route.
  */
 export type FaultPoint =
+  | "before-replay-commit"
   | "after-business-writes"
   | "before-receipt-insert"
   | "before-failure-receipt-insert"
@@ -119,15 +115,14 @@ async function fault(point: FaultPoint, client: PoolClient): Promise<void> {
 export interface KeyedMutationOptions<L> {
   pool: Pool;
   request: MutationRequest;
-  /** Lock an existing trip before the savepoint. Omit for creation. */
-  lockTrip?: LockTrip<L>;
+  access?: MutationAccess;
   work: BusinessWork<L>;
   makeRequestId: () => string;
 }
 
 /**
  * Run a keyed mutation end to end following architecture section 6:
- * dataset guard → key advisory lock → receipt replay/conflict → trip row lock
+ * dataset guard → key advisory lock → session → trip row lock → authorized receipt replay/conflict
  * (before the savepoint) → SAVEPOINT business_work → business work → terminal
  * receipt and COMMIT. `makeRequestId` produces the per-attempt request id used
  * only in error bodies (never in the fingerprint).
@@ -135,7 +130,7 @@ export interface KeyedMutationOptions<L> {
 export async function runKeyedMutation<L extends { id: string } | undefined = undefined>(
   options: KeyedMutationOptions<L>,
 ): Promise<MutationResponse> {
-  const { pool, request, lockTrip, work, makeRequestId } = options;
+  const { pool, request, work, makeRequestId } = options;
   const fingerprint = requestFingerprint(
     request.method,
     request.canonicalRoute,
@@ -172,47 +167,41 @@ export async function runKeyedMutation<L extends { id: string } | undefined = un
       mutationLockId(request.requestKey),
     ]);
 
-    // Step 2: read the receipt after holding the lock. Replay a terminal
-    // result, or reject a differing fingerprint as key reuse.
-    const existing = await readReceipt(client, request.requestKey);
-    if (existing) {
-      const replay = resolveReplay(existing, fingerprint, request.requestKey, makeRequestId);
+    const authorization = await authorizeMutation(client, request, fingerprint, options.access ?? {});
+    const binding = { scope: authorization.scope, organizerId: authorization.organizerId, guestDigest: authorization.guestDigest };
+    if (authorization.existing) {
+      const { payload_state: payloadState, auth_scope: receiptScope } = authorization.existing;
+      const expired = authorization.expired || payloadState === "expired";
+      const showBody = !expired && payloadState === "live" && authorization.existing.request_fingerprint === fingerprint;
+      const existing = await readReceipt(client, request.requestKey, showBody);
+      if (!existing) throw new Error("Authorized receipt disappeared.");
+      if (showBody && receiptScope === "historical") {
+        existing.response_json = existing.outcome === "applied"
+          ? await historicalSuccess(client, request, existing.response_json, existing.http_status, authorization.trip?.id) ?? null
+          : null;
+      }
+      const replay = resolveReplay(existing, fingerprint, request.requestKey, makeRequestId, expired, payloadState === "redacted");
+      await fault("before-replay-commit", client);
       await commitOrClassify(client, () => { connectionError = undefined; });
       committed = true;
       return replay;
     }
-
-    // ISSUE-015: acquire the existing trip row lock BEFORE the savepoint, so a
-    // ROLLBACK TO SAVEPOINT while finalizing a failure receipt does not release
-    // it and let a concurrent writer pass the version check. A terminal error
-    // thrown while locking (e.g. trip not found) is finalized directly: no
-    // business writes happened yet, so no savepoint rollback is needed.
-    let locked: L;
-    try {
-      locked = (lockTrip ? await lockTrip(client) : undefined) as L;
-      if (connectionError) throw connectionError;
-    } catch (error) {
-      if (error instanceof TerminalBusinessError && !connectionError) {
-        const body = errorBody(error, request.requestKey, makeRequestId());
-        await insertReceipt(client, {
-          requestKey: request.requestKey,
-          fingerprint,
-          outcome: "not_applied",
-          httpStatus: error.httpStatus,
-          responseJson: body,
-        });
-        await commitOrClassify(client);
-        committed = true;
-        return { httpStatus: error.httpStatus, body, replayed: false };
-      }
-      throw error;
+    if (authorization.expired) {
+      await insertReceipt(client,{ requestKey:request.requestKey, fingerprint, outcome:"not_applied",
+        httpStatus:410,responseJson:null,...binding,payloadState:"expired" });
+      await commitOrClassify(client);
+      committed = true;
+      return expiredResponse(request.requestKey,makeRequestId,false);
     }
+
+    const locked = authorization.trip as L;
+    if (connectionError) throw connectionError;
 
     // Step 3: business work inside a savepoint.
     await client.query(`SAVEPOINT ${SAVEPOINT}`);
     let applied: AppliedResult;
     try {
-      applied = await work({ client, requestKey: request.requestKey, locked });
+      applied = await work({ client, requestKey: request.requestKey, locked, organizerId: authorization.organizerId });
       await fault("after-business-writes", client);
       if (connectionError) throw connectionError;
     } catch (error) {
@@ -221,6 +210,7 @@ export async function runKeyedMutation<L extends { id: string } | undefined = un
       // (the key and trip locks, taken earlier, survive), persist a terminal
       // receipt, and commit. Transient, connection, receipt-write, and commit
       // failures are NOT finalized and rethrow for the outer catch.
+      if (error instanceof AuthDenial) throw error;
       const terminal = toTerminal(error, connectionError);
       if (!terminal) throw error;
       await client.query(`ROLLBACK TO SAVEPOINT ${SAVEPOINT}`);
@@ -234,6 +224,7 @@ export async function runKeyedMutation<L extends { id: string } | undefined = un
         httpStatus: terminal.httpStatus,
         responseJson: body,
         tripId: locked?.id,
+        ...binding,
       });
       await fault("before-failure-commit", client);
       await commitOrClassify(client);
@@ -255,6 +246,7 @@ export async function runKeyedMutation<L extends { id: string } | undefined = un
       httpStatus: applied.httpStatus,
       responseJson: applied.body,
       tripId: locked?.id ?? applied.createdTripId,
+      ...binding,
     });
     await fault("before-success-commit", client);
     await commitOrClassify(client);
@@ -399,13 +391,13 @@ function classifyFailure(error: unknown, connectionError: Error | undefined): un
 async function readReceipt(
   client: PoolClient,
   requestKey: string,
+  showBody: boolean,
 ): Promise<ReceiptRow | undefined> {
   const result = await client.query<ReceiptRow>(
     `SELECT request_key, request_fingerprint, outcome, http_status,
-            CASE WHEN trips.expires_at <= statement_timestamp() THEN NULL ELSE response_json END AS response_json
-       FROM mutation_receipts LEFT JOIN trips ON trips.id = mutation_receipts.trip_id
-       WHERE request_key = $1`,
-    [requestKey],
+       CASE WHEN $2 THEN response_json ELSE NULL END AS response_json
+       FROM mutation_receipts WHERE request_key = $1`,
+    [requestKey, showBody],
   );
   return result.rows[0];
 }
@@ -419,13 +411,17 @@ async function insertReceipt(
     httpStatus: number;
     responseJson: unknown;
     tripId?: string;
+    scope: ReceiptScope;
+    organizerId: string | null;
+    guestDigest: Buffer | null;
+    payloadState?: "expired";
   },
 ): Promise<void> {
   await client.query(
     `INSERT INTO mutation_receipts
-       (request_key, request_fingerprint, outcome, http_status, response_json, trip_id)
-     VALUES ($1, $2, $3, $4, $5::jsonb, $6)`,
-    [r.requestKey, r.fingerprint, r.outcome, r.httpStatus, JSON.stringify(r.responseJson), r.tripId ?? null],
+       (request_key, request_fingerprint, outcome, http_status, response_json, trip_id, auth_scope, organizer_id, guest_invite_digest, payload_state)
+     VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10)`,
+    [r.requestKey, r.fingerprint, r.outcome, r.httpStatus, JSON.stringify(r.responseJson), r.tripId ?? null, r.scope, r.organizerId, r.guestDigest, r.payloadState ?? "live"],
   );
 }
 
@@ -439,6 +435,8 @@ function resolveReplay(
   fingerprint: string,
   requestKey: string,
   makeRequestId: () => string,
+  expired: boolean,
+  redacted: boolean,
 ): MutationResponse {
   if (existing.request_fingerprint !== fingerprint) {
     // ISSUE-013: a key-reuse conflict must NOT attach terminal operation
@@ -453,14 +451,19 @@ function resolveReplay(
     };
     return { httpStatus: 409, body, replayed: false };
   }
-  if (existing.response_json === null) {
-    const body: ApiErrorBody = {
-      error: { code: "TRIP_EXPIRED", message: "This trip has expired.", requestId: makeRequestId() },
-      operation: { key: requestKey, outcome: "expired" },
-    };
-    return { httpStatus: 410, body, replayed: true };
-  }
+  if (expired) return expiredResponse(requestKey,makeRequestId,true);
+  if (redacted || existing.response_json === null) return {
+    httpStatus: existing.http_status, replayed:true,
+    body: { receiptRedacted:true, operation:{ key:requestKey,outcome:existing.outcome } },
+  };
   return { httpStatus: existing.http_status, body: existing.response_json, replayed: true };
+}
+
+function expiredResponse(key: string, makeRequestId: () => string, replayed: boolean): MutationResponse {
+  return { httpStatus:410,replayed,body:{
+    error:{code:"TRIP_EXPIRED",message:"This trip has expired.",requestId:makeRequestId()},
+    operation:{key,outcome:"expired"},
+  }};
 }
 
 function errorBody(

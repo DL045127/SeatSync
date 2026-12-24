@@ -17,6 +17,7 @@ export function __setCommitPlanMidHook(hook: (() => Promise<void>) | undefined):
 export type LocationMode = "zone" | "address";
 
 export interface TripRow {
+  organizer_id: string | null;
   id: string;
   invite_id: string;
   name: string;
@@ -59,7 +60,7 @@ export interface RequestRow {
   location_history_since: number;
 }
 
-const TRIP_COLUMNS = `id, invite_id, name, destination_label, depart_at, expires_at, details_version, status, version,
+const TRIP_COLUMNS = `organizer_id, id, invite_id, name, destination_label, depart_at, expires_at, details_version, status, version,
             plan_version, committed_preview_id, algorithm_version, committed_at,
             location_mode, venue_location`;
 const DRIVER_COLUMNS = `id, trip_id, zone_id, name, seat_capacity, active,
@@ -71,12 +72,13 @@ export async function lockTrip(
   client: PoolClient,
   tripId: string,
   byInvite = false,
+  includeExpired = false,
 ): Promise<TripRow | undefined> {
   const result = await client.query<TripRow>(
     `WITH locked AS MATERIALIZED (
        SELECT ${TRIP_COLUMNS} FROM trips WHERE ${byInvite ? "invite_id" : "id"} = $1 FOR UPDATE
-     ) SELECT * FROM locked WHERE expires_at IS NULL OR expires_at > clock_timestamp()`,
-    [tripId],
+     ) SELECT * FROM locked WHERE $2 OR expires_at IS NULL OR expires_at > clock_timestamp()`,
+    [tripId, includeExpired],
   );
   return result.rows[0];
 }
@@ -103,12 +105,13 @@ export async function insertTrip(
     departAt: string;
     /** Set for an address trip: the immutable venue snapshot. */
     venueLocation?: unknown;
+    organizerId: string;
   },
 ): Promise<TripRow> {
   const address = trip.venueLocation !== undefined;
   const result = await client.query<TripRow>(
-    `INSERT INTO trips (name, destination_label, depart_at, location_mode, venue_location, expires_at)
-     VALUES ($1, $2, $3, $4, $5::jsonb, GREATEST($3::timestamptz, statement_timestamp()) + interval '24 hours')
+    `INSERT INTO trips (name, destination_label, depart_at, location_mode, venue_location, expires_at, organizer_id)
+     VALUES ($1, $2, $3, $4, $5::jsonb, GREATEST($3::timestamptz, statement_timestamp()) + interval '24 hours', $6)
      RETURNING ${TRIP_COLUMNS}`,
     [
       trip.name,
@@ -116,6 +119,7 @@ export async function insertTrip(
       trip.departAt,
       address ? "address" : "zone",
       address ? JSON.stringify(trip.venueLocation) : null,
+      trip.organizerId,
     ],
   );
   return result.rows[0];
@@ -553,14 +557,12 @@ export async function listParticipantFacts(
   drivers: Array<{ id: string; seats: number; active: boolean }>;
   passengers: Array<{ id: string; active: boolean; coordinates?: unknown }>;
 }> {
-  const [drivers, passengers] = await Promise.all([
-    client.query<{ id: string; seat_capacity: number; active: boolean }>(
-      "SELECT id, seat_capacity, active FROM drivers WHERE trip_id = $1", [tripId]),
-    client.query<{ id: string; active: boolean; coordinates?: unknown }>(
-      `SELECT id, active${includePickupCoordinates
-        ? ", CASE WHEN active THEN jsonb_build_array(location->'lon', location->'lat') END AS coordinates"
-        : ""} FROM ride_requests WHERE trip_id = $1`, [tripId]),
-  ]);
+  const drivers = await client.query<{ id: string; seat_capacity: number; active: boolean }>(
+    "SELECT id, seat_capacity, active FROM drivers WHERE trip_id = $1", [tripId]);
+  const passengers = await client.query<{ id: string; active: boolean; coordinates?: unknown }>(
+    `SELECT id, active${includePickupCoordinates
+      ? ", CASE WHEN active THEN jsonb_build_array(location->'lon', location->'lat') END AS coordinates"
+      : ""} FROM ride_requests WHERE trip_id = $1`, [tripId]);
   return {
     drivers: drivers.rows.map((d) => ({ id: d.id, seats: d.seat_capacity, active: d.active })),
     passengers: passengers.rows,

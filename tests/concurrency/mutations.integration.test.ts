@@ -9,7 +9,7 @@
 // TEST_SETUP_DATABASE_URL and TEST_DATABASE_URL (see .env.example). Run with
 // `npm run test:concurrency` from a shell with PostgreSQL access.
 
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { loadEnvFile } from "node:process";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -21,14 +21,10 @@ import { __setFaultHook } from "../../src/trips/mutation.ts";
 import { mutationLockId } from "../../src/db/advisory-lock.ts";
 import { CommitRejected } from "../../src/db/transaction.ts";
 import { OutcomeUnknown, TerminalBusinessError, TransientFailure } from "../../src/contracts/errors.ts";
-import {
-  addDriver,
-  addRequest,
-  editDriver,
-  getTripSnapshot,
-  withdrawRequest,
-} from "../../src/trips/service.ts";
-import { createTrip } from "../../src/trips/service.ts";
+import * as trips from "../../src/trips/service.ts";
+import type { OrganizerCaller } from "../../src/auth/authorization.ts";
+import { requestCode, verifyCode } from "../../src/auth/service.ts";
+import type { EnabledAuthConfig } from "../../src/auth/config.ts";
 
 if (existsSync(".env")) loadEnvFile();
 const setupUrl = process.env.TEST_SETUP_DATABASE_URL;
@@ -43,6 +39,22 @@ const APP = appUrl;
 
 let pool: Pool;
 const key = () => randomUUID();
+let caller: OrganizerCaller;
+const auth: EnabledAuthConfig = {
+  mode:"fixture",origin:"http://127.0.0.1",secure:false,cookieName:"groupride-local-session-80",
+  otpKey:randomBytes(32),rateKey:randomBytes(32),otpVersion:"1",rateVersion:"1",
+};
+const createTrip=(pool:Pool,key:string,body:unknown)=>trips.createTrip(pool,key,body,{caller});
+const addDriver=(pool:Pool,id:string,key:string,body:unknown)=>trips.addDriver(pool,id,key,body,false,{caller});
+const addRequest=(pool:Pool,id:string,key:string,body:unknown)=>trips.addRequest(pool,id,key,body,false,{caller});
+const editDriver=(pool:Pool,id:string,driver:string,key:string,body:unknown)=>trips.editDriver(pool,id,driver,key,body,{caller});
+const withdrawRequest=(pool:Pool,id:string,request:string,key:string,body:unknown)=>trips.withdrawRequest(pool,id,request,key,body,{caller});
+const getTripSnapshot=(pool:Pool,id:string)=>trips.getTripSnapshot(pool,id,caller);
+const organizerHeaders=()=>({
+  host:"127.0.0.1",origin:auth.origin,cookie:`${auth.cookieName}=${caller.token}`,
+  "x-groupride-protocol":"2","x-groupride-session":caller.instance,"x-groupride-organizer":caller.organizerId,
+});
+
 
 /**
  * ISSUE-018: open a dedicated app pool per test and close it in afterEach so the
@@ -53,6 +65,13 @@ beforeEach(async () => {
   await runSetup(SETUP, testDatabase, "migrate");
   await runSetup(SETUP, testDatabase, "reset");
   pool = createPool(APP, 5);
+  const email="mutation-fixture@example.test";
+  let code="";
+  const issued=await requestCode(pool,auth,async message=>{code=message.code;},undefined,{email,expectedInstance:null});
+  const login=await verifyCode(pool,auth,undefined,{email,expectedInstance:null,code,attemptId:randomUUID(),
+    challengeId:(issued.body as {challengeId:string}).challengeId});
+  const session=login.body as {instance:string;user:{id:string}};
+  caller={scope:"organizer",instance:session.instance,organizerId:session.user.id,token:login.cookie!.token};
 });
 
 afterEach(async () => {
@@ -721,6 +740,8 @@ describe("C-17/C-09 through the HTTP route handlers", () => {
   test("POST and PATCH routes return the documented status, replay header, and metadata", async () => {
     process.env.DATABASE_URL = APP;
     process.env.GROUPRIDE_USE_TEST_DATABASE = "1";
+    process.env.GROUPRIDE_EMAIL_MODE = "off";
+    process.env.GROUPRIDE_AUTH_ORIGIN = auth.origin;
     const { __resetAppPoolForTests } = await import("../../src/db/pool.ts");
     const tripsRoute = await import("../../src/app/api/trips/route.ts");
     const driversRoute = await import("../../src/app/api/trips/[tripId]/drivers/route.ts");
@@ -730,7 +751,7 @@ describe("C-17/C-09 through the HTTP route handlers", () => {
       const k = randomUUID();
       const createReq = new Request("http://127.0.0.1/api/trips", {
         method: "POST",
-        headers: { "content-type": "application/json", "idempotency-key": k },
+        headers: { ...organizerHeaders(), "content-type": "application/json", "idempotency-key": k },
         body: JSON.stringify({ name: "HTTP Trip", destinationLabel: "Union", departAt: "2026-07-01T08:00:00+00:00" }),
       });
       const created = await tripsRoute.POST(createReq);
@@ -740,7 +761,7 @@ describe("C-17/C-09 through the HTTP route handlers", () => {
       // Replaying the create key sets the replay header.
       const replayReq = new Request("http://127.0.0.1/api/trips", {
         method: "POST",
-        headers: { "content-type": "application/json", "idempotency-key": k },
+        headers: { ...organizerHeaders(), "content-type": "application/json", "idempotency-key": k },
         body: JSON.stringify({ name: "HTTP Trip", destinationLabel: "Union", departAt: "2026-07-01T08:00:00+00:00" }),
       });
       const replayed = await tripsRoute.POST(replayReq);
@@ -750,7 +771,7 @@ describe("C-17/C-09 through the HTTP route handlers", () => {
       const noKey = await driversRoute.POST(
         new Request("http://127.0.0.1/x", {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: { ...organizerHeaders(), "content-type": "application/json" },
           body: JSON.stringify({ name: "A", zoneId: "north", seatCapacity: 1 }),
         }),
         { params: Promise.resolve({ tripId: createdBody.id }) },
@@ -762,7 +783,7 @@ describe("C-17/C-09 through the HTTP route handlers", () => {
       const addedDriver = await driversRoute.POST(
         new Request("http://127.0.0.1/x", {
           method: "POST",
-          headers: { "content-type": "application/json", "idempotency-key": randomUUID() },
+          headers: { ...organizerHeaders(), "content-type": "application/json", "idempotency-key": randomUUID() },
           body: JSON.stringify({ name: "Drv", zoneId: "north", seatCapacity: 2 }),
         }),
         { params: Promise.resolve({ tripId: createdBody.id }) },
@@ -774,7 +795,7 @@ describe("C-17/C-09 through the HTTP route handlers", () => {
       const okEdit = await patchRoute.PATCH(
         new Request("http://127.0.0.1/x", {
           method: "PATCH",
-          headers: { "content-type": "application/json", "idempotency-key": randomUUID() },
+          headers: { ...organizerHeaders(), "content-type": "application/json", "idempotency-key": randomUUID() },
           body: JSON.stringify({ baseVersion: driverBody.mutationVersion, seatCapacity: 4 }),
         }),
         { params: Promise.resolve({ tripId: createdBody.id, driverId: driverBody.id }) },
@@ -784,7 +805,7 @@ describe("C-17/C-09 through the HTTP route handlers", () => {
       const staleEdit = await patchRoute.PATCH(
         new Request("http://127.0.0.1/x", {
           method: "PATCH",
-          headers: { "content-type": "application/json", "idempotency-key": randomUUID() },
+          headers: { ...organizerHeaders(), "content-type": "application/json", "idempotency-key": randomUUID() },
           body: JSON.stringify({ baseVersion: 0, seatCapacity: 5 }),
         }),
         { params: Promise.resolve({ tripId: createdBody.id, driverId: driverBody.id }) },
@@ -800,6 +821,8 @@ describe("C-17/C-09 through the HTTP route handlers", () => {
   test("GET returns 503 when the read COMMIT acknowledgement is lost (ISSUE-016)", async () => {
     process.env.DATABASE_URL = APP;
     process.env.GROUPRIDE_USE_TEST_DATABASE = "1";
+    process.env.GROUPRIDE_EMAIL_MODE = "off";
+    process.env.GROUPRIDE_AUTH_ORIGIN = auth.origin;
     const { __resetAppPoolForTests } = await import("../../src/db/pool.ts");
     const { __setTransactionCommitFaultHook } = await import("../../src/db/transaction.ts");
     const tripsRoute = await import("../../src/app/api/trips/route.ts");
@@ -811,14 +834,14 @@ describe("C-17/C-09 through the HTTP route handlers", () => {
       const created = await tripsRoute.POST(
         new Request("http://127.0.0.1/api/trips", {
           method: "POST",
-          headers: { "content-type": "application/json", "idempotency-key": randomUUID() },
+          headers: { ...organizerHeaders(), "content-type": "application/json", "idempotency-key": randomUUID() },
           body: JSON.stringify({ name: "ReadMe", destinationLabel: "Union", departAt: "2026-08-01T08:00:00+00:00" }),
         }),
       );
       const tripId = ((await created.json()) as { id: string }).id;
 
       // A normal GET succeeds first.
-      const okGet = await getRoute.GET(new Request("http://127.0.0.1/x", { headers: { host: "127.0.0.1" } }), {
+      const okGet = await getRoute.GET(new Request("http://127.0.0.1/x", { headers: organizerHeaders() }), {
         params: Promise.resolve({ tripId }),
       });
       expect(okGet.status).toBe(200);
@@ -833,7 +856,7 @@ describe("C-17/C-09 through the HTTP route handlers", () => {
       });
       let lostGet: Response;
       try {
-        lostGet = await getRoute.GET(new Request("http://127.0.0.1/x", { headers: { host: "127.0.0.1" } }), {
+        lostGet = await getRoute.GET(new Request("http://127.0.0.1/x", { headers: organizerHeaders() }), {
           params: Promise.resolve({ tripId }),
         });
       } finally {
@@ -843,7 +866,7 @@ describe("C-17/C-09 through the HTTP route handlers", () => {
       expect(((await lostGet.json()) as { error: { code: string } }).error.code).toBe("DATABASE_UNAVAILABLE");
 
       // A subsequent GET on a fresh connection succeeds again.
-      const recovered = await getRoute.GET(new Request("http://127.0.0.1/x", { headers: { host: "127.0.0.1" } }), {
+      const recovered = await getRoute.GET(new Request("http://127.0.0.1/x", { headers: organizerHeaders() }), {
         params: Promise.resolve({ tripId }),
       });
       expect(recovered.status).toBe(200);

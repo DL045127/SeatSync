@@ -1,3 +1,6 @@
+import { AuthDenial } from "../../auth/session.ts";
+import { authConfig } from "../../auth/config.ts";
+import { tripCaller } from "../../auth/authorization.ts";
 import type { RequestDeadline } from "../../db/deadline.ts";
 // HTTP translation shared by the JSON route handlers. It extracts the request
 // key, parses the body, invokes a service function, and maps results and typed
@@ -24,7 +27,7 @@ const MAX_BODY_BYTES = 16 * 1024;
 function json(body: unknown, status: number, headers?: Record<string, string>): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { "content-type": "application/json", "cache-control": "no-store", ...headers },
+    headers: { "content-type": "application/json", "cache-control": "no-store", "referrer-policy": "no-referrer", ...headers },
   });
 }
 
@@ -356,6 +359,7 @@ export async function runPreview(op: () => Promise<{ httpStatus: number; body: u
 }
 
 function mapError(error: unknown, requestKey: string): Response {
+  if (error instanceof AuthDenial) return errorResponse(error.status,{error:{code:error.code as ApiErrorBody["error"]["code"],message:error.message,requestId:randomUUID()}});
   if (error instanceof NormalizationError || error instanceof ZodError) {
     return invalidInput(
       error instanceof ZodError ? "Request failed validation." : error.message,
@@ -405,3 +409,21 @@ function mapError(error: unknown, requestKey: string): Response {
 }
 
 export { appPool };
+
+
+export function readOrganizerRequest(request: Request) {
+  const origin = authConfig().origin;
+  const env = { GROUPRIDE_TRUSTED_ORIGINS: origin };
+  if (rejectUntrustedHost(request,env) || (request.method !== "GET" &&
+    (request.headers.get("origin") !== origin || rejectCrossSite(request,env)))) {
+    throw new AuthDenial(403,"CROSS_SITE_REQUEST","Untrusted organizer request.");
+  }
+  return tripCaller(request);
+}
+
+export function readMutationAccess(request:Request): import("../../trips/receipt-access.ts").MutationAccess {
+  const caller=readOrganizerRequest(request);
+  const recovery=request.headers.get("x-groupride-recovery");
+  if(recovery!==null && recovery!=="probe" && recovery!=="adopt") throw new NormalizationError("Invalid recovery mode.");
+  return { caller, recovery:recovery??undefined };
+}

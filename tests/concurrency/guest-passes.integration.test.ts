@@ -71,8 +71,8 @@ test("SC-12: opt-in, keyed replay, invite-specific reuse and idempotent Forget",
   expect(await addRequest(pool, first, operation, { ...body, passHash: hash }, true))
     .toMatchObject({ replayed: true, body: initial.body });
   expect(await passRow()).toEqual(before);
-  expect(await addRequest(pool, first, operation, { ...body, passHash: "ab".repeat(32) }, true))
-    .toMatchObject({ httpStatus: 409 });
+  await expect(addRequest(pool, first, operation, { ...body, passHash: "ab".repeat(32) }, true))
+    .rejects.toMatchObject({ status: 404 });
   const receipts = await admin.query("SELECT to_jsonb(mutation_receipts) AS receipt FROM mutation_receipts");
   expect(JSON.stringify(receipts.rows)).not.toContain(secret);
 

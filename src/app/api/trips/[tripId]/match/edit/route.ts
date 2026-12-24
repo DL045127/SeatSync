@@ -1,17 +1,15 @@
-import { appPool, readJsonBody, rejectCrossSite, runTripPreview } from "../../../../http.ts";
+import { appPool, readJsonBody, readOrganizerRequest, runTripPreview } from "../../../../http.ts";
 import { PreviewDeadline } from "../../../../../../db/deadline.ts";
 import { publishPlanEdit } from "../../../../../../trips/preview.ts";
 
 export const runtime = "nodejs";
 
 export async function POST(request: Request, { params }: { params: Promise<{ tripId: string }> }): Promise<Response> {
-  const crossSite = rejectCrossSite(request);
-  if (crossSite) return crossSite;
   const deadline = new PreviewDeadline();
   return runTripPreview(async () => {
     const body = await readJsonBody(request, deadline);
     if (body instanceof Response) return body;
     const { tripId } = await params;
-    return publishPlanEdit(appPool(), tripId, body, deadline);
+    return publishPlanEdit(appPool(), tripId, body, deadline, readOrganizerRequest(request));
   });
 }

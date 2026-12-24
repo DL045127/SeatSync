@@ -1,4 +1,4 @@
-import { addDriver, addRequest, editDriver, getTripSnapshot, withdrawRequest, createTrip } from "../../src/trips/service.ts";
+import * as trips from "../../src/trips/service.ts";
 // L-03 (stateless search) and L-04 (token outcomes) against real PostgreSQL:
 // zero suggestion writes, the outcome matrix with durable receipts and row
 // counts, replay after expiry/restart/master replacement, retryable key
@@ -11,12 +11,13 @@ import type { Pool } from "pg";
 import { TransientFailure } from "../../src/contracts/errors.ts";
 import { createPool } from "../../src/db/pool.ts";
 import { __clearMasterCacheForTests, loadMaster } from "../../src/locations/master-key.ts";
-import { __setSelectionDeps, searchLocations } from "../../src/locations/selection-service.ts";
+import { __setSelectionDeps, searchLocations as selectLocations } from "../../src/locations/selection-service.ts";
 import { TOKEN_LIFETIME_MS, assembleToken, keyIdentifier, signSegments } from "../../src/locations/selection-token.ts";
 import {
   APP,
   SETUP,
   createAddressTrip,
+  fixtureOrganizer,
   key,
   registerDriver,
   resetTestDatabase,
@@ -24,6 +25,34 @@ import {
   useFixtureEnvironment,
   type FixtureEnv,
 } from "./helpers/address.ts";
+
+import type { OrganizerCaller, TripCaller } from "../../src/auth/authorization.ts";
+
+const origin="http://127.0.0.1:3100";
+let organizer:OrganizerCaller;
+const owned=new Set<string>();
+const callerFor=(id:string):TripCaller=>owned.has(id)?organizer:{scope:"legacy"};
+const organizerHeaders=()=>({
+  origin, host:"127.0.0.1:3100","x-groupride-protocol":"2",
+  "x-groupride-session":organizer.instance,"x-groupride-organizer":organizer.organizerId,
+  cookie:`groupride-local-session-3100=${organizer.token}`,
+});
+async function createTrip(pool:Pool,key:string,body:unknown) {
+  const result=await trips.createTrip(pool,key,body,{caller:organizer});
+  const id=(result.body as {id?:string}).id;
+  if(id) owned.add(id);
+  return result;
+}
+const addDriver=(pool:Pool,id:string,key:string,body:unknown)=>trips.addDriver(pool,id,key,body,false,{caller:callerFor(id)});
+const addRequest=(pool:Pool,id:string,key:string,body:unknown,guest=false)=>
+  trips.addRequest(pool,id,key,body,guest,guest?{}:{caller:callerFor(id)});
+const editDriver=(pool:Pool,id:string,person:string,key:string,body:unknown)=>
+  trips.editDriver(pool,id,person,key,body,{caller:callerFor(id)});
+const withdrawRequest=(pool:Pool,id:string,person:string,key:string,body:unknown)=>
+  trips.withdrawRequest(pool,id,person,key,body,{caller:callerFor(id)});
+const getTripSnapshot=(pool:Pool,id:string)=>trips.getTripSnapshot(pool,id,callerFor(id));
+const searchLocations=(pool:Pool,raw:{tripId?:string;purpose:string;query:string},deps?:Parameters<typeof selectLocations>[2])=>
+  selectLocations(pool,raw,deps,undefined,undefined,raw.tripId?callerFor(raw.tripId):organizer);
 
 let env: FixtureEnv;
 let pool: Pool;
@@ -34,6 +63,10 @@ beforeEach(async () => {
   await resetTestDatabase();
   pool = createPool(APP, 4);
   admin = createPool(SETUP, 1);
+  owned.clear();
+  organizer=await fixtureOrganizer(pool);
+  process.env.GROUPRIDE_EMAIL_MODE="off";
+  process.env.GROUPRIDE_AUTH_ORIGIN=origin;
 });
 
 afterEach(async () => {
@@ -367,6 +400,8 @@ describe("L-04 reuse, identity and lifetime caps", () => {
     expect((await createTrip(pool, key(), mk(venue))).httpStatus).toBe(201);
     expect((await createTrip(pool, key(), mk(venue))).httpStatus).toBe(201);
 
+    expect((await trips.claimTrip(pool,tripId,key(),{caller:organizer})).httpStatus).toBe(200);
+    owned.add(tripId);
     const k = key();
     const first = await addRequest(pool, tripId, k, { name: "Cy", pickupSelectionToken: pickup });
     expect(first.httpStatus).toBe(201);
@@ -470,7 +505,7 @@ describe("HTTP boundary", () => {
         for (const headers of rejectedHeaders) {
           const response = await handler(new Request(`http://127.0.0.1:3100${path}`, {
             method,
-            headers: { "content-type": "application/json", host: "127.0.0.1:3100", "idempotency-key": key(), ...headers },
+            headers: { ...organizerHeaders(), "content-type": "application/json", "idempotency-key": key(), ...headers },
             body: "{}",
           }));
           const label = `${method} ${path} (${Object.keys(headers)[0]})`;
@@ -491,7 +526,7 @@ describe("HTTP boundary", () => {
     const searchRoute = await import("../../src/app/api/locations/search/route.ts");
     try {
       const post = (route: { POST: (r: Request) => Promise<Response> }, url: string, init: { headers?: Record<string, string>; body: string }) =>
-        route.POST(new Request(url, { method: "POST", headers: { "content-type": "application/json", host: "127.0.0.1:3100", ...init.headers }, body: init.body }));
+        route.POST(new Request(url, { method: "POST", headers: { ...organizerHeaders(), "content-type": "application/json", ...init.headers }, body: init.body }));
       const before = await receipts();
       const bodyFor = async (token: string) => JSON.stringify({ name: "H", departAt: "2027-03-05T17:30:00-06:00", locationMode: "address", venueSelectionToken: token });
       const token = await tokenFor(pool, "Event Hall", "venue");
@@ -509,7 +544,7 @@ describe("HTTP boundary", () => {
       expect(await receipts()).toBe(before);
       expect(await count("trips", "location_mode = 'address'")).toBe(0);
 
-      // The same write without either header, and with a same-host Origin, proceeds.
+      // Organizer writes with the configured Origin proceed.
       const ok = await post(tripsRoute, "http://127.0.0.1:3100/api/trips", { headers: { "idempotency-key": key() }, body: await bodyFor(token) });
       const sameOrigin = await post(tripsRoute, "http://127.0.0.1:3100/api/trips", { headers: { "idempotency-key": key(), origin: "http://127.0.0.1:3100" }, body: await bodyFor(token) });
       expect([ok.status, sameOrigin.status]).toEqual([201, 201]);
@@ -673,7 +708,8 @@ describe("ISSUE-059/061: a table lock around search is a retryable 503, and only
     const call = (body: unknown) =>
       route.POST(new Request("http://127.0.0.1:3100/api/locations/search", {
         method: "POST",
-        headers: { "content-type": "application/json", host: "127.0.0.1:3100" },
+        headers: { ...organizerHeaders(), "content-type":"application/json",
+          ...((body as {tripId?:string}).tripId && {"x-groupride-scope":"legacy"}) },
         body: JSON.stringify(body),
       }));
     return { call, done: () => __resetAppPoolForTests() };

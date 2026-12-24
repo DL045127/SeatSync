@@ -1,3 +1,8 @@
+import { classifyUnkeyedFailure } from "../db/classify.ts";
+import { NormalizationError } from "../contracts/normalize.ts";
+import { authorizeOrganizer, authorizeTripOwner, type TripCaller } from "../auth/authorization.ts";
+import { authRequired } from "../auth/session.ts";
+import type { MutationAccess } from "./receipt-access.ts";
 // Trip service: the sole owner of application writes. It normalizes input,
 // enforces bounds and active-status rules, and routes every mutation through
 // the shared keyed-mutation helper. Roster changes follow whole-plan
@@ -136,23 +141,24 @@ const canonicalZoneIds: ReadonlySet<string> = new Set(
 export async function getTripSnapshot(
   pool: Pool,
   tripIdRaw: string,
+  caller: TripCaller = { scope: "legacy" },
 ): Promise<TripSnapshot | undefined> {
   const tripId = normalizeUuid(tripIdRaw);
   return withTransaction(pool, "read", async (client) => {
     await client.query("SELECT pg_advisory_xact_lock_shared($1::int, $2::int)", [...datasetLock]);
     await assertDataset(client);
+    if (caller.scope === "organizer") await authorizeOrganizer(client,caller,false);
     const trip = await repo.readTrip(client, tripId);
     if (!trip) return undefined;
+    authorizeTripOwner(caller,trip.organizer_id);
     // Test-only barrier (C-08): fires after the trip row read, before the roster
     // reads, so a test can commit a cancellation in between and prove the
     // REPEATABLE READ snapshot returns an internally consistent view (never a
     // new driver set against an old trip row). Production never sets it.
     await snapshotBarrier();
-    const [drivers, requests, assignments] = await Promise.all([
-      repo.listDrivers(client, tripId),
-      repo.listRequests(client, tripId),
-      repo.listAssignments(client, tripId),
-    ]);
+    const drivers = await repo.listDrivers(client, tripId);
+    const requests = await repo.listRequests(client, tripId);
+    const assignments = await repo.listAssignments(client, tripId);
     // Read only the committed plan's summary. It is judged against
     // the row that holds it (its own recorded policy, which may be an OLDER policy than today's,
     // so a saved plan stays readable after an upgrade) and the trip's provider, and must be
@@ -191,7 +197,7 @@ export async function getTripSnapshot(
       ...toSnapshot(trip, drivers, requests, assignments, estimate, stopCharges, exclusions),
       ...(stored && { planManuallyEdited: stored.manuallyEdited }),
     };
-  });
+  }).catch(error => { throw classifyUnkeyedFailure(error); });
 }
 
 export async function getTripInvitation(pool: Pool, inviteIdRaw: string) {
@@ -279,30 +285,33 @@ export function createTrip(
   pool: Pool,
   requestKey: string,
   rawBody: unknown,
+  access: MutationAccess = {},
 ): Promise<MutationResponse> {
   const body = normalizeCreateTrip(rawBody);
   const key = normalizeUuid(requestKey);
   return runKeyedMutation({
     pool,
+    access,
     request: {
       requestKey: key,
       method: "POST",
       canonicalRoute: "/api/trips",
       normalizedBody: body,
     },
-    work: async ({ client }): Promise<AppliedResult> => {
+    work: async ({ client, organizerId }): Promise<AppliedResult> => {
       // The address form verifies its venue token here, inside keyed work, so a
       // matching receipt has already replayed before any signature, expiry or
       // provider check (docs/ARCHITECTURE-v2.md section 3).
+      if (!organizerId) throw authRequired();
       let trip: repo.TripRow;
       if (isAddressCreateTrip(body)) {
         const venue = await verifyAttachment(client, body.venueSelectionToken, { purpose: "venue", tripId: null });
         trip = await repo.insertTrip(client, {
           name: body.name, departAt: body.departAt, destinationLabel: venue.label,
-          venueLocation: venue,
+          venueLocation: venue, organizerId,
         });
       } else {
-        trip = await repo.insertTrip(client, body);
+        trip = await repo.insertTrip(client, { ...body, organizerId });
       }
       return {
         httpStatus: 201,
@@ -324,19 +333,20 @@ export async function addDriver(
   requestKey: string,
   rawBody: unknown,
   byInvite = false,
+  access: MutationAccess = {},
 ): Promise<MutationResponse> {
   const scopeId = normalizeUuid(tripIdRaw);
   const key = normalizeUuid(requestKey);
   const body = normalizeAddDriver(rawBody, canonicalZoneIds);
-  return runKeyedMutation({
+  return runKeyedMutation<repo.TripRow>({
     pool,
+    access,
     request: {
       requestKey: key,
       method: "POST",
       canonicalRoute: `/api/${byInvite ? "invites" : "trips"}/${scopeId}/drivers`,
       normalizedBody: body,
     },
-    lockTrip: (client) => lockTripOr404(client, scopeId, byInvite),
     work: async ({ client, locked }): Promise<AppliedResult> => {
       const tripId = locked.id;
       requireTripMode(locked, isAddressAddDriver(body) ? "address" : "zone");
@@ -379,19 +389,20 @@ export async function addRequest(
   requestKey: string,
   rawBody: unknown,
   byInvite = false,
+  access: MutationAccess = {},
 ): Promise<MutationResponse> {
   const scopeId = normalizeUuid(tripIdRaw);
   const key = normalizeUuid(requestKey);
   const body = normalizeAddRequest(rawBody, canonicalZoneIds, { byInvite });
-  return runKeyedMutation({
+  return runKeyedMutation<repo.TripRow>({
     pool,
+    access,
     request: {
       requestKey: key,
       method: "POST",
       canonicalRoute: `/api/${byInvite ? "invites" : "trips"}/${scopeId}/requests`,
       normalizedBody: body,
     },
-    lockTrip: (client) => lockTripOr404(client, scopeId, byInvite),
     work: async ({ client, locked }): Promise<AppliedResult> => {
       const tripId = locked.id;
       requireTripMode(locked, isAddressAddRequest(body) ? "address" : "zone");
@@ -446,21 +457,21 @@ export async function getGuestTripStatus(pool: Pool, inviteRaw: string, rawBody:
   });
 }
 
-export function leaveTrip(pool: Pool, inviteRaw: string, keyRaw: string, rawBody: unknown): Promise<MutationResponse> {
+export function leaveTrip(pool: Pool, inviteRaw: string, keyRaw: string, rawBody: unknown, access: MutationAccess = {}): Promise<MutationResponse> {
   const inviteId = normalizeUuid(inviteRaw);
   const key = normalizeUuid(keyRaw);
   const body = normalizeGuestLeave(rawBody);
   const { role } = body;
   const tokenHash = hashGuestToken(body.token);
-  return runKeyedMutation({
+  return runKeyedMutation<repo.TripRow>({
     pool,
+    access: { ...access, guestLeave: { role, tokenHash } },
     request: {
       requestKey: key,
       method: "POST",
       canonicalRoute: `/api/invites/${inviteId}/leave`,
       normalizedBody: { role, tokenHash },
     },
-    lockTrip: client => lockTripOr404(client, inviteId, true),
     work: async ({ client, locked: trip }) => {
       const guest = await repo.findGuestRegistration(client, trip.id, role, tokenHash);
       if (!guest) throw new TerminalBusinessError(404, "NOT_FOUND", "This private registration link is invalid.");
@@ -480,20 +491,21 @@ export async function editDriver(
   driverIdRaw: string,
   requestKey: string,
   rawBody: unknown,
+  access: MutationAccess = {},
 ): Promise<MutationResponse> {
   const tripId = normalizeUuid(tripIdRaw);
   const driverId = normalizeUuid(driverIdRaw);
   const key = normalizeUuid(requestKey);
   const body = normalizeEditDriver(rawBody, canonicalZoneIds);
-  return runKeyedMutation({
+  return runKeyedMutation<repo.TripRow>({
     pool,
+    access,
     request: {
       requestKey: key,
       method: "PATCH",
       canonicalRoute: `/api/trips/${tripId}/drivers/${driverId}`,
       normalizedBody: body,
     },
-    lockTrip: (client) => lockTripOr404(client, tripId),
     work: async ({ client, locked: trip }): Promise<AppliedResult> => {
       requireBaseVersion(trip, body.baseVersion);
       const driver = await repo.findDriver(client, tripId, driverId);
@@ -554,20 +566,21 @@ export async function editRequest(
   requestIdRaw: string,
   requestKey: string,
   rawBody: unknown,
+  access: MutationAccess = {},
 ): Promise<MutationResponse> {
   const tripId = normalizeUuid(tripIdRaw);
   const rideRequestId = normalizeUuid(requestIdRaw);
   const key = normalizeUuid(requestKey);
   const body = normalizeEditRequest(rawBody, canonicalZoneIds);
-  return runKeyedMutation({
+  return runKeyedMutation<repo.TripRow>({
     pool,
+    access,
     request: {
       requestKey: key,
       method: "PATCH",
       canonicalRoute: `/api/trips/${tripId}/requests/${rideRequestId}`,
       normalizedBody: body,
     },
-    lockTrip: (client) => lockTripOr404(client, tripId),
     work: async ({ client, locked: trip }): Promise<AppliedResult> => {
       requireBaseVersion(trip, body.baseVersion);
       const request = await repo.findRequest(client, tripId, rideRequestId);
@@ -610,14 +623,14 @@ export async function editRequest(
 
 export { editRequest as withdrawRequest };
 
-export function editTripDetails(pool: Pool, tripIdRaw: string, requestKey: string, rawBody: unknown): Promise<MutationResponse> {
+export function editTripDetails(pool: Pool, tripIdRaw: string, requestKey: string, rawBody: unknown, access: MutationAccess = {}): Promise<MutationResponse> {
   const tripId = normalizeUuid(tripIdRaw);
   const key = normalizeUuid(requestKey);
   const body = normalizeTripDetails(rawBody);
-  return runKeyedMutation({
+  return runKeyedMutation<repo.TripRow>({
     pool,
+    access,
     request: { requestKey: key, method: "PATCH", canonicalRoute: `/api/trips/${tripId}`, normalizedBody: body },
-    lockTrip: client => lockTripOr404(client, tripId),
     work: async ({ client, locked: trip }) => {
       if (trip.details_version !== body.baseDetailsVersion) {
         throw new TerminalBusinessError(409, "STALE_VERSION", "Trip details changed. Review the latest details before saving.",
@@ -632,13 +645,13 @@ export function editTripDetails(pool: Pool, tripIdRaw: string, requestKey: strin
   });
 }
 
-export function extendTripExpiry(pool: Pool, tripIdRaw: string, requestKey: string): Promise<MutationResponse> {
+export function extendTripExpiry(pool: Pool, tripIdRaw: string, requestKey: string, access: MutationAccess = {}): Promise<MutationResponse> {
   const tripId = normalizeUuid(tripIdRaw);
   const key = normalizeUuid(requestKey);
-  return runKeyedMutation({
+  return runKeyedMutation<repo.TripRow>({
     pool,
+    access,
     request: { requestKey: key, method: "POST", canonicalRoute: `/api/trips/${tripId}/expiry`, normalizedBody: {} },
-    lockTrip: client => lockTripOr404(client, tripId),
     work: async ({ client, locked: trip }) => {
       if (!trip.expires_at || !await repo.extendTripExpiry(client, trip.id)) {
         throw new TerminalBusinessError(404, "NOT_FOUND", "This trip has no expiry to extend.");
@@ -649,19 +662,19 @@ export function extendTripExpiry(pool: Pool, tripIdRaw: string, requestKey: stri
   });
 }
 
-export function clearPlan(pool: Pool, tripIdRaw: string, requestKey: string, rawBody: unknown): Promise<MutationResponse> {
+export function clearPlan(pool: Pool, tripIdRaw: string, requestKey: string, rawBody: unknown, access: MutationAccess = {}): Promise<MutationResponse> {
   const tripId = normalizeUuid(tripIdRaw);
   const key = normalizeUuid(requestKey);
   const body = normalizePlanVersion(rawBody);
-  return runKeyedMutation({
+  return runKeyedMutation<repo.TripRow>({
     pool,
+    access,
     request: {
       requestKey: key,
       method: "POST",
       canonicalRoute: `/api/trips/${tripId}/match/clear`,
       normalizedBody: body,
     },
-    lockTrip: client => lockTripOr404(client, tripId),
     work: async ({ client, locked: trip }) => {
       requireBaseVersion(trip, body.baseVersion);
       const mutationVersion = trip.status === "assigned"
@@ -693,11 +706,7 @@ function requireTripMode(trip: repo.TripRow, mode: "zone" | "address"): void {
  * is a terminal 404 raised here; because it is raised in the lockTrip phase,
  * before the savepoint, the helper still finalizes it as a not_applied receipt.
  */
-async function lockTripOr404(client: PoolClient, tripId: string, byInvite = false): Promise<repo.TripRow> {
-  const trip = await repo.lockTrip(client, tripId, byInvite);
-  if (!trip) throw new TerminalBusinessError(404, "NOT_FOUND", "Trip not found.");
-  return trip;
-}
+
 
 function requireBaseVersion(trip: repo.TripRow, baseVersion: number): void {
   if (trip.version !== baseVersion) {
@@ -735,4 +744,51 @@ function appliedRoster(
       operation: { key: normalizeUuid(requestKey), outcome: "applied" },
     },
   };
+}
+
+export function claimTrip(pool: Pool, tripIdRaw: string, requestKey: string, access: MutationAccess): Promise<MutationResponse> {
+  const tripId = normalizeUuid(tripIdRaw);
+  const key = normalizeUuid(requestKey);
+  if (access.caller?.scope !== "organizer") throw authRequired();
+  return runKeyedMutation<repo.TripRow>({
+    pool, access, makeRequestId: requestId,
+    request: { requestKey:key, method:"POST", canonicalRoute:`/api/trips/${tripId}/claim`, normalizedBody:{} },
+    work: async ({client,locked,organizerId}) => {
+      if (!locked.organizer_id) await client.query("UPDATE trips SET organizer_id=$2 WHERE id=$1",[tripId,organizerId]);
+      return { httpStatus:200, body:{ id:tripId, mutationVersion:locked.version, operation:{key,outcome:"applied"} } };
+    },
+  });
+}
+
+export async function listOrganizerTrips(pool:Pool, caller:TripCaller, cursor:string|null, limitRaw:string|null) {
+  if(caller.scope !== "organizer") throw authRequired();
+  const limit=limitRaw===null ? 25 : /^\d{1,2}$/.test(limitRaw) ? Number(limitRaw) : 0;
+  if(limit<1 || limit>25) throw new NormalizationError("Invalid trip list limit.");
+  let after: [string,string] | undefined;
+  if(cursor!==null){
+    try {
+      if(!/^[A-Za-z0-9_-]{1,160}$/.test(cursor)) throw new Error();
+      const parsed:unknown=JSON.parse(Buffer.from(cursor,"base64url").toString("utf8"));
+      if(!Array.isArray(parsed) || parsed.length!==2 || typeof parsed[0]!=="string" || typeof parsed[1]!=="string"
+        || new Date(parsed[0]).toISOString()!==parsed[0]) throw new Error();
+      after=[parsed[0],normalizeUuid(parsed[1])];
+    } catch { throw new NormalizationError("Invalid trip list cursor."); }
+  }
+  return withTransaction(pool,"read",async client=>{
+    await client.query("SELECT pg_advisory_xact_lock_shared($1::int,$2::int)",[...datasetLock]);
+    await assertDataset(client);
+    const session=await authorizeOrganizer(client,caller,false);
+    const rows=(await client.query<{id:string; departAt:Date}>(`
+      SELECT t.id,t.name,t.destination_label AS "destinationLabel",t.depart_at AS "departAt",
+        t.expires_at AS "expiresAt",t.status,
+        (SELECT count(*)::int FROM drivers d WHERE d.trip_id=t.id AND d.active) AS "driverCount",
+        (SELECT count(*)::int FROM ride_requests r WHERE r.trip_id=t.id AND r.active) AS "passengerCount"
+      FROM trips t WHERE t.organizer_id=$1 AND (t.expires_at IS NULL OR t.expires_at>statement_timestamp())
+        AND ($2::timestamptz IS NULL OR (t.depart_at,t.id)>($2::timestamptz,$3::uuid))
+      ORDER BY t.depart_at,t.id LIMIT $4
+    `,[session.user_id,after?.[0]??null,after?.[1]??null,limit+1])).rows;
+    const trips=rows.slice(0,limit);
+    const last=trips.at(-1);
+    return {trips,nextCursor:rows.length>limit&&last ? Buffer.from(JSON.stringify([last.departAt.toISOString(),last.id])).toString("base64url"):null};
+  });
 }

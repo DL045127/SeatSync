@@ -1,3 +1,4 @@
+import { authorizeOrganizer, authorizeTripOwner, recheckOrganizer, type TripCaller } from "../auth/authorization.ts";
 // Preview publication (docs/ARCHITECTURE.md section 6 "Preview publication").
 // Read a consistent snapshot at version v; reuse an existing immutable preview
 // for (trip, v, algorithm) or compute outside locks, then lock the trip, recheck
@@ -247,13 +248,23 @@ async function readReuseCandidate(
  * TerminalBusinessError(404) for an unknown trip and (409 STALE_VERSION) when
  * the trip version changed between the read and the publication lock.
  */
+async function authorizedTrip(client: PoolClient, tripId: string, caller: TripCaller, lock: boolean) {
+  const session = caller.scope === "organizer" ? await authorizeOrganizer(client,caller,lock) : undefined;
+  const trip = lock ? await repo.lockTrip(client,tripId) : await repo.readTrip(client,tripId);
+  if (session && lock) await recheckOrganizer(client,session);
+  if (!trip) throw new TerminalBusinessError(404,"NOT_FOUND","Trip not found.");
+  authorizeTripOwner(caller,trip.organizer_id);
+  return trip;
+}
+
 export async function publishPreview(
   pool: Pool,
   tripIdRaw: string,
   deadline = new PreviewDeadline(),
+  caller: TripCaller = { scope: "legacy" },
 ): Promise<PreviewResponse> {
   try {
-    return await deadline.wait(publishPreviewInner(pool, tripIdRaw, deadline));
+    return await deadline.wait(publishPreviewInner(pool, tripIdRaw, deadline, caller));
   } catch (error) {
     throw classifyUnkeyedFailure(error);
   }
@@ -263,6 +274,7 @@ async function publishPreviewInner(
   pool: Pool,
   tripIdRaw: string,
   deadline: PreviewDeadline,
+  caller: TripCaller,
   baseVersion?: number,
   requestedExclusions?: PlanExclusions,
 ): Promise<PreviewResponse> {
@@ -273,8 +285,7 @@ async function publishPreviewInner(
   const snapshot = await withTransaction(pool, "read", async (client) => {
     await client.query("SELECT pg_advisory_xact_lock_shared($1::int, $2::int)", [...datasetLock]);
     await assertDataset(client);
-    const trip = await repo.readTrip(client, tripId);
-    if (!trip) throw new TerminalBusinessError(404, "NOT_FOUND", "Trip not found.");
+    const trip = await authorizedTrip(client, tripId, caller, false);
     if (baseVersion !== undefined && trip.version !== baseVersion) throw stale(trip.version);
     if (requestedExclusions && hasPlanExclusions(requestedExclusions)) {
       const facts = await repo.listParticipantFacts(client, tripId, false);
@@ -303,10 +314,8 @@ async function publishPreviewInner(
       hit = await responseContext(client, trip, existing.algorithm_version);
     } else {
       if (provider) {
-        const [drivers, requests] = await Promise.all([
-          repo.listDrivers(client, tripId),
-          repo.listRequests(client, tripId),
-        ]);
+        const drivers = await repo.listDrivers(client, tripId);
+        const requests = await repo.listRequests(client, tripId);
         addressRoster = toAddressRoster(trip, drivers, requests);
         const policyId = routingPolicyFor(provider);
         const locationHistorySince = new Map([
@@ -353,8 +362,7 @@ async function publishPreviewInner(
       const winner = await withTransaction(pool, "read", async (client) => {
         await client.query("SELECT pg_advisory_xact_lock_shared($1::int, $2::int)", [...datasetLock]);
         await assertDataset(client);
-        const trip = await repo.readTrip(client, tripId);
-        if (!trip) throw new TerminalBusinessError(404, "NOT_FOUND", "Trip not found.");
+        const trip = await authorizedTrip(client, tripId, caller, false);
         if (trip.version !== version) throw stale(trip.version);
         const row = await repo.findPreviewByKey(client, tripId, version, snapshot.algorithm);
         if (row) return toResponse(row, await responseContext(client, trip, row.algorithm_version));
@@ -457,8 +465,7 @@ async function publishPreviewInner(
     const published = await withTransaction(pool, "write", async (client) => {
       await client.query("SELECT pg_advisory_xact_lock_shared($1::int, $2::int)", [...datasetLock]);
       await assertDataset(client);
-      const trip = await repo.lockTrip(client, tripId);
-      if (!trip) throw new TerminalBusinessError(404, "NOT_FOUND", "Trip not found.");
+      const trip = await authorizedTrip(client, tripId, caller, true);
       if (trip.version !== snapshot.version) {
         // The input changed while computing; do not publish a stale result.
         throw new TerminalBusinessError(
@@ -501,22 +508,22 @@ async function publishPreviewInner(
 /** Publish an edit as a new immutable preview. The saved plan changes only on commit. */
 export async function publishPlanEdit(
   pool: Pool, tripIdRaw: string, rawBody: unknown, deadline = new PreviewDeadline(),
+  caller: TripCaller = { scope: "legacy" },
 ): Promise<PreviewResponse> {
   try {
     const tripId = normalizeUuid(tripIdRaw);
     const edit = normalizePlanEdit(rawBody);
-    return await deadline.wait(writePlanEdit(pool, tripId, edit, deadline));
+    return await deadline.wait(writePlanEdit(pool, tripId, edit, deadline, caller));
   } catch (error) {
     throw classifyUnkeyedFailure(error);
   }
 }
 
-function writePlanEdit(pool: Pool, tripId: string, edit: PlanEdit, deadline: PreviewDeadline) {
+function writePlanEdit(pool: Pool, tripId: string, edit: PlanEdit, deadline: PreviewDeadline, caller: TripCaller) {
   return withTransaction(pool, "write", async client => {
     await client.query("SELECT pg_advisory_xact_lock_shared($1::int, $2::int)", [...datasetLock]);
     await assertDataset(client);
-    const trip = await repo.lockTrip(client, tripId);
-    if (!trip) throw new TerminalBusinessError(404, "NOT_FOUND", "Trip not found.");
+    const trip = await authorizedTrip(client, tripId, caller, true);
     const { source, algorithm } = await readEditablePreview(client, trip, edit.baseVersion, edit.previewId);
     const context = await responseContext(client, trip, algorithm);
     const previous = readPreviewResult(source.optimal_result, isSharedPickupAlgorithm(source.algorithm_version));
@@ -565,19 +572,20 @@ async function readEditablePreview(client: PoolClient, trip: repo.TripRow, baseV
 
 export async function publishPlanParticipantChange(
   pool: Pool, tripIdRaw: string, rawBody: unknown, deadline = new PreviewDeadline(),
+  caller: TripCaller = { scope: "legacy" },
 ): Promise<PreviewResponse> {
   try {
     const tripId = normalizeUuid(tripIdRaw);
     const request = normalizePlanParticipantRequest(rawBody);
     if ("exclusions" in request) {
       const { baseVersion, exclusions } = request;
-      const quote = await deadline.wait(publishPreviewInner(pool, tripId, deadline, baseVersion, exclusions));
+      const quote = await deadline.wait(publishPreviewInner(pool, tripId, deadline, caller, baseVersion, exclusions));
       if (!hasPlanExclusions(exclusions)) return quote;
       return await deadline.wait(rematchPlanParticipants(pool, tripId, {
         ...request, previewId: quote.body.previewId,
-      }, deadline));
+      }, deadline, caller));
     }
-    return await deadline.wait(rematchPlanParticipants(pool, tripId, request, deadline));
+    return await deadline.wait(rematchPlanParticipants(pool, tripId, request, deadline, caller));
   } catch (error) {
     throw classifyUnkeyedFailure(error);
   }
@@ -585,13 +593,13 @@ export async function publishPlanParticipantChange(
 
 async function rematchPlanParticipants(pool: Pool, tripId: string,
   change: PlanParticipantChange | (PlanParticipantSelection & { previewId: string }), deadline: PreviewDeadline,
+  caller: TripCaller,
 ) {
   const { baseVersion, previewId } = change;
   const snapshot = await withTransaction(pool, "read", async client => {
     await client.query("SELECT pg_advisory_xact_lock_shared($1::int, $2::int)", [...datasetLock]);
     await assertDataset(client);
-    const trip = await repo.readTrip(client, tripId);
-    if (!trip) throw new TerminalBusinessError(404, "NOT_FOUND", "Trip not found.");
+    const trip = await authorizedTrip(client, tripId, caller, false);
     const { source, algorithm } = await readEditablePreview(client, trip, baseVersion, previewId);
     const context = await responseContext(client, trip, algorithm);
     const before = readPlanExclusions(source.optimal_result);
@@ -642,8 +650,7 @@ async function rematchPlanParticipants(pool: Pool, tripId: string,
   return withTransaction(pool, "write", async client => {
     await client.query("SELECT pg_advisory_xact_lock_shared($1::int, $2::int)", [...datasetLock]);
     await assertDataset(client);
-    const trip = await repo.lockTrip(client, tripId);
-    if (!trip) throw new TerminalBusinessError(404, "NOT_FOUND", "Trip not found.");
+    const trip = await authorizedTrip(client, tripId, caller, true);
     if (trip.version !== baseVersion) throw stale(trip.version);
     if (expectedAlgorithm(trip) !== algorithm) {
       throw new TerminalBusinessError(409, "ALGORITHM_CHANGED", "Create a fresh preview before changing participants.");
@@ -659,17 +666,18 @@ async function rematchPlanParticipants(pool: Pool, tripId: string,
 /** Open the committed pairs in a new, editable preview at the current trip version. */
 export async function publishSavedPlanPreview(
   pool: Pool, tripIdRaw: string, rawBody: unknown, deadline = new PreviewDeadline(),
+  caller: TripCaller = { scope: "legacy" },
 ): Promise<PreviewResponse> {
   try {
     const tripId = normalizeUuid(tripIdRaw);
     const { baseVersion } = normalizePlanVersion(rawBody);
-    const first = await deadline.wait(writeSavedPlanPreview(pool, tripId, baseVersion, deadline));
+    const first = await deadline.wait(writeSavedPlanPreview(pool, tripId, baseVersion, deadline, caller));
     if (first) return first;
 
     // A historical address algorithm needs a current quote. The automatic
     // publisher obtains it, but the saved pairs still determine the draft.
-    await deadline.wait(publishPreviewInner(pool, tripId, deadline, baseVersion));
-    const result = await deadline.wait(writeSavedPlanPreview(pool, tripId, baseVersion, deadline));
+    await deadline.wait(publishPreviewInner(pool, tripId, deadline, caller, baseVersion));
+    const result = await deadline.wait(writeSavedPlanPreview(pool, tripId, baseVersion, deadline, caller));
     if (!result) throw new StoredDataError("The current quote disappeared while opening the saved plan.");
     return result;
   } catch (error) {
@@ -677,12 +685,11 @@ export async function publishSavedPlanPreview(
   }
 }
 
-function writeSavedPlanPreview(pool: Pool, tripId: string, baseVersion: number, deadline: PreviewDeadline) {
+function writeSavedPlanPreview(pool: Pool, tripId: string, baseVersion: number, deadline: PreviewDeadline, caller: TripCaller) {
   return withTransaction(pool, "write", async client => {
     await client.query("SELECT pg_advisory_xact_lock_shared($1::int, $2::int)", [...datasetLock]);
     await assertDataset(client);
-    const trip = await repo.lockTrip(client, tripId);
-    if (!trip) throw new TerminalBusinessError(404, "NOT_FOUND", "Trip not found.");
+    const trip = await authorizedTrip(client, tripId, caller, true);
     if (trip.version !== baseVersion) throw stale(trip.version);
     if (trip.status !== "assigned" || !trip.committed_preview_id) {
       throw new TerminalBusinessError(409, "STALE_VERSION", "There is no saved plan to open. Generate a preview first.", { currentVersion: trip.version });

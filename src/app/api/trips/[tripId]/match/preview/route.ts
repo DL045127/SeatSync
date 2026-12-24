@@ -1,4 +1,4 @@
-import { appPool, readEmptyBody, runTripPreview, rejectCrossSite } from "../../../../http.ts";
+import { appPool, readEmptyBody, runTripPreview, readOrganizerRequest } from "../../../../http.ts";
 import { publishPreview } from "../../../../../../trips/preview.ts";
 
 
@@ -9,12 +9,10 @@ export async function POST(
   request: Request,
   { params }: { params: Promise<{ tripId: string }> },
 ): Promise<Response> {
-  const crossSite = rejectCrossSite(request);
-  if (crossSite) return crossSite;
   // The preview contract takes no body ({}); reject non-empty/oversized/
   // malformed input (ISSUE-025) before doing any work.
   const bodyCheck = await readEmptyBody(request);
   if (bodyCheck instanceof Response) return bodyCheck;
   const { tripId } = await params;
-  return runTripPreview(() => publishPreview(appPool(), tripId));
+  return runTripPreview(() => publishPreview(appPool(), tripId, undefined, readOrganizerRequest(request)));
 }

@@ -1,3 +1,6 @@
+import { DatasetMismatch } from "../db/dataset.ts";
+import { authorizeOrganizer, authorizeTripOwner, type TripCaller } from "../auth/authorization.ts";
+import { authRequired } from "../auth/session.ts";
 // Search and selection verification (docs/ARCHITECTURE-v2.md section 3).
 //
 // Search is stateless: it performs no database write (its single read runs in a
@@ -229,40 +232,42 @@ export async function searchLocations(
   deps: SelectionDeps = defaultSelectionDeps(),
   budget: AbortSignal | RequestDeadline = searchDeadline(),
   inviteId?: string,
+  caller?: TripCaller,
 ): Promise<SearchResponse> {
   const deadline = budget instanceof RequestDeadline ? budget : searchDeadline(budget);
   deadline.remaining();
   const request = normalizeSearch(inviteId === undefined ? rawBody
     : { ...inviteSearchSchema.parse(rawBody), tripId: inviteId });
-  const provider = requireProvider(deps);
-
   // One short READ ONLY snapshot captures the generation and the trip scope. It touches only
   // what the request needs: a venue search reads no trip data at all, so a busy or locked
   // trips table cannot break it (ISSUE-061). A transient database condition here is a
   // retryable 503, never a generic 500 (ISSUE-059).
-  let scope: { generation: string; bias: { lon: number; lat: number } | undefined };
-  try {
-    scope = await withTransaction(pool, "read", async (client) => {
-      await client.query("SELECT pg_advisory_xact_lock_shared($1::int, $2::int)", [...datasetLock]);
-      await assertDataset(client);
-      const generation = await readGeneration(client);
-      if (request.tripId === null) return { generation, bias: undefined };
-      const trip = (await client.query<{ location_mode: string; venue_location: unknown }>(
-        `SELECT location_mode, venue_location FROM trips WHERE ${inviteId === undefined ? "id" : "invite_id"} = $1
-         AND (expires_at IS NULL OR expires_at > statement_timestamp())`,
-        [request.tripId],
-      )).rows[0];
-      if (!trip) throw new TerminalBusinessError(404, "NOT_FOUND", "Trip not found.");
-      if (trip.location_mode !== "address") {
-        throw new TerminalBusinessError(422, "LOCATION_MODE_MISMATCH", "This trip uses zones, not addresses.");
-      }
-      const venue = parseStoredSnapshot(trip.venue_location);
-      if (venue.provider !== provider) throw unavailableProvider(deps.provider());
-      return { generation, bias: { lon: venue.lon, lat: venue.lat } };
-    }, deadline);
-  } catch (error) {
-    throw classifyUnkeyedFailure(error);
-  }
+  const readScope = () => withTransaction(pool, "read", async (client) => {
+    await client.query("SELECT pg_advisory_xact_lock_shared($1::int, $2::int)", [...datasetLock]);
+    await assertDataset(client);
+    if (inviteId === undefined && caller?.scope === "organizer") await authorizeOrganizer(client,caller,false);
+    const generation = await readGeneration(client);
+    if (request.tripId === null) {
+      if (caller?.scope !== "organizer") throw authRequired();
+      return { generation, bias: undefined, provider: requireProvider(deps) };
+    }
+    const trip = (await client.query<{ location_mode: string; venue_location: unknown; organizer_id: string | null }>(
+      `SELECT location_mode, venue_location, organizer_id FROM trips WHERE ${inviteId === undefined ? "id" : "invite_id"} = $1
+       AND (expires_at IS NULL OR expires_at > statement_timestamp())`,
+      [request.tripId],
+    )).rows[0];
+    if (!trip) throw new TerminalBusinessError(404, "NOT_FOUND", "Trip not found.");
+    if (inviteId === undefined) authorizeTripOwner(caller ?? { scope:"legacy" },trip.organizer_id);
+    if (trip.location_mode !== "address") {
+      throw new TerminalBusinessError(422, "LOCATION_MODE_MISMATCH", "This trip uses zones, not addresses.");
+    }
+    const provider = requireProvider(deps);
+    const venue = parseStoredSnapshot(trip.venue_location);
+    if (venue.provider !== provider) throw unavailableProvider(deps.provider());
+    return { generation, provider, bias: { lon: venue.lon, lat: venue.lat } };
+  }, deadline).catch(error=>{ throw classifyUnkeyedFailure(error); });
+  const scope = await readScope();
+  const { provider } = scope;
 
   deadline.remaining();
   const { master, created } = await deadline.wait(loadMasterOr503(deps));
@@ -274,6 +279,8 @@ export async function searchLocations(
 
   const input = { query: request.query, bias: scope.bias, limit: SEARCH_LIMITS.results };
   const candidates = provider === "fixture" ? fixtureSearch(input) : await deadline.wait(geoapifySearch(input, deadline.signal));
+  const finalScope = await readScope();
+  if (finalScope.generation !== scope.generation) throw new DatasetMismatch();
   const nowMs = deps.now();
   const suggestions: Suggestion[] = candidates.map((candidate) => {
     const base = { label: candidate.label, detail: detailOf(candidate), precision: candidate.precision };

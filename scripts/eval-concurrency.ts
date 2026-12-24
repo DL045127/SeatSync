@@ -29,7 +29,7 @@ import { assertDataset } from "../src/db/dataset.ts";
 import { withTransaction } from "../src/db/transaction.ts";
 import { ALGORITHM_VERSION, computeMatch, projectMatchInput, type Roster } from "../src/matching/index.ts";
 import * as repo from "../src/trips/repository.ts";
-import { addDriver, addRequest, createTrip, editDriver, getTripSnapshot } from "../src/trips/service.ts";
+import { addDriver, addRequest, editDriver, getTripSnapshot } from "../src/trips/service.ts";
 import { __setPublishBarrier, publishPreview } from "../src/trips/preview.ts";
 import { commitPreview } from "../src/trips/commit.ts";
 import { randomUUID } from "node:crypto";
@@ -60,11 +60,9 @@ function withWatchdog<T>(label: string, p: Promise<T>): Promise<T> {
 }
 
 async function readRoster(client: PoolClient, tripId: string): Promise<Roster> {
-  const [drivers, requests, costs] = await Promise.all([
-    repo.listDrivers(client, tripId),
-    repo.listRequests(client, tripId),
-    repo.listZoneCosts(client),
-  ]);
+  const drivers = await repo.listDrivers(client, tripId);
+  const requests = await repo.listRequests(client, tripId);
+  const costs = await repo.listZoneCosts(client);
   return {
     drivers: drivers.map((d) => ({ id: d.id, zoneId: d.zone_id as string, seatCapacity: d.seat_capacity, active: d.active })),
     passengers: requests.map((r) => ({ id: r.id, zoneId: r.zone_id as string, active: r.active })),
@@ -73,10 +71,15 @@ async function readRoster(client: PoolClient, tripId: string): Promise<Roster> {
 }
 
 async function seedTrip(pool: Pool): Promise<string> {
-  const t = await createTrip(pool, key(), {
-    name: "D-2 Trip", destinationLabel: "Student Union", departAt: "2026-03-01T09:30:00+02:00",
-  });
-  const tripId = (t.body as { id: string }).id;
+  const setup=createPool(SETUP,1);
+  let tripId:string;
+  try {
+    const inserted=await setup.query<{id:string}>(
+      "INSERT INTO trips(name,destination_label,depart_at) VALUES ($1,$2,$3) RETURNING id",
+      ["D-2 Trip","Student Union","2026-03-01T09:30:00+02:00"],
+    );
+    tripId=inserted.rows[0].id;
+  } finally {await setup.end();}
   await addDriver(pool, tripId, key(), { name: "Keep", zoneId: "north", seatCapacity: 2 });
   const cancelDriver = await addDriver(pool, tripId, key(), { name: "Cancel", zoneId: "south", seatCapacity: 1 });
   await addRequest(pool, tripId, key(), { name: "P", zoneId: "east" });
@@ -303,7 +306,8 @@ async function main(): Promise<void> {
       pass,
     };
     mkdirSync("eval", { recursive: true });
-    writeFileSync("eval/d2-concurrency.json", JSON.stringify(artifact, null, 2) + "\n");
+    const outFile = process.env.GROUPRIDE_EVAL_OUTPUT ?? "eval/d2-concurrency.json";
+    writeFileSync(outFile, JSON.stringify(artifact, null, 2) + "\n");
     console.log(JSON.stringify({
       experiment: artifact.experiment,
       outsideLock: outsideLock.invariantHeld,
@@ -311,7 +315,7 @@ async function main(): Promise<void> {
       pass,
     }, null, 2));
     if (!pass) process.exitCode = 1;
-    else console.log("\nD-2 passed: both variants preserve invariants; artifact at eval/d2-concurrency.json");
+    else console.log(`\nD-2 passed: both variants preserve invariants; artifact at ${outFile}`);
   } finally {
     await setup.end();
   }

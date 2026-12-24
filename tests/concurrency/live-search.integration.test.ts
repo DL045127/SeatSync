@@ -1,4 +1,4 @@
-import { addDriver, addRequest, editDriver, getTripSnapshot, createTrip } from "../../src/trips/service.ts";
+import * as trips from "../../src/trips/service.ts";
 // Pilot rehearsal against a single loopback HTTP provider, including the same
 // search tokens and durable writes that the browser uses.
 import { setTimeout as delay } from "node:timers/promises";
@@ -9,10 +9,30 @@ import type { AddressInfo } from "node:net";
 import { expect, test, vi } from "vitest";
 import { appPool, createPool, __resetAppPoolForTests } from "../../src/db/pool.ts";
 import { POST as searchRoute } from "../../src/app/api/locations/search/route.ts";
-import { defaultSelectionDeps, searchLocations } from "../../src/locations/selection-service.ts";
-import { publishPreview } from "../../src/trips/preview.ts";
-import { commitPreview } from "../../src/trips/commit.ts";
-import { APP, key, resetTestDatabase, useFixtureEnvironment } from "./helpers/address.ts";
+import { defaultSelectionDeps, searchLocations as selectLocations } from "../../src/locations/selection-service.ts";
+import { publishPreview as preview } from "../../src/trips/preview.ts";
+import { commitPreview as commit } from "../../src/trips/commit.ts";
+import { APP, fixtureOrganizer, fixtureTripCaller, key, resetTestDatabase, useFixtureEnvironment } from "./helpers/address.ts";
+
+import type { Pool } from "pg";
+
+const createTrip=async (pool:Pool,id:string,body:unknown)=>trips.createTrip(pool,id,body,{caller:await fixtureOrganizer(pool)});
+const addDriver=async (pool:Pool,id:string,key:string,body:unknown,guest=false)=>
+  trips.addDriver(pool,id,key,body,guest,guest ? {} : {caller:await fixtureTripCaller(pool,id)});
+const addRequest=async (pool:Pool,id:string,key:string,body:unknown,guest=false)=>
+  trips.addRequest(pool,id,key,body,guest,guest ? {} : {caller:await fixtureTripCaller(pool,id)});
+const editDriver=async (pool:Pool,id:string,person:string,key:string,body:unknown)=>
+  trips.editDriver(pool,id,person,key,body,{caller:await fixtureTripCaller(pool,id)});
+const getTripSnapshot=async (pool:Pool,id:string)=>trips.getTripSnapshot(pool,id,await fixtureTripCaller(pool,id));
+const publishPreview=async (pool:Pool,id:string)=>preview(pool,id,undefined,await fixtureTripCaller(pool,id));
+const commitPreview=async (pool:Pool,id:string,key:string,body:unknown)=>
+  commit(pool,id,key,body,{caller:await fixtureTripCaller(pool,id)});
+
+async function searchLocations(pool:Pool,raw:{purpose:string;query:string;tripId?:string},
+  deps?:Parameters<typeof selectLocations>[2],deadline?:Parameters<typeof selectLocations>[3],invite?:string) {
+  const caller=invite ? undefined : raw.tripId ? await fixtureTripCaller(pool,raw.tripId) : await fixtureOrganizer(pool);
+  return selectLocations(pool,raw,deps,deadline,invite,caller);
+}
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -20,10 +40,22 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function search(query: string, tripId?: string) {
+async function search(query: string, tripId?: string) {
   const body = tripId ? { query, purpose: "pickup", tripId } : { query, purpose: "venue" };
-  return searchRoute(new Request("http://127.0.0.1/api/locations/search", {
-    method: "POST", body: JSON.stringify(body),
+  const caller = tripId ? await fixtureTripCaller(appPool(),tripId) : await fixtureOrganizer(appPool());
+  const origin = "http://127.0.0.1:3100";
+  vi.stubEnv("GROUPRIDE_EMAIL_MODE", "off");
+  vi.stubEnv("GROUPRIDE_AUTH_ORIGIN", origin);
+  const headers: Record<string,string> = {
+    host:"127.0.0.1:3100",origin,"x-groupride-protocol":"2",
+  };
+  if(caller.scope==="legacy") headers["x-groupride-scope"]="legacy";
+  else Object.assign(headers,{
+    cookie:`groupride-local-session-3100=${caller.token}`,
+    "x-groupride-session":caller.instance,"x-groupride-organizer":caller.organizerId,
+  });
+  return searchRoute(new Request(origin+"/api/locations/search", {
+    method: "POST", headers, body: JSON.stringify(body),
   }));
 }
 
@@ -550,6 +582,7 @@ test("ISSUE-085: pool wait and partial provider body share the original five sec
   await resetTestDatabase();
   const env = useFixtureEnvironment();
   const pool = createPool(APP, 1);
+  const organizer = await fixtureOrganizer(pool);
   const held = await pool.connect();
   const started = deferred<void>();
   const closed = deferred<void>();
@@ -568,7 +601,7 @@ test("ISSUE-085: pool wait and partial provider body share the original five sec
   try {
     const deps = { ...defaultSelectionDeps(), provider: () => "geoapify" as const };
     const start = performance.now();
-    const pending = searchLocations(pool, { purpose: "venue", query: "Demo Hall" }, deps);
+    const pending = selectLocations(pool, { purpose: "venue", query: "Demo Hall" }, deps, undefined, undefined, organizer);
     const failure = expect(pending).rejects.toMatchObject({ code: "ADDRESS_PROVIDER_UNAVAILABLE" });
     expect(pool.waitingCount).toBe(1);
     await delay(1400);
@@ -601,10 +634,11 @@ test("ISSUE-085: a canceled pool wait and an expired signing-key wait never disp
   try {
     const deps = { ...defaultSelectionDeps(), provider: () => "geoapify" as const };
     const raw = { query: "Demo Hall", purpose: "venue" };
+    const organizer = await fixtureOrganizer(pool);
     const held = await pool.connect();
     try {
       const caller = new AbortController();
-      const pending = searchLocations(pool, raw, deps, caller.signal);
+      const pending = selectLocations(pool, raw, deps, caller.signal, undefined, organizer);
       expect(pool.waitingCount).toBe(1);
       caller.abort();
       await expect(pending).rejects.toMatchObject({ code: "ADDRESS_PROVIDER_UNAVAILABLE" });

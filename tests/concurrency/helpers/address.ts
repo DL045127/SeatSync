@@ -2,7 +2,7 @@
 // fixture-provider environment with an isolated key directory, and helpers that
 // drive the same service functions the routes call.
 
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -12,7 +12,45 @@ import { __clearMasterCacheForTests } from "../../../src/locations/master-key.ts
 import { searchLocations } from "../../../src/locations/selection-service.ts";
 import { appRole, assertLocalTarget, setupRole, testDatabase } from "../../../src/db/local-target.ts";
 import { runSetup } from "../../../src/db/setup.ts";
-import { addDriver, addRequest, createTrip } from "../../../src/trips/service.ts";
+import { addDriver, addRequest } from "../../../src/trips/service.ts";
+
+import { createPool } from "../../../src/db/pool.ts";
+import { fixtureSearch, type SearchCandidate } from "../../../src/locations/fixture-provider.ts";
+import { toStoredSnapshot } from "../../../src/locations/snapshot.ts";
+
+import { requestCode, verifyCode } from "../../../src/auth/service.ts";
+import type { EnabledAuthConfig } from "../../../src/auth/config.ts";
+import type { OrganizerCaller } from "../../../src/auth/authorization.ts";
+
+const auth: EnabledAuthConfig = { mode:"fixture",origin:"http://127.0.0.1:3100",secure:false,
+  cookieName:"groupride-local-session-3100",otpVersion:"1",rateVersion:"1",
+  otpKey:randomBytes(32),rateKey:randomBytes(32) };
+const fixtureSessions = new Map<string, Promise<OrganizerCaller>>();
+
+export async function fixtureOrganizer(pool:Pool):Promise<OrganizerCaller> {
+  const generation=(await pool.query<{generation:string}>("SELECT generation FROM dataset_generation")).rows[0].generation;
+  const existing=fixtureSessions.get(generation);
+  if(existing) return existing;
+  const create=async()=>{
+    const email="address-test@example.test";
+    let code="";
+    const issued=await requestCode(pool,auth,async mail=>{code=mail.code;},undefined,{email,expectedInstance:null});
+    if(issued.status!==202) throw new Error("Fixture organizer challenge unavailable.");
+    const verified=await verifyCode(pool,auth,undefined,{email,expectedInstance:null,code,
+      attemptId:randomUUID(),challengeId:(issued.body as {challengeId:string}).challengeId});
+    const session=verified.body as {instance:string;user:{id:string}};
+    if(!verified.cookie) throw new Error("Fixture organizer verification failed.");
+    return {scope:"organizer" as const,instance:session.instance,organizerId:session.user.id,token:verified.cookie.token};
+  };
+  const session=create().catch(error=>{fixtureSessions.delete(generation);throw error;});
+  fixtureSessions.set(generation,session);
+  return session;
+}
+
+export async function fixtureTripCaller(pool:Pool,tripId:string) {
+  const owner=(await pool.query<{organizer_id:string|null}>("SELECT organizer_id FROM trips WHERE id=$1",[tripId])).rows[0]?.organizer_id;
+  return owner ? fixtureOrganizer(pool) : {scope:"legacy" as const};
+}
 
 if (existsSync(".env")) loadEnvFile();
 const setupUrl = process.env.TEST_SETUP_DATABASE_URL;
@@ -61,23 +99,37 @@ export type Purpose = "venue" | "driver_start" | "pickup";
 
 /** The signed token of the catalog place named `name` (exact label), via real search. */
 export async function tokenFor(pool: Pool, name: string, purpose: Purpose, tripId?: string): Promise<string> {
-  const result = await searchLocations(pool, tripId ? { query: name, purpose, tripId } : { query: name, purpose });
+  const caller = purpose === "venue" ? await fixtureOrganizer(pool) : tripId ? await fixtureTripCaller(pool,tripId) : undefined;
+  const result = await searchLocations(pool, tripId ? { query: name, purpose, tripId } : { query: name, purpose },
+    undefined,undefined,undefined,caller);
   const wanted = `GROUPRIDE FIXTURE — ${name}`;
   const hit = result.body.suggestions.find((s) => s.label === wanted && s.selectable);
   if (!hit?.token) throw new Error(`No selectable suggestion for ${name}.`);
   return hit.token;
 }
 
-export async function createAddressTrip(pool: Pool, venue = "Event Hall"): Promise<string> {
-  const token = await tokenFor(pool, venue, "venue");
-  const res = await createTrip(pool, key(), {
-    name: "Austin evening event",
-    departAt: "2027-03-05T17:30:00-06:00",
-    locationMode: "address",
-    venueSelectionToken: token,
-  });
-  if (res.httpStatus !== 201) throw new Error(`Trip creation failed: ${JSON.stringify(res.body)}`);
-  return (res.body as { id: string }).id;
+// Address workflow tests exercise pre-existing legacy trips. The setup role
+// seeds the immutable venue, while organizer and guest writes use normal APIs.
+async function insertLegacyAddressFixture(venue: SearchCandidate, name: string): Promise<string> {
+  const setup = createPool(SETUP, 1);
+  try {
+    if (venue.precision !== "building" && venue.precision !== "entrance") throw new Error("Fixture venue must be selectable.");
+    const snapshot = toStoredSnapshot({...venue,precision:venue.precision}, {id:randomUUID(),provider:"fixture",issuedAtMs:Date.now()});
+    const inserted = await setup.query<{id:string}>(`
+      INSERT INTO trips(name,destination_label,depart_at,location_mode,venue_location,expires_at)
+      VALUES ($1,$2,'2027-03-05T17:30:00-06:00','address',$3::jsonb,
+        greatest(clock_timestamp(),'2027-03-05T17:30:00-06:00'::timestamptz)+interval '24 hours')
+      RETURNING id
+    `,[name,snapshot.label,JSON.stringify(snapshot)]);
+    return inserted.rows[0].id;
+  } finally { await setup.end(); }
+}
+
+export async function createAddressTrip(_pool: Pool, venue = "Event Hall"): Promise<string> {
+  await loadMaster({mode:"fixture",target:"test",rootDir:process.env.GROUPRIDE_LOCAL_DIR});
+  const picked=fixtureSearch({query:venue,limit:10}).find(place=>place.label===`GROUPRIDE FIXTURE — ${venue}`);
+  if(!picked) throw new Error(`Unknown fictional venue: ${venue}`);
+  return insertLegacyAddressFixture(picked,"Austin evening event");
 }
 
 export async function registerDriver(
@@ -93,7 +145,7 @@ export async function registerDriver(
     startSelectionToken: await tokenFor(pool, startPlace, "driver_start", tripId),
     seatCapacity: seats,
     maxDetourMinutes,
-  });
+  },false,{caller:await fixtureTripCaller(pool,tripId)});
   if (res.httpStatus !== 201) throw new Error(`Driver registration failed: ${JSON.stringify(res.body)}`);
   return (res.body as { id: string }).id;
 }
@@ -102,7 +154,7 @@ export async function registerPassenger(pool: Pool, tripId: string, name: string
   const res = await addRequest(pool, tripId, key(), {
     name,
     pickupSelectionToken: await tokenFor(pool, pickupPlace, "pickup", tripId),
-  });
+  },false,{caller:await fixtureTripCaller(pool,tripId)});
   if (res.httpStatus !== 201) throw new Error(`Passenger registration failed: ${JSON.stringify(res.body)}`);
   return (res.body as { id: string }).id;
 }
@@ -162,15 +214,12 @@ export async function mint(pool: Pool, purpose: Purpose, tripId: string | null, 
   });
 }
 
-export async function createSyntheticTrip(pool: Pool, venue: Spot, name = "Synthetic trip"): Promise<string> {
-  const res = await createTrip(pool, key(), {
-    name,
-    departAt: "2027-03-05T17:30:00-06:00",
-    locationMode: "address",
-    venueSelectionToken: await mint(pool, "venue", null, venue),
-  });
-  if (res.httpStatus !== 201) throw new Error(`Trip creation failed: ${JSON.stringify(res.body)}`);
-  return (res.body as { id: string }).id;
+export async function createSyntheticTrip(_pool: Pool, venue: Spot, name = "Synthetic trip"): Promise<string> {
+  return insertLegacyAddressFixture({
+    providerRef:venue.ref,countryCode:"US",label:`GROUPRIDE FIXTURE — synthetic ${venue.ref}`,
+    address:{city:"Fixtureville",state:"TX"},lon:venue.lon,lat:venue.lat,
+    precision:"building",attribution:"GroupRide fixture data (fictional places and times)",
+  },name);
 }
 
 export async function addSyntheticDriver(
@@ -181,7 +230,7 @@ export async function addSyntheticDriver(
     startSelectionToken: await mint(pool, "driver_start", tripId, spot),
     seatCapacity: seats,
     maxDetourMinutes: limitMinutes,
-  });
+  },false,{caller:await fixtureTripCaller(pool,tripId)});
   if (res.httpStatus !== 201) throw new Error(`Driver registration failed: ${JSON.stringify(res.body)}`);
   return (res.body as { id: string }).id;
 }
@@ -190,7 +239,7 @@ export async function addSyntheticPassenger(pool: Pool, tripId: string, name: st
   const res = await addRequest(pool, tripId, key(), {
     name,
     pickupSelectionToken: await mint(pool, "pickup", tripId, spot),
-  });
+  },false,{caller:await fixtureTripCaller(pool,tripId)});
   if (res.httpStatus !== 201) throw new Error(`Passenger registration failed: ${JSON.stringify(res.body)}`);
   return (res.body as { id: string }).id;
 }

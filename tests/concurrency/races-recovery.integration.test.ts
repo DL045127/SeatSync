@@ -29,7 +29,6 @@ import {
   editDriver,
   getTripSnapshot,
 } from "../../src/trips/service.ts";
-import { createTrip } from "../../src/trips/service.ts";
 import { __setCommitPlanMidHook } from "../../src/trips/repository.ts";
 import { __setPublishBarrier, publishPreview } from "../../src/trips/preview.ts";
 import { __setCommitVersionGuardEnabled, commitPreview } from "../../src/trips/commit.ts";
@@ -66,13 +65,14 @@ afterEach(async () => {
 });
 
 async function freshTrip(): Promise<string> {
-  const res = await createTrip(pool, key(), {
-    name: "W4 Trip",
-    destinationLabel: "Student Union",
-    departAt: "2026-03-01T09:30:00+02:00",
-  });
-  expect(res.httpStatus).toBe(201);
-  return (res.body as { id: string }).id;
+  const setup = createPool(SETUP, 1);
+  try {
+    const inserted = await setup.query<{id:string}>(
+      "INSERT INTO trips(name,destination_label,depart_at) VALUES ($1,$2,$3) RETURNING id",
+      ["W4 Trip","Student Union","2026-03-01T09:30:00+02:00"],
+    );
+    return inserted.rows[0].id;
+  } finally { await setup.end(); }
 }
 
 /** Seed one North driver (2 seats) and one East passenger → 1 match at cost 7. */

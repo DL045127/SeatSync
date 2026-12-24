@@ -1,4 +1,4 @@
-import { getTripSnapshot, addDriver, addRequest, editDriver, createTrip } from "../../src/trips/service.ts";
+import { getTripSnapshot, addDriver, addRequest, editDriver } from "../../src/trips/service.ts";
 // Checkpoint B corrections (ISSUE-065 to ISSUE-068): how the service treats STORED previews that
 // are inconsistent. Each case tampers with a row in PostgreSQL, as a corrupt or hand-edited
 // database would, and asserts what a caller sees. Stored data that cannot be trusted is a
@@ -179,8 +179,11 @@ describe("ISSUE-066: a cached preview is never echoed raw and never names someon
   });
 
   test("the same check protects ZONE trips, which share the stored-hit path", async () => {
-    const zone = await createTrip(pool, key(), { name: "Z", destinationLabel: "Union", departAt: "2026-03-01T09:30:00+00:00" });
-    const tripId = (zone.body as { id: string }).id;
+    const zone = await admin.query<{id:string}>(
+      "INSERT INTO trips(name,destination_label,depart_at) VALUES ($1,$2,$3) RETURNING id",
+      ["Z","Union","2026-03-01T09:30:00+00:00"],
+    );
+    const tripId = zone.rows[0].id;
     await addDriver(pool, tripId, key(), { name: "Dana", zoneId: "north", seatCapacity: 1 });
     await addRequest(pool, tripId, key(), { name: "Pat", zoneId: "east" });
     const first = await publishPreview(pool, tripId);

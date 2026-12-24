@@ -32,6 +32,8 @@ let stub: Awaited<ReturnType<typeof startMatrixStub>>;
 
 beforeEach(async () => {
   env = useFixtureEnvironment();
+  vi.stubEnv("GROUPRIDE_EMAIL_MODE","off");
+  vi.stubEnv("GROUPRIDE_AUTH_ORIGIN","http://127.0.0.1:3100");
   await resetTestDatabase();
   pool = createPool(APP, 4);
   setupPool = createPool(SETUP, 1);
@@ -103,7 +105,8 @@ async function installWorkload(roster: Awaited<ReturnType<typeof createRoster>>,
 async function preview(tripId: string) {
   const url = `http://127.0.0.1:3100/api/trips/${tripId}/match/preview`;
   const request = new Request(url, { method: "POST",
-    headers: { host: "127.0.0.1:3100" } });
+    headers: { host: "127.0.0.1:3100", origin:"http://127.0.0.1:3100",
+      "x-groupride-protocol":"2","x-groupride-scope":"legacy" } });
   const start = performance.now();
   const response = await POST(request, { params: Promise.resolve({ tripId }) });
   const body = await response.json() as PreviewResponse["body"] & { error?: { code: string } };

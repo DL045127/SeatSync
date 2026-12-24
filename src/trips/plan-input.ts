@@ -7,11 +7,9 @@ import { toAddressRoster, tripProvider } from "./address-roster.ts";
 import * as repo from "./repository.ts";
 
 export async function readZoneRoster(client: PoolClient, tripId: string) {
-  const [drivers, requests, costs] = await Promise.all([
-    repo.listDrivers(client, tripId),
-    repo.listRequests(client, tripId),
-    repo.listZoneCosts(client),
-  ]);
+  const drivers = await repo.listDrivers(client, tripId);
+  const requests = await repo.listRequests(client, tripId);
+  const costs = await repo.listZoneCosts(client);
   return {
     drivers: drivers.map(d => ({ id: d.id, zoneId: d.zone_id as string, seatCapacity: d.seat_capacity, active: d.active })),
     passengers: requests.map(r => ({ id: r.id, zoneId: r.zone_id as string, active: r.active })),
@@ -25,10 +23,8 @@ export async function readPlanInput(client: PoolClient, trip: repo.TripRow, prev
     return { input: projectMatchInput(await readZoneRoster(client, trip.id)) };
   }
   if (preview.cost_unit !== "detour_seconds") throw new Error("Stored preview has the wrong cost unit.");
-  const [drivers, requests] = await Promise.all([
-    repo.listDrivers(client, trip.id),
-    repo.listRequests(client, trip.id),
-  ]);
+  const drivers = await repo.listDrivers(client, trip.id);
+  const requests = await repo.listRequests(client, trip.id);
   const roster = toAddressRoster(trip, drivers, requests);
   const provider = tripProvider(trip);
   const policy = routingPolicyFor(provider);

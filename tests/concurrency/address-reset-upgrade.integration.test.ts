@@ -1,4 +1,4 @@
-import { addDriver, addRequest, editRequest, getTripSnapshot, createTrip } from "../../src/trips/service.ts";
+import * as trips from "../../src/trips/service.ts";
 // L-01 (dataset generation, reset outcomes, key lifecycle) and L-02 (upgrade of
 // a W6 database) against real PostgreSQL. Each reset runs with NO app session
 // connected, so every pool is closed first.
@@ -12,12 +12,14 @@ import { createPool } from "../../src/db/pool.ts";
 import { runSetup } from "../../src/db/setup.ts";
 import { testDatabase } from "../../src/db/local-target.ts";
 import { __setTransactionCommitFaultHook } from "../../src/db/transaction.ts";
-import { commitPreview } from "../../src/trips/commit.ts";
-import { publishPlanEdit, publishPreview, publishSavedPlanPreview } from "../../src/trips/preview.ts";
+import { commitPreview as commit } from "../../src/trips/commit.ts";
+import * as previews from "../../src/trips/preview.ts";
 import {
   APP,
   SETUP,
   createAddressTrip,
+  fixtureOrganizer,
+  fixtureTripCaller,
   key,
   resetTestDatabase,
   tokenFor,
@@ -25,6 +27,22 @@ import {
   type FixtureEnv,
 } from "./helpers/address.ts";
 import { resetSelectionCounters, selectionCounters } from "../../src/locations/selection-token.ts";
+
+const createTrip=async (pool:Pool,key:string,body:unknown)=>trips.createTrip(pool,key,body,{caller:await fixtureOrganizer(pool)});
+const addDriver=async (pool:Pool,id:string,key:string,body:unknown,invite=false)=>
+  trips.addDriver(pool,id,key,body,invite,invite?{}:{caller:await fixtureTripCaller(pool,id)});
+const addRequest=async (pool:Pool,id:string,key:string,body:unknown,invite=false)=>
+  trips.addRequest(pool,id,key,body,invite,invite?{}:{caller:await fixtureTripCaller(pool,id)});
+const editRequest=async (pool:Pool,id:string,person:string,key:string,body:unknown)=>
+  trips.editRequest(pool,id,person,key,body,{caller:await fixtureTripCaller(pool,id)});
+const getTripSnapshot=async (pool:Pool,id:string)=>trips.getTripSnapshot(pool,id,await fixtureTripCaller(pool,id));
+const commitPreview=async (pool:Pool,id:string,key:string,body:unknown)=>
+  commit(pool,id,key,body,{caller:await fixtureTripCaller(pool,id)});
+const publishPreview=async (pool:Pool,id:string)=>previews.publishPreview(pool,id,undefined,await fixtureTripCaller(pool,id));
+const publishPlanEdit=async (pool:Pool,id:string,body:unknown)=>
+  previews.publishPlanEdit(pool,id,body,undefined,await fixtureTripCaller(pool,id));
+const publishSavedPlanPreview=async (pool:Pool,id:string,body:unknown)=>
+  previews.publishSavedPlanPreview(pool,id,body,undefined,await fixtureTripCaller(pool,id));
 
 let env: FixtureEnv;
 let pool: Pool | undefined;
@@ -120,17 +138,15 @@ describe("L-01 reset, generation and receipts share one commit boundary", () => 
     expect(retryCreate.httpStatus).toBe(422);
     expect((retryCreate.body as { error: { code: string } }).error.code).toBe("LOCATION_SELECTION_INVALID");
     expect((retryCreate.body as { operation: { outcome: string } }).operation.outcome).toBe("not_applied");
-    // The registration retry reaches the trip lookup first: the trip is gone, a NEW terminal 404.
-    const retryRegister = await addDriver(p, s.tripId, s.registrationKey, s.registrationBody);
-    expect(retryRegister.httpStatus).toBe(404);
-    expect((retryRegister.body as { error: { code: string } }).error.code).toBe("NOT_FOUND");
-    // Retrying each again replays its NEW receipt.
+    // A missing trip denies before the business savepoint and keeps the key unconsumed.
+    await expect(addDriver(p, s.tripId, s.registrationKey, s.registrationBody))
+      .rejects.toMatchObject({status:404,code:"NOT_FOUND"});
     const again = await createTrip(p, s.creationKey, body(s.venueToken));
     expect(again.replayed).toBe(true);
     expect(again.body).toEqual(retryCreate.body);
-    const againRegister = await addDriver(p, s.tripId, s.registrationKey, s.registrationBody);
-    expect(againRegister.replayed).toBe(true);
-    expect(againRegister.body).toEqual(retryRegister.body);
+    await expect(addDriver(p, s.tripId, s.registrationKey, s.registrationBody))
+      .rejects.toMatchObject({status:404,code:"NOT_FOUND"});
+    expect((await p.query("SELECT 1 FROM mutation_receipts WHERE request_key=$1",[s.registrationKey])).rowCount).toBe(0);
     // The old token was rejected because of the generation, which the advisory counter labels.
     expect(selectionCounters.mac_failure_claimed_generation_mismatch).toBeGreaterThanOrEqual(1);
     // And a fresh search under the new generation works.
@@ -138,7 +154,7 @@ describe("L-01 reset, generation and receipts share one commit boundary", () => 
     expect(fresh.httpStatus).toBe(201);
   }
 
-  test("a committed reset invalidates the old token and deletes receipts: new 422 and new 404", async () => {
+  test("a committed reset invalidates the old token and deletes receipts: new 422 and receipt-free 404", async () => {
     const s = await scenario();
     await quiesce();
     await runSetup(SETUP, testDatabase, "reset");
@@ -211,6 +227,7 @@ const insertDriverVia = (p: Pool, tripId: string, snapshot: string) =>
     [tripId, snapshot],
   );
 
+const DOWNGRADE_AUTH = readFileSync(path.resolve("tests/fixtures/downgrade-auth.sql"), "utf8");
 const DOWNGRADE = readFileSync(path.resolve("tests/fixtures/downgrade-address.sql"), "utf8");
 
 describe("L-02 upgrade of a W6 database", () => {
@@ -234,7 +251,9 @@ describe("L-02 upgrade of a W6 database", () => {
     const commit = await commitPreview(p, tripId, commitKey, commitBody);
     expect(commit.httpStatus).toBe(200);
     const failedKey = key();
-    const failed = await addDriver(p, "00000000-0000-4000-8000-0000000000aa", failedKey, dBody);
+    const missingRequest = "00000000-0000-4000-8000-0000000000aa";
+    const failedEdit = {baseVersion:(await getTripSnapshot(p,tripId))!.version,active:false};
+    const failed = await editRequest(p, tripId, missingRequest, failedKey, failedEdit);
     expect(failed.httpStatus).toBe(404);
 
     const before = await getTripSnapshot(p, tripId);
@@ -245,7 +264,7 @@ describe("L-02 upgrade of a W6 database", () => {
     const checksum001 = (await reader.query("SELECT checksum FROM schema_migrations WHERE name = '001_foundation.sql'")).rows[0].checksum;
 
     // Undo exactly what 002 added, then re-apply the REAL migration over the retained rows.
-    await reader.query(DOWNGRADE);
+    await reader.query(DOWNGRADE_AUTH + DOWNGRADE);
     expect((await reader.query("SELECT 1 FROM information_schema.tables WHERE table_name = 'dataset_generation'")).rowCount).toBe(0);
     await runSetup(SETUP, testDatabase, "migrate");
     setup = createPool(SETUP, 1);
@@ -257,7 +276,8 @@ describe("L-02 upgrade of a W6 database", () => {
     expect((await after.query("SELECT 1 FROM dataset_generation")).rowCount).toBe(1);
 
     // Retained rows are byte-for-byte what they were, in zone mode.
-    expect((await after.query("SELECT request_key, request_fingerprint, outcome, http_status, response_json FROM mutation_receipts ORDER BY request_key")).rows).toEqual(receiptsBefore);
+    expect((await after.query("SELECT request_key, request_fingerprint, outcome, http_status, response_json FROM mutation_receipts ORDER BY request_key")).rows)
+      .toEqual(receiptsBefore.map(row=>row.request_key===failedKey ? {...row,response_json:null}:row));
     expect((await after.query("SELECT id, trip_id, base_version, algorithm_version, optimal_result, greedy_result FROM match_previews")).rows).toEqual(previewsBefore);
     expect((await after.query("SELECT * FROM assignments ORDER BY request_id")).rows).toEqual(assignmentsBefore);
     expect((await after.query("SELECT DISTINCT location_mode FROM (SELECT location_mode FROM trips UNION ALL SELECT location_mode FROM drivers UNION ALL SELECT location_mode FROM ride_requests) t")).rows)
@@ -279,9 +299,10 @@ describe("L-02 upgrade of a W6 database", () => {
     const replayCommit = await commitPreview(p2, tripId, commitKey, commitBody);
     expect(replayCommit.replayed).toBe(true);
     expect(replayCommit.body).toEqual(commit.body);
-    const replayFailed = await addDriver(p2, "00000000-0000-4000-8000-0000000000aa", failedKey, dBody);
+    const replayFailed = await editRequest(p2, tripId, missingRequest, failedKey, failedEdit);
     expect(replayFailed.replayed).toBe(true);
     expect(replayFailed.httpStatus).toBe(404);
+    expect(replayFailed.body).toEqual({receiptRedacted:true,operation:{key:failedKey,outcome:"not_applied"}});
     const snapshot = await getTripSnapshot(p2, tripId);
     expect(snapshot).toMatchObject({
       status: "assigned",
@@ -304,17 +325,18 @@ describe("L-02 upgrade of a W6 database", () => {
     expect((staleCommit.body as { error: { code: string } }).error.code).toBe("STALE_VERSION");
   });
 
-  test("a fresh install on an EMPTY database applies migrations 001 through 014, seeds the zones and creates one generation", async () => {
+  test("a fresh install on an EMPTY database applies migrations 001 through 018, seeds the zones and creates one generation", async () => {
     const empty = await quiesce();
     // Return the disposable test database to its pre-migration, empty state.
-    await empty.query(`DROP FUNCTION public.purge_expired_trips();
+    await empty.query(`${DOWNGRADE_AUTH}
+      DROP FUNCTION public.purge_expired_trips();
       DROP TABLE assignments, match_previews, drivers, ride_requests, trips, mutation_receipts,
       zone_costs, zones, dataset_generation, schema_migrations,
       workspaces, workspace_sessions, travel_times, saved_places, saved_place_deletions, place_passes, participant_location_history CASCADE`);
     expect((await empty.query("SELECT 1 FROM information_schema.tables WHERE table_schema = 'public'")).rowCount).toBe(0);
     await runSetup(SETUP, testDatabase, "migrate"); // the same command the README tells a new installer to run
     const applied = (await empty.query<{ name: string }>("SELECT name FROM schema_migrations ORDER BY name")).rows.map((r) => r.name);
-    expect(applied).toEqual(["001_foundation.sql", "002_address_trips.sql", "003_address_driver_limit.sql", "004_trip_invites.sql", "005_guest_leave.sql", "006_reuse.sql", "007_workspace_recovery_version.sql", "008_participant_location_history.sql", "009_versioned_location_history.sql", "010_saved_place_deletions.sql", "011_guest_pass_expiry.sql", "012_manual_plan_previews.sql", "013_trip_expiry.sql", "014_trip_details.sql"]);
+    expect(applied).toEqual(["001_foundation.sql", "002_address_trips.sql", "003_address_driver_limit.sql", "004_trip_invites.sql", "005_guest_leave.sql", "006_reuse.sql", "007_workspace_recovery_version.sql", "008_participant_location_history.sql", "009_versioned_location_history.sql", "010_saved_place_deletions.sql", "011_guest_pass_expiry.sql", "012_manual_plan_previews.sql", "013_trip_expiry.sql", "014_trip_details.sql", "015_organizer_accounts.sql", "016_trip_ownership.sql", "017_validate_historical_receipts.sql", "018_guest_receipt_expiry.sql"]);
     expect((await empty.query("SELECT count(*)::int AS n FROM zones")).rows[0].n).toBe(4);
     expect((await empty.query("SELECT count(*)::int AS n FROM dataset_generation")).rows[0].n).toBe(1);
     // Reapplying is safe and keeps the generation.
@@ -403,7 +425,7 @@ describe("L-02 upgrade of a W6 database", () => {
       await reader.query("DELETE FROM drivers WHERE max_detour_minutes IS NULL");
       await runSetup(SETUP, testDatabase, "migrate");
       expect((await reader.query("SELECT name FROM schema_migrations ORDER BY name")).rows.map((r) => r.name))
-        .toEqual(["001_foundation.sql", "002_address_trips.sql", "003_address_driver_limit.sql", "004_trip_invites.sql", "005_guest_leave.sql", "006_reuse.sql", "007_workspace_recovery_version.sql", "008_participant_location_history.sql", "009_versioned_location_history.sql", "010_saved_place_deletions.sql", "011_guest_pass_expiry.sql", "012_manual_plan_previews.sql", "013_trip_expiry.sql", "014_trip_details.sql"]);
+        .toEqual(["001_foundation.sql", "002_address_trips.sql", "003_address_driver_limit.sql", "004_trip_invites.sql", "005_guest_leave.sql", "006_reuse.sql", "007_workspace_recovery_version.sql", "008_participant_location_history.sql", "009_versioned_location_history.sql", "010_saved_place_deletions.sql", "011_guest_pass_expiry.sql", "012_manual_plan_previews.sql", "013_trip_expiry.sql", "014_trip_details.sql", "015_organizer_accounts.sql", "016_trip_ownership.sql", "017_validate_historical_receipts.sql", "018_guest_receipt_expiry.sql"]);
       expect((await reader.query("SELECT count(*)::int AS n FROM drivers")).rows[0].n).toBe(1); // the valid driver survived
       const p = await reopen();
       await expect(insertDriverVia(p, tripId, snapshot)).rejects.toMatchObject({ code: "23514" });
@@ -524,7 +546,7 @@ test("SC-02/03: a pre-workspace trip preserves a pending v2 preview across upgra
   // These four rows came from the production publisher at 4602d0e with fictional catalog selections.
   const fixture = JSON.parse(readFileSync(new URL("./helpers/legacy-address-preview.json", import.meta.url), "utf8"));
   const admin = await quiesce();
-  await admin.query(`
+  await admin.query(`${DOWNGRADE_AUTH}
     ALTER TABLE match_previews DROP COLUMN selection_key,
       ADD CONSTRAINT match_previews_trip_id_base_version_algorithm_version_key
         UNIQUE (trip_id, base_version, algorithm_version);
@@ -546,7 +568,7 @@ test("SC-02/03: a pre-workspace trip preserves a pending v2 preview across upgra
     await admin.query(`INSERT INTO ${table} SELECT * FROM jsonb_populate_record(NULL::${table},$1::jsonb)`, [fixture[table]]);
   }
   await runSetup(SETUP, testDatabase, "migrate");
-  expect(await migrations()).toEqual(["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013", "014"]);
+  expect(await migrations()).toEqual(["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013", "014", "015", "016", "017", "018"]);
   expect((await admin.query("SELECT location_history_since FROM drivers WHERE trip_id=$1", [fixture.trips.id])).rows)
     .toEqual([{ location_history_since: fixture.trips.version }]);
   expect((await admin.query("SELECT location_history_since FROM ride_requests WHERE trip_id=$1", [fixture.trips.id])).rows)
