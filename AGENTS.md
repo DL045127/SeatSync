@@ -5,7 +5,9 @@ GroupRide is a local CS 378AC carpool coordination project. The workplan records
 ## Orient and resume
 
 - Read [WORKPLAN.md](WORKPLAN.md), especially its current handoff and first unfinished checkpoint. Follow the user's current scope; a documentation task does not authorize starting the application implementation.
-- Use [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for technical contracts, [PROJECT_SPEC.md](PROJECT_SPEC.md) for course requirements, [docs/EVIDENCE.md](docs/EVIDENCE.md) for results/oversight, and [README.md](README.md) for verified operation.
+- Use [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the baseline and [docs/ARCHITECTURE-v2.md](docs/ARCHITECTURE-v2.md#current-organizer-access-and-reuse) for current address and organizer behavior. [Section 14](docs/ARCHITECTURE-v2.md#14-organizer-accounts-and-trip-recovery) governs identity, receipt access, legacy recovery and rollout. Use [PROJECT_SPEC.md](PROJECT_SPEC.md) for course requirements, [docs/EVIDENCE.md](docs/EVIDENCE.md) for observations and [README.md](README.md) for operation.
+- Respect active manual sessions. The [Resend walkthrough](README.md#manual-testing-with-resend) uses the same disposable database as the regression suites. Stop the manual server before checks that reset it. Keep real mail separate from fixture datasets. Use fictional identities and local providers for automated checks. Never log private links, codes or secrets.
+- Preserve protocol 2, exact organizer origin checks, authenticated creation, explicit legacy claim, owner-scoped receipt replay and full pending-operation identity checks. Guest invite and registration credentials have separate scopes. Run the [authentication checks](README.md#organizer-accounts) when changing these contracts.
 - Inspect Git status/history and existing files before edits. Preserve unrelated changes. Checkpoints are implementation/readiness gates, not repeated permission requests; continue authorized work when prerequisites pass.
 - Keep work bounded and reviewable. Revisit a selected design when a concrete requirement, test, or measurement warrants it; record the reason and update affected checks.
 

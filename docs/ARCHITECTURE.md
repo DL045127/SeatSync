@@ -1,8 +1,10 @@
 # GroupRide — initial implementation design
 
-**Status:** Initial implementation baseline selected on 2026-11-19 at the user's request to finalize a combination of designs. This specifies what to build; it is not evidence of implemented correctness, performance, or independent human acceptance. Record actual results and subsequent decisions in [EVIDENCE.md](EVIDENCE.md). [PROJECT_SPEC.md](../PROJECT_SPEC.md) remains the course requirements reference.
+**Baseline selected 2026-11-19.** This document records the original zone design and transaction contracts. For the current application, [section 14 of the extension](ARCHITECTURE-v2.md#14-organizer-accounts-and-trip-recovery) takes precedence for identity, authorization, browser recovery and deployment. See [AUTH-4 verification](EVIDENCE.md#auth-4-integrated-verification) and the [course requirements](../PROJECT_SPEC.md).
 
 The [searchable U.S. pickups design](ARCHITECTURE-v2.md) extends this baseline with address selection, road-time estimates and versioned evidence for address-based previews. Its [current contract](ARCHITECTURE-v2.md#current-organizer-access-and-reuse) describes organizer access, address eligibility, shared-stop pricing and later proposals. [README](../README.md) describes current operation, and [EVIDENCE](EVIDENCE.md) preserves the earlier experiments with their revisions.
+
+For a local run, follow the [current startup instructions](../README.md#setup-and-demonstration). The original command and fixture tables below are historical. In particular, `npm run demo` resets demo data and does not supply a signed-in organizer.
 
 ## 1. Selected components and rationale
 
@@ -68,7 +70,7 @@ Every transaction uses one checked-out client; release it before running the mat
 
 ## 4. Database and trip state
 
-Organizers create and manage trips through private trip URLs. Creation requires an idempotency key and the normal request validation. The guest invitation and private guest registration links retain their separate scopes. The app no longer starts an organizer workspace session. Older workspace rows and trip associations remain in the database for compatibility with existing data and migrations. The [proposed organizer accounts extension](ARCHITECTURE-v2.md#14-proposed-organizer-accounts-and-trip-recovery) specifies email OTP, persistent sessions, trip ownership and legacy claiming; it is awaiting implementation. See the [current address and reuse contract](ARCHITECTURE-v2.md#current-organizer-access-and-reuse).
+New trips require a verified organizer session and an idempotency key. My Trips lists active owned trips. For an owned dashboard the URL identifies the trip and the server checks ownership. Only active unclaimed legacy trips allow access through the original private organizer link. Claiming binds the trip to one organizer. Invitation and private registration links retain separate guest scopes. The retired workspace credential grants no access. See the [authorization matrix](ARCHITECTURE-v2.md#144-http-and-authorization-matrix) and [receipt rules](ARCHITECTURE-v2.md#145-authorized-receipts-and-legacy-recovery).
 
 ### Schema contract
 

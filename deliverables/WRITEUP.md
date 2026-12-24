@@ -4,6 +4,10 @@
 
 Submit a short slide deck as a **PDF** to the Canvas **Writeup** assignment. Use the same slides to support the [live demo](DEMO-AND-CODE.md). For a pair, one partner submits and both names appear on the slides. The deck is the writeup. There is no separate written or Markdown report to submit.
 
+## Current implementation and slide scope
+
+The PDF describes the earlier application revision cited above. Organizer email sign-in, My Trips, ownership and recovery came later. For a demonstration on the current checkout, follow the [manual walkthrough](../README.md#manual-ux-walkthrough). Cite [AUTH-4 verification](../docs/EVIDENCE.md#auth-4-integrated-verification) separately if discussing those additions. Keep historical measurements attached to their recorded revisions. No new slide export or submission is implied by this update.
+
 ## Prepare the slides
 
 - [ ] Read the **Final project guide** under **Slide decks organized by topic** in the Homework section of the course site.

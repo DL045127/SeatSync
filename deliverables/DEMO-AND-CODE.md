@@ -2,6 +2,12 @@
 
 **GroupRide is a solo project by Derick Lee.** Partner registration and partner collaborator setup are inapplicable. Put Derick Lee’s full name on the demo booking.
 
+## Rehearsing the current GroupRide build
+
+Use the [offline organizer demo](../README.md#offline-organizer-demo) for a self-contained rehearsal. Sign in with a fictional email, create a trip, open the invite in a separate browser profile and [test guest withdrawal](../README.md#manually-test-guest-registration-and-departure). Save and reload the plan before changing availability. Keep the mailbox file and private registration URLs off the projector.
+
+The [Austin scenario](../README.md#rehearse-the-live-austin-presentation) needs live routing credentials and a confirmed budget. The local fixture can demonstrate shared-stop pricing without external calls. The [AUTH-4 results](../docs/EVIDENCE.md#auth-4-integrated-verification) cover local operation. Check [release gates](../WORKPLAN.md#release-gates) for pending human and course actions.
+
 ## Project and team
 
 - Choose a project you care about and would enjoy demonstrating. Scope it for about two weeks of building and testing.

@@ -2,14 +2,16 @@
 
 Carpool coordination for organization events: create a trip, register drivers and passengers, preview assignments, commit them, and recover when availability changes.
 
-**GroupRide runs on Node 26.14.0.** The migration passed a clean install, production build, readiness checks, matching, PostgreSQL integration and 54 Chromium workflows. The earlier W6 zone release has its own acceptance record. Student review and course submissions remain open. [Node 26 results](docs/EVIDENCE.md#node-26-runtime-migration) · [W6 results](docs/EVIDENCE.md#w6-completion-review) · [Current handoff](WORKPLAN.md)
+**Local release verified on Node 26.14.0.** AUTH-4 passed for the direct loopback pilot through `163e73d`, recorded at `1ee6806`. Organizers sign in by email. Guests use an invitation without signing in. Public hosting and independent student review remain open. [Release evidence](docs/EVIDENCE.md#auth-4-integrated-verification) · [Current handoff](WORKPLAN.md#current-handoff--update-at-every-stopping-point)
+
+[Manual UX walkthrough](#manual-ux-walkthrough) · [Offline demo](#offline-organizer-demo) · [Resend session](#manual-testing-with-resend) · [Automated tests](#automated-tests) · [Cutover rehearsal](#organizer-accounts)
 
 ## Documentation
 
 - [Workplan and current handoff](WORKPLAN.md): start here for the next task, implementation checkpoints, release gates, and progress tracking.
 - [Agent instructions](AGENTS.md): repository conventions, verification, evidence, and handoff requirements for coding agents.
 - [Selected initial architecture](docs/ARCHITECTURE.md): component choices, contracts, alternatives and tradeoffs, acceptance checks, comparison experiments, and implementation roadmap.
-- [Address architecture](docs/ARCHITECTURE-v2.md) covers the shipped address workflow, trip-local routing reuse and shared-pickup pricing, as well as the whole-route proposal.
+- [Address and account architecture](docs/ARCHITECTURE-v2.md) covers the shipped address workflow, trip-local routing reuse and shared-pickup pricing and organizer authentication, as well as the whole-route proposal.
 - [Project evidence](docs/EVIDENCE.md): validation results, agent and human work records, design decisions, the debugging case and attribution.
 - [Course specification](PROJECT_SPEC.md): supplied requirements and final acceptance checklist.
 
@@ -17,47 +19,140 @@ GroupRide uses Next.js and PostgreSQL with explicit SQL transactions. Automatic 
 
 ## Setup and demonstration
 
-Use Node `26.14.0` (see `.node-version`), npm, and a running Docker engine with Compose. In a new terminal, run `node --version` to confirm Node 26. On a Mac where Homebrew already provides the default `node`, use `brew upgrade node` to update an older installation. Copy `.env.example` to `.env` if the file does not exist. The checked-in credentials are for disposable local demo and test databases on port 55432.
+### Choose a database first
 
-From a fresh checkout, install the locked dependencies before running the setup and matching checks:
+| Goal | Database | Data lifetime |
+|---|---|---|
+| Develop, rehearse offline or keep existing demo trips | `groupride_demo` | Normal launches preserve active trips. Both `npm run demo` and `npm run demo:reset` erase this database. |
+| Reproduce the local Resend session | `groupride_test` | Disposable. Stop automated checks first. A later test run can erase accounts, sessions and trips. |
+| Run regression suites | `groupride_test` | Stop manual testing first. Run suites serially. |
+
+Never point these commands at a shared or production database. Fixture mail and SMTP each bind their own dataset to a mail mode and key fingerprints. Do not change modes or generate replacement keys on a bound dataset. Use the original settings or a separate disposable dataset. Address fixtures are independent of the email mode.
+
+### First checkout
+
+Use Node 26.14.0 (`.node-version`), npm and Docker Compose. Run from the repository root in a POSIX shell. Stop any local app before replacing dependencies, migrating or rebuilding. Keep existing environment files. The example credentials are for the local Compose service on port 55432.
 
 ```sh
+node --version
+test -f .env || cp .env.example .env
 npm ci
-npm run test:setup
-npm run test:matching
 docker compose config --quiet
+docker compose up -d --wait db
 ```
 
-For a clean rehearsal with disposable demo and test data, continue with the commands below. To test invitations on an existing database and keep your trips, use the [manual guest walkthrough](#manually-test-guest-registration-and-departure).
+Migrate only the selected target while its app is stopped. `npm run db:migrate` selects demo. `npm run db:migrate -- test` selects test. Both apply migrations through 018 and check the dataset. Back up valued data first. Setup scripts read `.env`. Next.js also reads `.env.local`. An existing checkout may need the new auth variables even when database URLs are already present.
+
+If you already have a running manual session, go straight to the [walkthrough](#manual-ux-walkthrough). Do not run migration, setup or reset commands while using that session.
+
+### Local development
+
+For work on the signed-out UI, guest links or an existing legacy trip, use these commands with the demo database. The explicit environment overrides keep this run offline. The example's default mail mode, `off`, disables new email sign-ins. Follow the next section to create trips.
 
 ```sh
-docker compose up -d --wait db
 npm run db:migrate
-npm run demo:reset
-npm run test:database
+GROUPRIDE_EMAIL_MODE=off GROUPRIDE_AUTH_ORIGIN=http://127.0.0.1:3000 GROUPRIDE_ADDRESS_PROVIDER=fixture npm run dev
+```
+
+### Offline organizer demo
+
+Use a fresh or fixture-bound **demo** dataset. Keep its original keys if previously configured. For a fresh demo, generate two independent keys once in the ignored local directory. The command refuses to overwrite the file.
+
+```sh
+mkdir -p .groupride-local
+node --input-type=module <<'NODE'
+import { randomBytes } from "node:crypto";
+import { writeFileSync } from "node:fs";
+const keys = ["AUTH", "RATE"].map(name =>
+  "GROUPRIDE_" + name + "_HMAC_KEY=" + randomBytes(32).toString("base64url"));
+writeFileSync(".groupride-local/manual-demo-keys.env", keys.join("\n") + "\n",
+  { mode: 0o600, flag: "wx" });
+NODE
+```
+
+For each launch, use the following block with the generated demo keys. Keep the terminal open. Use Ctrl+C to stop the app. No reset is needed.
+
+```sh
+npm run db:migrate && npm run build && (
+  set -a
+  . ./.groupride-local/manual-demo-keys.env || exit 1
+  set +a
+  GROUPRIDE_AUTH_KEY_VERSION=1 GROUPRIDE_RATE_KEY_VERSION=1 \
+  GROUPRIDE_AUTH_ORIGIN=http://127.0.0.1:3000 GROUPRIDE_EMAIL_MODE=fixture \
+  GROUPRIDE_AUTH_FIXTURE_LOCAL=1 GROUPRIDE_ADDRESS_PROVIDER=fixture npm start
+)
+```
+
+Open [sign-in](http://127.0.0.1:3000/sign-in), enter `organizer@example.test` and choose **Email a code**. In a second terminal, read the file matching the request label in `.groupride-local/demo-auth-mail/` (or under your configured `GROUPRIDE_LOCAL_DIR`). For example, replace `LABEL` in `cat .groupride-local/demo-auth-mail/LABEL.json`. Enter all six digits in the same browser and select **Verify code**. Keep the code private.
+
+### Manual testing with Resend
+
+This reproduces the local UX session on **groupride_test** with real email and fictional locations. The earlier live verification used the Resend account's authorized inbox. For this checkout reuse `.groupride-local/manual-test-keys.env` and the ignored `.env.local` entry `RESEND_API_KEY`. On a fresh, unbound test database generate the test key file once using the generator above with `manual-test-keys.env` as its filename. Never reuse demo keys. Do not run this against a fixture-bound database.
+
+Stop the previous app first. The launcher maps the test URL and Resend settings into the child process without changing the demo configuration. Requesting a code in the UI sends a real message. Use only the authorized inbox with the onboarding sender.
+
+```sh
+npm run db:migrate -- test && npm run build && \
+node --env-file=.env --env-file=.env.local --env-file=.groupride-local/manual-test-keys.env --input-type=module <<'NODE'
+import { spawn } from "node:child_process";
+const { TEST_DATABASE_URL, RESEND_API_KEY } = process.env;
+if (!TEST_DATABASE_URL || !RESEND_API_KEY) throw new Error("Missing test URL or Resend key");
+const env = {
+  ...process.env, DATABASE_URL: TEST_DATABASE_URL, GROUPRIDE_USE_TEST_DATABASE: "1",
+  GROUPRIDE_ADDRESS_PROVIDER: "fixture", GROUPRIDE_EMAIL_MODE: "smtp",
+  GROUPRIDE_AUTH_ORIGIN: "http://127.0.0.1:3000",
+  GROUPRIDE_AUTH_KEY_VERSION: "1", GROUPRIDE_RATE_KEY_VERSION: "1",
+  GROUPRIDE_SMTP_FROM: "onboarding@resend.dev", GROUPRIDE_SMTP_HOST: "smtp.resend.com",
+  GROUPRIDE_SMTP_PORT: "465", GROUPRIDE_SMTP_TLS: "implicit",
+  GROUPRIDE_SMTP_USER: "resend", GROUPRIDE_SMTP_PASSWORD: RESEND_API_KEY
+};
+const server = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start",
+  "--hostname", "127.0.0.1", "--port", "3000"], { env, stdio: "inherit" });
+server.on("exit", code => { process.exitCode = code ?? 1; });
+NODE
+```
+
+Open [sign-in](http://127.0.0.1:3000/sign-in) and use your own authorized inbox. Check the request label before entering the code. To check readiness without sending mail, run `curl -i http://127.0.0.1:3000/api/health`. Expect HTTP 200, status `ready` and `X-GroupRide-Address-Provider: fixture`. Health alone does not verify mail delivery.
+
+### Manual UX walkthrough
+
+1. Sign in using one of the two launch modes above. Open **My Trips**, then **Create trip**. Choose a future departure and confirm the time zone.
+2. For a simple first run, use **Zones** and follow the [guest and departure walkthrough](#manually-test-guest-registration-and-departure). For **Addresses**, use Event Hall, Driver Start Delta and Pickup Alpha as in the [fixture example](#address-trips-with-the-offline-fixture-checkpoint-a-verified).
+3. Copy the invite into a separate private browser window on this computer. Confirm a guest can join without organizer access. Keep the private registration link separate from the shared invite.
+4. Preview, edit if desired, save and reload. Reopen the trip from **My Trips**. Check the guest’s assignment, then withdraw the guest and verify that the old plan clears. Rematch.
+5. Sign out and sign back in. Confirm your active trip returns. Try Back and Forward and a narrow phone viewport. Record confusing steps without including email codes, personal addresses or private links.
+
+### Automated tests
+
+Stop all GroupRide servers first, including the manual Resend session. These commands use the disposable **test** database and can replace its contents. Run one at a time and stop on failure. The production browser suite uses port 3100, readiness uses 3102 and the auth probe uses 3103. Install Chromium once per Playwright installation.
+
+```sh
+npx playwright install chromium
+npm run db:migrate -- test
+npm run test:setup
 npm run lint
 npm run typecheck
+npm run test:unit
+npm run test:matching
+npm run test:database
+npm run test:concurrency
 npm run build
+npm run test:auth-http
 npm run test:readiness
+npm run test:e2e
 ```
 
-`npm run test:readiness` launches production and development servers on loopback port 3102. It uses the designated disposable test database. Expect a working landing page and HTTP 200 readiness in production, HTTP 503 `DATASET_MISMATCH` after one cost changes, and HTTP 200 readiness in development after an offline reset. The check clears the test database and seeds a fresh starter trip. Stop any app using the test database first. If interrupted during the drift check, stop its app process and use `npm run demo:reset -- test` to restore the test fixture.
-
-Stop any app using `groupride_test`, then run `npm run test:unit` and `npm run test:concurrency -- --reporter=verbose`. The concurrency suite uses the two test URLs in `.env` and resets the designated test database before each case. It covers shared transaction and receipt behavior, routing races, and a guest registration that invalidates a competing organizer save. [Concurrency verification](docs/EVIDENCE.md#regression-audit-follow-up)
-
-The W3 preview/commit cases are part of `npm run test:concurrency`. Install Chromium once with `npx playwright install chromium`. With the designated test database free, run `npm run test:e2e` for zone, address and guest browser regressions with a verified fictional organizer. The runner migrates and resets the test database before starting its production server. Run `npm run test:auth-http` after building for the authentication, authorization and pending-request recovery probe. Reducer ordering (U-01, U-04) is covered by `npm run test:unit`.
+The [AUTH-4 record](docs/EVIDENCE.md#auth-4-integrated-verification) covers two setup checks, 502 unit tests, 80 matching tests, one database check, 358 concurrency-suite cases and 63 Chromium cases. Readiness checks production 200, intentional dataset drift 503 and development 200 after reset. The browser suite builds and resets its own test server. The auth probe uses a local mailbox. See [organizer accounts](#organizer-accounts) for isolated upgrade and rollback verification.
 
 For W5 evaluation, `npm run eval:matching` runs the exact-size classes and 100 oracle seeds. On the dense 20-driver, 50-passenger fixture it checks each measured plan against the expected 50 matches at cost 113. The output in `eval/d1-matching.json` retains 100 timings per solver in acquisition order under `maxBoundTiming`. The median and p95 are the 50th and 95th values after sorting each array. With the designated `groupride_test` database free, `npm run eval:concurrency` runs D-2. After `npm run build`, `npm run eval:responsiveness` starts the production server on port 3100 and writes `eval/p01-responsiveness.json`. Both database experiments reset `groupride_test`. P-01 verifies the persisted 20-driver/50-passenger roster before timing, ends the measured window the instant the preview load finishes (classifying competing requests by start time against that boundary), requires 100 distinct freshly-computed previews each with a finite matcher duration, and records competing GET/PATCH latency, matcher duration, cache hits and event-loop delay. The `roster`, `duplicate`, `preview`, and `edits` values of `P01_NEGATIVE_CONTROL` each produce a failing run and write `eval/p01-control.json`. Observed on this host (Node 24, commit `8f3187a`): D-1 oracle 100/100, solver p95 ≈ 1.8 ms; D-2 both variants `STALE_VERSION` with the full blocking interval; P-01 roster `20d/50p`, 100 fresh previews, competing under-load p95 ≈ 12 ms, increase ≈ 2 ms.
 
-To open the app against your demo database, run `npm start` after building or use `npm run dev`, then visit `http://127.0.0.1:3000`.
-
-`npm run demo:reset` replaces all data in the designated demo database and prints its new starter trip ID. Stop the app before running it and wait for reset to finish before restarting. A startup read overlapping reset may briefly report `DATASET_MISMATCH` (ISSUE-004). `npm run test:database` replaces data only in the designated test database. Both databases are bootstrapped on first start with an empty Compose volume. For a clean rehearsal, use a fresh Compose project with port 55432 available.
+If readiness stops with deliberate dataset drift, first stop its test server. Only if you intend to replace all disposable test data, use `npm run demo:reset -- test`. Omitting `-- test` selects the demo database.
 
 ### Organizer accounts
 
-The browser supports email sign-in, My Trips, authenticated creation, and explicit ownership claim from an unclaimed private organizer link. Guest invitations remain account-free. Stop the app and run `npm run db:migrate` to apply migrations through 018 without resetting existing data. Set `GROUPRIDE_AUTH_ORIGIN` to the configured listening origin. Off mode preserves valid sessions and legacy/guest access while disabling email sign-in. [Organizer account contract](docs/ARCHITECTURE-v2.md#14-proposed-organizer-accounts-and-trip-recovery)
+Organizer accounts support email sign-in, My Trips and explicit claiming of active legacy trips. Invitations remain account-free. Use the [migration command for your chosen database](#first-checkout) before starting the app. Set `GROUPRIDE_AUTH_ORIGIN` to the exact listening origin. Mail mode `off` preserves valid sessions and legacy or guest access while disabling email sign-in. [Organizer account contract](docs/ARCHITECTURE-v2.md#14-organizer-accounts-and-trip-recovery)
 
-For an offline sign-in walkthrough, use the fictional fixture mail mode on the direct HTTP loopback listener. Set `GROUPRIDE_EMAIL_MODE=fixture`, `GROUPRIDE_AUTH_FIXTURE_LOCAL=1`, key versions of `1` and distinct random 32-byte base64url HMAC keys as listed in `.env.example`. Open **Organizer sign-in**, enter an `example.test` address, and read the code from the owner-only `demo-auth-mail` directory under `GROUPRIDE_LOCAL_DIR` (default `.groupride-local`). The code and request label are in the matching JSON file. Use a separate dataset for SMTP mode.
+Use the [offline organizer demo](#offline-organizer-demo) for a fictional identity or the [Resend walkthrough](#manual-testing-with-resend) for a real inbox. Each mode needs its own dataset.
 
 Verified offline checks on the designated test database:
 ```sh
@@ -79,7 +174,7 @@ The script requires Docker and the pre-auth Git revision `72e9373` locally. It u
 
 For cutover, stop all writers and automatic restarts, drain connections and retain a matching backup and application revision. Verify migration checksums, replacement credentials, protocol 2 access, guest invitations and owner recovery before admitting writes. Restore the matched backup and prior version only before accepting writes. After that point keep maintenance active and repair forward with an ownership-aware version. See the [rollout contract](docs/ARCHITECTURE-v2.md#operating-limits-and-rollout).
 
-The local listener shares a source limit across users. Forwarded headers cannot grant separate allowances. Anyone controlling the mailbox can regain access. Keep fixture identities separate from real mail and restrict access to local audit output. The pilot retention limit is seven days.
+The local listener shares a source limit across users. Allow 60 seconds between requests for the same mailbox. Request a new code only if needed. Forwarded headers cannot grant separate allowances. Anyone controlling the mailbox can regain access. Keep fixture identities separate from real mail and restrict access to local audit output. The pilot retention limit is seven days.
 
 ### Create and reopen a trip
 
@@ -91,30 +186,24 @@ New trips expire 24 hours after departure. If the departure has already passed a
 
 At expiry, the organizer and invite links stop serving trip data. The running app sweeps expired trips at startup and about once a minute. It deletes the roster, locations, previews, routing evidence and saved assignments. Same-key retries receive an expiry response. An optional remembered pickup has its own retention period, and any separately managed backups follow their own policy. Apply `npm run db:migrate` to the existing local database before starting this build.
 
-Authenticated API callers can post directly to `/api/trips` with an `Idempotency-Key` UUID and the protocol, organizer and session headers. If creation's outcome is uncertain, retry with the original key and body under the same organizer account. [Request contract](docs/ARCHITECTURE-v2.md#14-proposed-organizer-accounts-and-trip-recovery)
+Authenticated API callers can post directly to `/api/trips` with an `Idempotency-Key` UUID and the protocol, organizer and session headers. If creation's outcome is uncertain, retry with the original key and body under the same organizer account. [Request contract](docs/ARCHITECTURE-v2.md#14-organizer-accounts-and-trip-recovery)
 
 ### Share a trip invitation
 
-Run `npm run db:migrate` before starting an updated build against an existing local database. On the trip dashboard select **Copy invite link** and share that link with participants. Guests open it, choose **Passenger** or **Driver**, and submit their details. A driver also enters available seats and, for an address trip, a detour limit per passenger. The limit is the maximum estimated extra drive to pick up that rider on the way to the venue. The visible organizer dashboard polls every two seconds when idle and checks again when the tab becomes visible. A newer matching version updates the roster and clears an older draft. [Polling and version guards](docs/ARCHITECTURE.md#5-public-api-request-identity-and-browser-state)
+On the dashboard of an active trip, select **Copy invite link** and share that link with participants. Guests open it, choose **Passenger** or **Driver**, and submit their details. A driver also enters available seats and, for an address trip, a detour limit per passenger. The limit is the maximum estimated extra drive to pick up that rider on the way to the venue. The visible organizer dashboard polls every two seconds when idle and checks again when the tab becomes visible. A newer matching version updates the roster and clears an older draft. [Polling and version guards](docs/ARCHITECTURE.md#5-public-api-request-identity-and-browser-state)
 
 After registering through an invite, save the **Private registration link** on the confirmation screen. Open that link to check whether you are waiting for a plan, assigned, or have already left. Click **Leave trip** to remove your own active registration. Guests who joined before this link was added can ask the organizer to remove them.
 
 If you switch links before the registration confirmation appears, return to the shared invite in the same tab and click **Retry registration** to recover your confirmation and private link.
 
-Keep the organizer dashboard URL private. The invite link shows trip details and accepts registrations from anyone holding it. The local server URL is reachable only on the host machine. To share across devices, serve GroupRide at a reachable HTTPS origin, configure `GROUPRIDE_TRUSTED_ORIGINS` for that origin, and open the organizer dashboard at that address before copying its invite link. The trip snapshot checks the destination host before reading the roster. A deployment with personal pickups needs the shared-deployment access and retention controls. [Address privacy contract](docs/ARCHITECTURE-v2.md#7-privacy-and-operations)
+Keep dashboard and private registration links confidential. Anyone with the shared invitation can register. Use a separate browser profile on the same machine for the guest experience. Enabled email modes require direct HTTP loopback. Adding a trusted origin alone cannot enable remote sign-in. Review [operating limits and rollout](docs/ARCHITECTURE-v2.md#operating-limits-and-rollout) before shared hosting.
 
 ### Manually test guest registration and departure
 
-With the dependencies and `.env` from setup in place, stop any running GroupRide server and start the app against the local demo database. These commands preserve existing trips.
+Use the running [offline organizer demo](#offline-organizer-demo) or [Resend session](#manual-testing-with-resend). Stay on the same database throughout.
 
-```sh
-docker compose up -d --wait db
-npm run db:migrate
-npm run dev
-```
-
-1. **Organizer:** Open `http://127.0.0.1:3000`. Create a **Zones** trip with a name, destination and departure. Keep the dashboard open and select **Copy invite link**.
-2. **Guests:** Open the shared invite in two other tabs. Join as driver Dana with one seat in `north`, and as passenger Alex in `east`. Save each guest’s **Private registration link**. The shared invite should still show **Join this trip** when reopened.
+1. **Organizer** — Sign in at [GroupRide](http://127.0.0.1:3000/sign-in). Create a **Zones** trip with a name, destination and future departure. Keep the dashboard open and select **Copy invite link**.
+2. **Guests:** Open the shared invite in separate guest browser profiles. Join as driver Dana with one seat in `north`, and as passenger Alex in `east`. Save each guest’s **Private registration link**. The shared invite should still show **Join this trip** when reopened.
 3. **Organizer:** Bring the dashboard into view. Both names should appear automatically. Select **Preview**, then **Save plan**. Reopen each private link. Dana should see one assigned passenger and Alex should see a saved ride assignment.
 4. **Passenger:** On Alex’s private link, click **Leave trip** and confirm. Switch back to the organizer dashboard without reloading. Within a polling interval (about two seconds), Alex should disappear, Dana should remain, and the status should read **Needs a new plan**. Reopen Alex’s saved link to see **You left the trip**.
 5. **Driver:** Reopen Dana’s private link. It should now say **Awaiting a saved plan from the organizer**. Leave and confirm. The visible organizer dashboard should show **No active drivers** and **No active passengers**.
@@ -123,35 +212,21 @@ If a departure reply is interrupted, reopen that guest’s private link in the s
 
 ### Run the invitation demo
 
-Use Node 26. With the database running, start a production app in one terminal. If a development server is already using port 3000, stop it first.
+Follow the [manual guest walkthrough](#manually-test-guest-registration-and-departure) for a visible demo. For automation, stop the manual app and run `npm run test:e2e` on the disposable test database. The suite includes verified organizer sign-in and account-free guest sessions.
 
-```sh
-npm run build
-GROUPRIDE_ADDRESS_PROVIDER=fixture npm start
-```
-
-Leave the app running and start the walkthrough in a second terminal:
-
-```sh
-npm run demo:invites
-```
-
-If Chromium is missing, install it once with `npx playwright install chromium`. Use `npm run demo:invites -- --headed` to watch the browser. The script brings the saved plan to the front and waits for Enter when run from a terminal. Add `--port 3001` if GroupRide is listening on a different local port.
-
-The script creates one address trip at the fictional Event Hall and opens the real invitation link in five separate guest sessions. It simulates delivery in the browser instead of sending email or text messages. It previews, saves, and reloads a plan with two drivers, three passengers, and two matches with a total estimated pickup detour of 1 minute 22 seconds. It prints both the private organizer URL and guest link. Each run creates one additional trip and preserves existing trips. The script checks that fixture mode is active before searching. It uses zero Geoapify credits.
+**Known limitation (ISSUE-207).** The older `npm run demo:invites` opens a fresh browser and expects trip creation before signing in. The `npm run test:demo` configuration also lacks the current organizer fixture setup. Neither is a verified launch path for this release. [Tracking](WORKPLAN.md#bugs-and-open-issues)
 
 ### Address trips with the offline fixture (checkpoint A, verified)
 
-Address trips let an organizer search for a venue, driver start addresses and passenger pickup addresses, then preview, save and reload a plan whose costs are estimated extra driving time. Fixture mode runs entirely offline against a shipped catalog of **fictional** places and driving times ([data/fixture-places.json](data/fixture-places.json)): no account, API key, network or geocoder. Checkpoint C exercises the routing adapter on loopback. Checkpoint D tested live search and routing in Austin and Seattle.
+The address fixture uses a [fictional catalog](data/fixture-places.json) and local driving times. It needs no Geoapify credentials. Organizer sign-in still applies. Only the fixture email mode keeps both sign-in and address search offline.
 
-1. Follow the standard setup above. No copied secret and no provider credentials are needed.
-2. Upgrade an existing database with `npm run db:migrate` (add `-- test` for the test database). It is additive: saved zone trips, plans, previews and receipts are unchanged. `npm run demo:reset` and `npm run demo` also apply it first.
-3. Select the provider in the server environment, for example `GROUPRIDE_ADDRESS_PROVIDER=fixture npm run demo`, or set `GROUPRIDE_ADDRESS_PROVIDER=fixture` in `.env` (see `.env.example`). The default is `off`: zone trips work as before, and address search reports that it is disabled.
-4. In the browser choose **Trip type → Addresses**, search for `event hall`, and select a result with the keyboard (arrow keys, Enter). Then register a driver and a passenger on the trip page, preview, save and reload. Results labelled “street only” or “city” are shown but cannot be chosen.
+1. Start an [offline demo](#offline-organizer-demo) or [Resend session](#manual-testing-with-resend) and sign in.
+2. Choose **Create trip** and **Trip type → Addresses**. Search for `event hall`, use the arrow keys to choose a result and press Enter.
+3. Confirm the departure, create the trip and register participants. Preview, save and reload.
 
-Browser writes are accepted only from the app's own loopback origin on its listening port (`http://127.0.0.1:<port>` or `http://localhost:<port>`); a foreign origin gets 403. If you reach the app through another host name or a port mapping, set `GROUPRIDE_TRUSTED_ORIGINS` to the full origin (see `.env.example`). Scripts and `curl` send no `Origin` header and are unaffected.
+Use the exact configured origin. Organizer writes require a matching Origin, protocol 2 and the applicable identity headers. Direct API callers also need the session cookie for owned trips. See the [authorization matrix](docs/ARCHITECTURE-v2.md#144-http-and-authorization-matrix).
 
-The first search creates an owner-only (`0700`/`0600`) signing secret at `.groupride-local/<demo|test>/fixture-signing.key`, which Git ignores. Starting the server or running `next build` creates nothing. A guarded reset (`npm run demo:reset`) replaces the database’s dataset generation in the same transaction as the data, which invalidates every earlier search result, and never rewrites the secret. Deleting the secret invalidates earlier search results too; search again.
+The first search creates an owner-only (`0700`/`0600`) signing secret at `.groupride-local/<demo|test>/fixture-signing.key`, which Git ignores. Starting the server or running `next build` does not create that signing key. A guarded reset (`npm run demo:reset`) replaces the database’s dataset generation in the same transaction as the data, which invalidates every earlier search result, and never rewrites the secret. Deleting the secret invalidates earlier search results too; search again.
 
 For a checkable example, create a trip to *Event Hall*, add a two-seat driver at *Driver Start Delta*, and register two passengers at *Pickup Alpha*. The detour is Delta→Alpha 403 s + Alpha→Hall 346 s − Delta→Hall 519 s = **230 s**, shown as “3 min 50 s”. The preview and saved plan show **Sum of pickup-stop detours**. The total counts one detour per driver and distinct pickup coordinate served, so both passengers share a single 230-second charge in this example. Zone trips report synthetic zone costs. [Shared-stop browser check](tests/e2e/address.spec.ts#L232-L269)
 
@@ -177,7 +252,7 @@ If Geoapify rejects a live request with HTTP 429, GroupRide pauses live autocomp
 
 #### Rehearse the live Austin presentation
 
-Start the local app in Geoapify mode after applying migrations. Create an address trip to the Long Center, **701 W Riverside Dr, Austin, TX 78704**. Share the invite and register this roster. All addresses are in Austin, TX.
+After confirming the live budget and secrets above, use the organizer launch for your dataset with `GROUPRIDE_ADDRESS_PROVIDER` changed from `fixture` to `geoapify`. Sign in. Create an address trip to the Long Center, **701 W Riverside Dr, Austin, TX 78704**. Share the invite and register this roster. All addresses are in Austin, TX.
 
 | Person | Role | Address |
 | --- | --- | --- |
@@ -193,18 +268,11 @@ Lower Eli’s per-passenger detour limit to four minutes and preview again. Sam�
 
 After those cases, optionally register John as a driver with two seats and a 15-minute limit at Perry-Castañeda Library, **101 E 21st St**, and Jill as a passenger at Austin Central Library, **710 W Cesar Chavez St**. Preview the updated roster and discuss the assignments and estimates it returns. The 7 min 20 s result above applies to the original roster.
 
-The earlier Austin and Seattle pilot records live in the original demo database. If that database is still intact, start the production server with `GROUPRIDE_ADDRESS_PROVIDER=off npm start` and open the trip URLs from the pilot evidence. A demo reset removes those trips. [Live pilot evidence](docs/EVIDENCE.md#austin-and-seattle-live-pilot)
+The Austin and Seattle pilots used the original demo database. If those trips still exist, open their original private organizer links under the matching access rules. Existing owned trips require the owner’s session. A demo reset removes those trips. [Live pilot evidence](docs/EVIDENCE.md#austin-and-seattle-live-pilot)
 
 ## Demonstration (W3 workflow)
 
-With the database running and the app stopped, build then start the demo:
-
-```sh
-npm run build
-npm run demo
-```
-
-`npm run demo` resets the demo database, prints a fresh starter trip ID, and starts the production server on `http://127.0.0.1:3000`. The WF-4 directional-cost walk-through:
+Start the [offline organizer demo](#offline-organizer-demo) and sign in. This walkthrough needs no reset. The historical `npm run demo` command resets the demo database before it launches the production server. It does not configure email sign-in.
 
 1. Open `http://127.0.0.1:3000` and create a trip with a name and destination. Under **Departure**, choose a date, time, and time zone. The form converts your selection to UTC. You land on `/trips/<id>`.
 2. Under **Register participants**, add a driver in zone `north` with 1 seat, then a passenger in zone `east`.
@@ -216,7 +284,7 @@ npm run demo
 
 ### Edit plan assignments
 
-For an existing local database, stop the app and run `npm run db:migrate -- demo` before starting a build with manual plan editing. The migration preserves saved plans and registrations.
+Use the signed-in dashboard on your selected, migrated dataset. The [startup guide](#first-checkout) covers both targets.
 
 Click **Preview** to start with a fresh match, or **Edit saved plan** to open the saved arrangement in Preview. Drag a passenger row onto a driver card or **Unassigned**, or select the passenger and click the destination. Tab and Enter also work. Each move recalculates the preview’s pickup costs. Review the result and select **Save plan** to replace the saved plan. The saved section shows **Manually edited** or **Automatically generated**. Opening and saving a draft without moving anyone preserves its label.
 
@@ -224,20 +292,20 @@ Use the on/off switches on the rows under **Drivers** and **Passengers** to choo
 
 **Cancel** and **Withdraw** remove inactive participants from the dashboard roster. Their registrations remain in the database and are excluded from matching.
 
-To rehearse the three automated workflow scenarios against this running demo, run `npm run test:demo` in a second terminal. Chromium creates trips in the local demo database on port 3000 and exercises save/reload, rematch, and stale save. Stop the demo server when finished.
+For the automated workflow scenarios, use the [current test suite](#automated-tests) after stopping the manual app.
 
-To check concurrent saves, open the same organizer URL in two browser profiles and preview in both. Save in one profile. When the other dashboard refreshes, its old preview disappears. If its save reaches the server before that refresh, the server rejects the outdated preview and the page asks you to review the refreshed trip.
+To check concurrent saves, sign in as the same organizer in two browser profiles and open the same dashboard. Preview in both and save in one. The other dashboard clears its preview on refresh. If its stale save arrives before refresh, the server rejects it and the page asks for a review.
 
 ## Reproduce the historical offline reuse measurements
 
-Use Node 26, the local Compose database, the test URLs from `.env` and Playwright Chromium. Prepare the designated test database with `npm run db:migrate -- test`. Build the current app with `npm run build`.
+These measurements predate organizer accounts. The commands below identify the original probes. Use the [recorded inputs and revisions](docs/EVIDENCE.md#reuse-0-measurement-checkpoint) to interpret their results. The historical search probe opens a fresh browser and immediately uses the now-protected creation form. It needs a sign-in step before it can run on this release (ISSUE-207). For current search checks use the [loopback tests](#address-preview-checks-on-loopback-checkpoint-c).
 
 ```sh
 node --import tsx scripts/eval-reuse-search.ts
 node --import tsx scripts/eval-reuse-db.ts
 ```
 
-The browser probe starts a local production app and a counting autocomplete provider. The database probe measures the earlier workspace reuse design in an isolated schema. That design’s organizer workspaces and cross-trip driving-time reuse have been retired. The historical REUSE-4 decision deferred a separate autocomplete cache. [Decision and verification](docs/EVIDENCE.md#reuse-4-autocomplete-cache-decision) The database probe creates and drops that schema in the test database. Both scripts print JSON with the observed results. [Inputs, results and limitations](docs/EVIDENCE.md#reuse-0-measurement-checkpoint)
+The original browser probe used a local production app and a counting autocomplete provider. The database probe measures the earlier workspace reuse design in an isolated schema. That design’s organizer workspaces and cross-trip driving-time reuse have been retired. The historical REUSE-4 decision deferred a separate autocomplete cache. [Decision and verification](docs/EVIDENCE.md#reuse-4-autocomplete-cache-decision) The database probe creates and drops that schema in the test database. Both scripts print JSON with the observed results. [Inputs, results and limitations](docs/EVIDENCE.md#reuse-0-measurement-checkpoint)
 
 ### Verify driving-time reuse within a trip
 
@@ -247,7 +315,7 @@ Run `npm run test:concurrency -- address-reuse geoapify address-reset-upgrade` w
 
 ### Try guest pickup reuse
 
-On an existing demo database, stop the app and apply the current migrations before trying guest pickup reuse.
+Start an [offline organizer demo](#offline-organizer-demo) and create two address trips. Keep the organizer dashboard separate from the guest browser.
 
 In fixture mode, open an address trip invite in a separate browser profile. Join as a passenger at Pickup Alpha and check **Remember this address on this device**. Open another address invite in the same profile and choose **Use remembered pickup** to select Pickup Alpha without autocomplete. A successful use renews the 180-day inactivity period. The browser hides expired pickups when the invite opens or an open tab reaches expiry. A provider mismatch keeps the pickup available for a compatible invite or for Forget. **Forget remembered address** removes the choice from the browser immediately and retries server deletion when the browser reconnects or visits another address invite. The original trip keeps its passenger record.
 
@@ -283,7 +351,7 @@ After the generator succeeds, use its output to update `eval/shared-pickup-refer
 
 GroupRide is a solo final project by Derick Lee. The [contribution record](docs/EVIDENCE.md#attribution-and-contributions--rr-3) documents student and AI-agent work.
 
-The final assignments require a runnable GitHub repository accessible to staff, a final slide deck PDF, and a live demonstration. Submit the repository URL to [Demo & Code](deliverables/DEMO-AND-CODE.md) and the final slide PDF to [Writeup](deliverables/WRITEUP.md) by the shared Canvas due date. Reserve one slot per team on the demo sign-up sheet. The final deck serves as the writeup.
+The final assignments require a runnable GitHub repository accessible to staff, a final slide deck PDF, and a live demonstration. Submit the repository URL to [Demo & Code](deliverables/DEMO-AND-CODE.md) and the final slide PDF to [Writeup](deliverables/WRITEUP.md) by the shared Canvas due date. Use the recorded booking or reserve one slot per team on the demo sign-up sheet. The final deck serves as the writeup.
 
 The [writeup PDF with a matcher-evaluation appendix](deliverables/final-project-writeup.pdf) presents the Austin shared-pickup demo at revision `534cf7e`, illustrates how the app handles stale saves and retries, and walks through address matching before the Bellman–Ford example. Its decisions cover Preview locking and trip-local driving-time reuse. Its debugging story shows the earlier duplicate pickup charge and the regression check. The [W6 checklist](WORKPLAN.md#w6--clean-reproduction-and-submission) tracks the remaining course actions.
 

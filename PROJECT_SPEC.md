@@ -1,5 +1,7 @@
 # CS 378AC — Final Project Requirements Specification
 
+**GroupRide implementation note.** The [local release evidence](docs/EVIDENCE.md#auth-4-integrated-verification) covers the organizer and guest workflows. The [offline demo](README.md#offline-organizer-demo) uses fictional email and locations. The [workplan](WORKPLAN.md#release-gates) tracks student review and submission separately. The course requirements and checklist below retain their original scope.
+
 ## 1. Project Overview
 
 ### 1.1 Objective
