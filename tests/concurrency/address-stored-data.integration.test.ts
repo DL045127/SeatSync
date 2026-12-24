@@ -31,7 +31,15 @@ let pool: Pool;
 let admin: Pool;
 let routing: RoutingDouble | undefined;
 
+const origin = "http://127.0.0.1:3100";
+const legacyHeaders = {
+  host: new URL(origin).host, origin,
+  "X-GroupRide-Protocol": "2", "X-GroupRide-Scope": "legacy",
+};
+
 beforeEach(async () => {
+  vi.stubEnv("GROUPRIDE_EMAIL_MODE", "off");
+  vi.stubEnv("GROUPRIDE_AUTH_ORIGIN", origin);
   env = useFixtureEnvironment();
   await resetTestDatabase();
   pool = createPool(APP, 4);
@@ -66,13 +74,23 @@ async function onePair(prefix: string) {
   return { tripId, driver, extra: Q };
 }
 
+test("healthy legacy trip reaches the preview and dashboard before checking corrupt data", async () => {
+  routing = installRouting();
+  const { tripId } = await onePair("healthy");
+  expect((await previewOverHttp(tripId)).status).toBe(200);
+  const route = await import("../../src/app/api/trips/[tripId]/route.ts");
+  const response = await route.GET(new Request(`${origin}/api/trips/${tripId}`, { headers: legacyHeaders }), { params: Promise.resolve({ tripId }) });
+  expect(response.status).toBe(200);
+  expect((await response.json()).id).toBe(tripId);
+});
+
 /** Run the real preview POST route and return its status and body. */
 async function previewOverHttp(tripId: string) {
   const { __resetAppPoolForTests } = await import("../../src/db/pool.ts");
   await __resetAppPoolForTests();
   const route = await import("../../src/app/api/trips/[tripId]/match/preview/route.ts");
   const response = await route.POST(
-    new Request(`http://127.0.0.1:3100/api/trips/${tripId}/match/preview`, { method: "POST", headers: { host: "127.0.0.1:3100" } }),
+    new Request(`${origin}/api/trips/${tripId}/match/preview`, { method: "POST", headers: legacyHeaders }),
     { params: Promise.resolve({ tripId }) },
   );
   return { status: response.status, body: (await response.json()) as Record<string, unknown> };
@@ -235,7 +253,7 @@ describe("ISSUE-067: stored routing metadata is checked, and a corrupt summary i
     const { __resetAppPoolForTests } = await import("../../src/db/pool.ts");
     await __resetAppPoolForTests();
     const route = await import("../../src/app/api/trips/[tripId]/route.ts");
-    const response = await route.GET(new Request(`http://127.0.0.1:3100/api/trips/${tripId}`, { headers: { host: "127.0.0.1:3100" } }), { params: Promise.resolve({ tripId }) });
+    const response = await route.GET(new Request(`${origin}/api/trips/${tripId}`, { headers: legacyHeaders }), { params: Promise.resolve({ tripId }) });
     expect(response.status).toBe(500);
   });
 
@@ -315,15 +333,15 @@ describe("a corrupt stored location snapshot is a server-side failure on every r
     const { __resetAppPoolForTests } = await import("../../src/db/pool.ts");
     await __resetAppPoolForTests();
     const search = await import("../../src/app/api/locations/search/route.ts");
-    const searched = await search.POST(new Request("http://127.0.0.1:3100/api/locations/search", {
+    const searched = await search.POST(new Request(origin + "/api/locations/search", {
       method: "POST",
-      headers: { "content-type": "application/json", host: "127.0.0.1:3100" },
+      headers: { ...legacyHeaders, "content-type": "application/json" },
       body: JSON.stringify({ query: "pickup", purpose: "pickup", tripId }),
     }));
     expect(searched.status).toBe(500);
     await __resetAppPoolForTests();
     const trip = await import("../../src/app/api/trips/[tripId]/route.ts");
-    const dashboard = await trip.GET(new Request(`http://127.0.0.1:3100/api/trips/${tripId}`, { headers: { host: "127.0.0.1:3100" } }), { params: Promise.resolve({ tripId }) });
+    const dashboard = await trip.GET(new Request(`${origin}/api/trips/${tripId}`, { headers: legacyHeaders }), { params: Promise.resolve({ tripId }) });
     expect(dashboard.status).toBe(500);
   });
 });
