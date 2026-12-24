@@ -116,11 +116,12 @@ Open [sign-in](http://127.0.0.1:3000/sign-in) and use your own authorized inbox.
 
 ### Manual UX walkthrough
 
-1. Sign in using one of the two launch modes above. Open **My Trips**, then **Create trip**. Choose a future departure and confirm the time zone.
+1. Open [GroupRide](http://127.0.0.1:3000/) using one of the two launch modes above. Choose **Sign in to get started**. The email code works for new and returning organizers. Once signed in, the home page shows **My Trips**. Select **Create trip** to open the dialog. Try closing it with **×** or Escape, then reopen it. Choose a future departure and confirm the time zone.
 2. For a simple first run, use **Zones** and follow the [guest and departure walkthrough](#manually-test-guest-registration-and-departure). For **Addresses**, use Event Hall, Driver Start Delta and Pickup Alpha as in the [fixture example](#address-trips-with-the-offline-fixture-checkpoint-a-verified).
 3. Copy the invite into a separate private browser window on this computer. Confirm a guest can join without organizer access. Keep the private registration link separate from the shared invite.
 4. Preview, edit if desired, save and reload. Reopen the trip from **My Trips**. Check the guest’s assignment, then withdraw the guest and verify that the old plan clears. Rematch.
-5. Sign out and sign back in. Confirm your active trip returns. Try Back and Forward and a narrow phone viewport. Record confusing steps without including email codes, personal addresses or private links.
+5. Use the upper-left arrow on the trip dashboard to return to **My Trips**. The upper-right profile icon opens your organizer account. Check the return arrow there, then reopen your account and sign out and back in. Confirm your active trip returns. Try Back and Forward and a narrow phone viewport. Record confusing steps without including email codes, personal addresses or private links.
+6. On a disposable trip, choose **Delete** in **My Trips**. Cancel first and check the trip stays listed. Confirm deletion and check that the trip disappears and the invite no longer works. Deletion is irreversible. If confirmation is interrupted, use **Retry deletion** in the same tab.
 
 ### Automated tests
 
@@ -274,7 +275,7 @@ The Austin and Seattle pilots used the original demo database. If those trips st
 
 Start the [offline organizer demo](#offline-organizer-demo) and sign in. This walkthrough needs no reset. The historical `npm run demo` command resets the demo database before it launches the production server. It does not configure email sign-in.
 
-1. Open `http://127.0.0.1:3000` and create a trip with a name and destination. Under **Departure**, choose a date, time, and time zone. The form converts your selection to UTC. You land on `/trips/<id>`.
+1. Open `http://127.0.0.1:3000` and choose **Create trip** from **My Trips**. Enter a name and destination. Under **Departure**, choose a date, time, and time zone. The form converts your selection to UTC. You land on `/trips/<id>`.
 2. Under **Register participants**, add a driver in zone `north` with 1 seat, then a passenger in zone `east`.
 3. Click **Preview** to review the passenger rows under each driver’s name. Unassigned passengers appear below the cards. The fixture’s expected result is one match at cost 7. **Discard preview** closes the draft, so open Preview again before saving if you use it.
 4. Click **Save plan**. The status line shows `Plan saved`, `Matched: 1`, `Total cost: 7`.

@@ -983,9 +983,9 @@ Live driving-time reuse is trip-scoped under ISSUE-109. Workspace saved places a
 
 Use a verified email account, opaque database-backed session cookie, and one immutable owner per claimed trip. No password, organizer username, guest account, organization, co-owner, transfer, or expired-trip history in the first release. Email OTP works on loopback because the user types the code into the originating browser. A new device must be able to reach the same application and database; authentication alone does not expose a local server to the network.
 
-- Signed-out organizers follow **Sign in to create a trip** to the sign-in page. Signed-in organizers use **Create trip** and **My Trips**. Guests open the invitation directly.
+- The home page checks the session before rendering. Signed-out organizers choose **Sign in to get started**. Signed-in organizers see the same active list as **My Trips** and one **Create trip** button that opens a native dialog over the list. The header profile icon opens the account. The account and trip dashboard have a return arrow to `/my-trips`. Guests open the invitation directly.
 - Enter an email, request a six-digit code, enter it (including leading zeroes), and establish a session. The same flow creates a verified account on first successful verification or signs into the existing account. A successful sign-in returns to a validated same-origin relative return path, defaulting to My Trips. Never redirect to an arbitrary URL.
-- My Trips lists only the signed-in organizer's active trips, ordered by departure then ID. Show name, destination label, departure, status, active driver/passenger counts, expiration if set, and Manage. Use 25 items per page with a stable keyset cursor; return an empty state and Create trip action. No personal pickup addresses in the list. Opening a trip uses its existing dashboard URL and owner authorization.
+- My Trips lists only the signed-in organizer's active trips, ordered by departure then ID. Show name, destination label, departure, status, active driver/passenger counts, expiration if set, Manage and Delete. Use 25 items per page with a stable keyset cursor; return an empty state and Create trip action. No personal pickup addresses in the list. Opening a trip uses its existing dashboard URL and owner authorization.
 - Normal navigation, closing the browser and restarting the app reuse the persistent cookie. New browsers and expired or revoked sessions use the email flow. Sign out of this browser and Sign out all browsers are separate actions, with explicit confirmation for the latter. Guest registration credentials remain independent of organizer cookies.
 - Keep trip expiry, invite links, guest status/withdrawal, matching and same-trip evidence reuse as shipped. Account connectivity provides no additional Geoapify credits. Cross-trip routing caches and organizer saved locations from section 13 are outside this scope.
 
@@ -1071,6 +1071,7 @@ In the table, T means `/api/trips/:tripId`, I means `/api/invites/:inviteId`. L 
 | POST activity and sign-out-all | Deny | Own session/account | Own session/account | Deny |
 | POST sign-out | Already absent only | Own session | Own session | Already absent only |
 | /my-trips and GET /api/trips, list active | Deny | Own | Own | Deny |
+| DELETE T, deleteTrip | Deny | Own | Deny | Deny |
 | POST /api/trips, createTrip | Deny | Self | Self | Deny |
 | POST /api/locations/search, searchLocations for venue | Deny | Allow | Allow | Deny |
 | /trips/:tripId, GET T, getTripSnapshot and polling | L | Allow | L | Deny |
@@ -1135,7 +1136,9 @@ Use `X-GroupRide-Recovery: probe` on the original route and key, with the origin
 
 #### Pending data and navigation
 
-The home page uses a verified organizer session for fresh creation. For a stored pre-upgrade creation it offers an explicit receipt probe. A matching terminal receipt clears the original key, and an unresolved or unauthorized probe preserves it.
+My Trips requires confirmation before sending an owner-only `DELETE /api/trips/:tripId` with an empty body and a fresh idempotency key. Under the existing receipt and trip locks, the service sets the expiry to the current database time. New reads, mutations and invites lose access immediately. The expiry sweep removes trip data and strips receipt payloads. There is no undo. An unresolved deletion stays in the tab and can be retried from My Trips even after the trip disappears. Compare the full stored operation before dispatch and after response. Only the verified owner may resolve deletion against an expired trip or its ownership tombstone. A matching expired receipt resolves the request without another write to the trip.
+
+The creation dialog uses a verified organizer session for fresh creation. A direct visit to `/create` opens the same dialog for existing links and recovery. Closing the dialog keeps unresolved requests in the tab. For a stored pre-upgrade creation it offers an explicit receipt probe. A matching terminal receipt clears the original key, and an unresolved or unauthorized probe preserves it.
 
 Keep **one unresolved mutation per tab** across all organizers, legacy links, creation and guest flows. Upgrade [pendingStore](../src/app/trips/pendingStore.ts) in place by atomically replacing the same sessionStorage entry with a validated v2 envelope (version, scope, original organizer UUID if known, unchanged operation including guest pass cleanup fields). Validate v1 and v2 methods, allowed canonical routes, keys, ID consistency and route-specific bodies using the shared request normalizers before migration or dispatch. Keep the original body bytes and selection tokens for retry. Map invite routes to guest and old organizer routes to legacy-unbound. Never infer an actor from the current cookie. Block sends on unknown format, conflicting or corrupt data, read failure or failed write. Preserve the original record on failure. Only send after verifying the stored key and scope. Force older open pages to reload at cutover.
 

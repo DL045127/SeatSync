@@ -70,7 +70,7 @@ Every transaction uses one checked-out client; release it before running the mat
 
 ## 4. Database and trip state
 
-New trips require a verified organizer session and an idempotency key. My Trips lists active owned trips. For an owned dashboard the URL identifies the trip and the server checks ownership. Only active unclaimed legacy trips allow access through the original private organizer link. Claiming binds the trip to one organizer. Invitation and private registration links retain separate guest scopes. The retired workspace credential grants no access. See the [authorization matrix](ARCHITECTURE-v2.md#144-http-and-authorization-matrix) and [receipt rules](ARCHITECTURE-v2.md#145-authorized-receipts-and-legacy-recovery).
+New trips require a verified organizer session and an idempotency key. The signed-in home page and My Trips list active owned trips. Owners can open the creation dialog and confirm deletion from the list. Direct visits to `/create` also open the dialog. For an owned dashboard the URL identifies the trip and the server checks ownership. Only active unclaimed legacy trips allow access through the original private organizer link. Claiming binds the trip to one organizer. Invitation and private registration links retain separate guest scopes. The retired workspace credential grants no access. See the [authorization matrix](ARCHITECTURE-v2.md#144-http-and-authorization-matrix) and [receipt rules](ARCHITECTURE-v2.md#145-authorized-receipts-and-legacy-recovery).
 
 ### Schema contract
 
@@ -131,12 +131,13 @@ An empty optimal plan may be committed: `assigned` means a computation was saved
 
 ### API contract
 
-Use JSON route handlers. Creation, trip-detail and roster mutations, and commit require `Idempotency-Key: <UUID>`; preview does not because it has a natural cache key. Success returns resource IDs where applicable, `mutationVersion`, and `operation: { key, outcome: "applied" }`; creation/registration use `201`, other mutations `200`. Preview returns `200` without mutation metadata.
+Use JSON route handlers. Creation, deletion, trip-detail and roster mutations, and commit require `Idempotency-Key: <UUID>`; preview does not because it has a natural cache key. Success returns resource IDs where applicable, `mutationVersion`, and `operation: { key, outcome: "applied" }`; creation/registration use `201`, other mutations `200`. Preview returns `200` without mutation metadata.
 
 | Method and route | Body | Behavior |
 |---|---|---|
 | `POST /api/trips` | `{ name, destinationLabel, departAt }` | Create trip; identical create-key replay returns original trip ID and mutation version 0 |
 | `GET /api/trips/:id` | None | Consistent trip/version/status, active/inactive roster, committed assignments and derived totals |
+| `DELETE /api/trips/:id` | None or `{}` | Owner only. Expire the trip immediately, including invitations. The existing sweep purges its data. A same-key retry after expiry returns the stripped expired receipt. |
 | `PATCH /api/trips/:id` | `{ baseDetailsVersion, name, departAt }` | Update organizer-editable details and any required expiry extension in a keyed transaction |
 | `POST /api/trips/:id/drivers` | `{ name, zoneId, seatCapacity }` | Append driver within record limit |
 | `POST /api/trips/:id/requests` | `{ name, zoneId }` | Append passenger within record limit |
