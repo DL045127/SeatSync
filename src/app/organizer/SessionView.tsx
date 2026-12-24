@@ -1,8 +1,8 @@
 "use client";
 
 // Organizer navigation uses document loads so private component state cannot survive a route change.
-/* eslint-disable @next/next/no-html-link-for-pages */
 
+import { createPortal } from "react-dom";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   authRequest, browserSession, currentMarker, deliberateNavigation, legacyHeaders, onSessionChange, openSignIn,
@@ -146,15 +146,21 @@ export function SessionView({ children, heading }: {
   </>;
 }
 
-export function OrganizerNav() {
+// Mount only the controls for the current view in the shared header.
+export function OrganizerNav({ page = "trip" }: { page?: "home" | "trip" | "account" }) {
   const view = useOrganizerView();
-  return <nav className="actions" aria-label="Organizer">
-    <a href="/">Create trip</a>{" "}
-    <a href="/my-trips">My Trips</a>{" "}
-    <button type="button" onClick={() => openSignIn(location.pathname)}>
-      {view?.state.kind === "signed-in" ? "Organizer account" : "Sign in"}
-    </button>
-  </nav>;
+  const header = typeof document !== "undefined" && document.getElementById("site-navigation");
+  if (!header) return null;
+  const label = view?.state.kind === "signed-in" ? "Organizer account" : "Sign in";
+  return createPortal(<>
+    {page !== "home" && <a className="nav-icon back-trips" href="/my-trips" aria-label="Back to My Trips" title="Back to My Trips">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7" /></svg>
+    </a>}
+    {page !== "account" && <button className="nav-icon profile" type="button" title={label} aria-label={label}
+      onClick={() => openSignIn(location.pathname)}>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4" /><path d="M4 21a8 7 0 0 1 16 0" /></svg>
+    </button>}
+  </>, header);
 }
 
 export function AccountActions({ state }: { state: BrowserSession }) {

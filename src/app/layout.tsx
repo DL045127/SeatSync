@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import Link from "next/link";
 import "./globals.css";
 
 export const metadata = {
@@ -13,12 +12,13 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       <body>
         <a className="skip-link" href="#main-content">Skip to main content</a>
         <header className="site-header">
-          <div className="header-inner">
-            <Link className="brand" href="/" prefetch={false}>
+          <div className="header-inner" id="site-navigation">
+            {/* Reload the document so returning home drops private trip state. */}
+            {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
+            <a className="brand" href="/">
               <span className="brand-mark" aria-hidden="true"><span /><span /></span>
               GroupRide
-            </Link>
-            <Link className="new-trip" href="/" prefetch={false}><span aria-hidden="true">+</span> New trip</Link>
+            </a>
           </div>
         </header>
         {children}

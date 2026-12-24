@@ -7,9 +7,9 @@ import { expect, type Page } from "@playwright/test";
 import { test, legacyTrip, organizerHeaders } from "./organizer.ts";
 import { fillDeparture } from "./departure.ts";
 
-/** Create a trip from the home page and land on its trip page. */
+/** Create a trip from the creation form and land on its trip page. */
 async function createTrip(page: Page, name: string): Promise<string> {
-  await page.goto("/");
+  await page.goto("/create");
   await page.getByLabel("Trip name").fill(name);
   await page.getByLabel("Destination").fill("Student Union");
   await fillDeparture(page, "2026-03-01", "09:30");
@@ -432,7 +432,7 @@ test("ISSUE-021: blocked storage sends zero creation requests; a lost creation r
       creationRequests += 1;
       return route.continue();
     });
-    await blockedPage.goto("/");
+    await blockedPage.goto("/create");
     await blockedPage.getByLabel("Trip name").fill("Blocked Trip");
     await blockedPage.getByLabel("Destination").fill("Union");
     await fillDeparture(blockedPage, "2026-03-01", "09:30");
@@ -473,7 +473,7 @@ test("ISSUE-021: blocked storage sends zero creation requests; a lost creation r
         await route.continue();
       }
     });
-    await page.goto("/");
+    await page.goto("/create");
     await page.getByLabel("Trip name").fill("Lost Create");
     await page.getByLabel("Destination").fill("Union");
     await fillDeparture(page, "2026-03-01", "09:30");
@@ -508,7 +508,7 @@ test("ISSUE-021: creation is blocked when another operation already owns the tab
   const page = await context.newPage();
   try {
     // Seed an old tab slot after hydration, then reload into the v2 workflow.
-    await page.goto("/");
+    await page.goto("/create");
     await expect(page.getByRole("button", { name: "Create trip" })).toBeEnabled();
     await page.evaluate(() => {
       sessionStorage.setItem(
@@ -632,7 +632,7 @@ test("departure handles daylight-saving gaps and sends the selected UTC instant"
     departures.push(route.request().postDataJSON().departAt);
     return route.continue();
   });
-  await page.goto("/");
+  await page.goto("/create");
   await page.getByLabel("Trip name").fill("Clock change trip");
   await page.getByLabel("Destination").fill("Union");
 
@@ -855,7 +855,7 @@ test("U-03: unavailable session storage blocks mutations before sending; reads/p
   try {
     // Create the trip via the API directly (creation also needs storage-free
     // flow); then open its page in the storage-blocked context.
-    await page.goto("/");
+    await page.goto("/create");
     const created = await page.request.post("/api/trips", {
       headers: { ...await organizerHeaders(page), "idempotency-key": crypto.randomUUID() },
       data: { name: "No Storage Trip", destinationLabel: "Union", departAt: "2026-03-01T09:30:00+00:00" },
@@ -1029,4 +1029,104 @@ test("ISSUE-204: organizer retry blocks a substituted operation and recovers the
   expect(await snapshot()).toMatchObject({
     expiresAt: new Date(Date.parse(before.expiresAt) + 86_400_000).toISOString(), drivers: [],
   });
+});
+
+test("home separates sign-in from organizer actions and recovers a lost deletion response", async ({ page, browser }) => {
+  const guest = await browser.newPage({ storageState: { cookies: [], origins: [] } });
+  try {
+    await guest.goto("/");
+    await guest.getByRole("button", { name: "Sign in to get started" }).waitFor();
+    await expect(guest.getByRole("link", { name: /trip/i })).toHaveCount(0);
+    await guest.getByRole("button", { name: "Sign in to get started" }).click();
+    await expect(guest.getByLabel("Email address")).toBeVisible();
+  } finally { await guest.close(); }
+
+  const id = await createTrip(page, "Home deletion");
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "My Trips" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Create trip" })).toHaveCount(1);
+  const button = page.getByRole("button", { name: "Delete Home deletion" });
+  const keys: string[] = [];
+  await page.route("**/api/trips/" + id, async route => {
+    if (route.request().method() !== "DELETE") return route.continue();
+    keys.push(route.request().headers()["idempotency-key"]);
+    if (keys.length > 1) return route.continue();
+    const response = await route.fetch();
+    expect(response.status()).toBe(200);
+    await route.fulfill({ status: 503, json: {} });
+  });
+  page.once("dialog", dialog => dialog.dismiss());
+  await button.click();
+  expect(keys).toEqual([]);
+  page.once("dialog", dialog => dialog.accept());
+  await button.click();
+  await expect(page.getByText("Deletion could not be confirmed.")).toBeVisible();
+  await page.reload();
+  const retry = page.getByRole("button", { name: "Retry deletion" });
+  await expect(retry).toBeEnabled();
+  await expect(button).toHaveCount(0);
+  const storageKey = "groupride.pending.v1";
+  const original = await page.evaluate(key => sessionStorage.getItem(key)!, storageKey);
+  const changed = JSON.parse(original);
+  changed.operation.method = "POST";
+  changed.operation.canonicalRoute += "/expiry";
+  const replacement = JSON.stringify(changed);
+  await page.evaluate(([key, value]) => sessionStorage.setItem(key, value), [storageKey, replacement]);
+  page.once("dialog", dialog => dialog.accept());
+  await retry.click();
+  await expect(page.getByText(/Retry is blocked/)).toBeVisible();
+  expect(keys).toHaveLength(1);
+  expect(await page.evaluate(key => sessionStorage.getItem(key), storageKey)).toBe(replacement);
+  await page.evaluate(([key, value]) => sessionStorage.setItem(key, value), [storageKey, original]);
+  page.once("dialog", dialog => dialog.accept());
+  await retry.click();
+  await expect.poll(() => page.evaluate(key => sessionStorage.getItem(key), storageKey)).toBeNull();
+  await expect(retry).toHaveCount(0);
+  expect(keys).toEqual([keys[0], keys[0]]);
+
+  await createTrip(page, "Confirmed deletion");
+  await page.getByRole("link", { name: "GroupRide", exact: true }).click();
+  const confirmed = page.getByRole("button", { name: "Delete Confirmed deletion" });
+  page.once("dialog", dialog => dialog.accept());
+  await confirmed.click();
+  await expect(confirmed).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByText("Loading trips…")).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "My Trips" })).toBeVisible();
+  await expect(confirmed).toHaveCount(0);
+});
+
+test("My Trips opens a creation dialog and provides header navigation on phone screens", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 720 });
+  await page.goto("/my-trips");
+  const header = page.getByRole("banner");
+  const profile = header.getByRole("button", { name: "Organizer account" });
+  const back = header.getByRole("link", { name: "Back to My Trips" });
+  await profile.click();
+  await expect(page.getByRole("button", { name: "Sign out of this browser" })).toBeVisible();
+  await back.click();
+  const create = page.getByRole("button", { name: "Create trip", exact: true });
+  await create.click();
+  const dialog = page.getByRole("dialog", { name: "Create a trip" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("link")).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Organizer account" })).toHaveCount(0);
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(create).toBeFocused();
+  await create.click();
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await expect(dialog).toHaveCount(0);
+  await create.click();
+  await dialog.getByLabel("Trip name").fill("Navigation check");
+  await dialog.getByLabel("Destination").fill("Union");
+  await fillDeparture(page, "2026-01-02", "09:30");
+  await dialog.getByRole("button", { name: "Create trip" }).click();
+  await expect(page.getByRole("heading", { name: "Navigation check" })).toBeVisible();
+  await expect(profile).toBeVisible();
+  await back.click();
+  await page.getByRole("link", { name: "Manage Navigation check" }).click();
+  await back.click();
+  await expect(page.getByRole("heading", { name: "My Trips" })).toBeVisible();
 });

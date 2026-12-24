@@ -106,3 +106,17 @@ test("ISSUE-203 permits cleanup only against the unchanged guest registration", 
   expect(samePending(readPending(),operation)).toBe(false);
   expect(markGuestPassCleanup(operation)).toBeNull();
 });
+
+test("pending deletion requires an organizer, exact trip path and empty body", () => {
+  const op: StoredOperation = {
+    key: requestKey, method: "DELETE", scope: "organizer", organizerId: participant,
+    canonicalRoute: "/api/trips/" + trip, tripId: trip, normalizedBody: {},
+  };
+  expect(claimSlot({ ...op, scope: "legacy", organizerId: undefined }).ok).toBe(false);
+  expect(claimSlot({ ...op, adopt: true }).ok).toBe(false);
+  expect(claimSlot({ ...op, tripId: participant }).ok).toBe(false);
+  expect(claimSlot({ ...op, canonicalRoute: op.canonicalRoute + "/expiry" }).ok).toBe(false);
+  expect(claimSlot({ ...op, normalizedBody: { id: trip } }).ok).toBe(false);
+  expect(claimSlot(op).ok).toBe(true);
+  expect(samePending(readPending(false), op)).toBe(true);
+});

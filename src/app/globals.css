@@ -39,20 +39,40 @@ h3 { font-size: 1rem; letter-spacing: -.015em; }
   justify-content: space-between;
   gap: 1rem;
 }
-.brand, .new-trip { display: inline-flex; align-items: center; gap: .65rem; text-decoration: none; }
-.brand { color: var(--ink); font-weight: 780; letter-spacing: -.06em; font-size: 1.4rem; }
+.brand { display: inline-flex; align-items: center; gap: .65rem; text-decoration: none; color: var(--ink); font-weight: 780; letter-spacing: -.06em; font-size: 1.4rem; }
 .brand-mark { position: relative; display: inline-grid; place-content: center; width: 2.15rem; height: 2.15rem; background: var(--green-dark); border-radius: .72rem; }
 .brand-mark span { width: .7rem; height: .7rem; margin: -.02rem; border: 2px solid #e9f5e5; border-left: 0; border-bottom: 0; transform: rotate(45deg); }
 .brand-mark span:nth-child(2) { opacity: .61; }
-.new-trip { min-height: 2.75rem; gap: .4rem; padding: .45rem .85rem; border-radius: 999px; background: var(--green-soft); font-weight: 680; font-size: .875rem; }
-.new-trip:hover { background: #dcebdd; }
-.new-trip span { font-size: 1.2rem; line-height: 1; }
 
 .page { width: min(100% - 3rem, 78rem); margin-inline: auto; padding-block: clamp(1.7rem, 4vw, 3.75rem); }
 .page-heading { overflow-wrap: anywhere; }
 .page-heading h1 { font-size: clamp(2.4rem, 5vw, 4.2rem); font-weight: 770; letter-spacing: -.05em; }
 .page-heading p { max-width: 42ch; margin-top: .7rem; color: var(--muted); }
 .create-page { display: grid; grid-template-columns: minmax(0, .92fr) minmax(0, 1.08fr); align-items: start; gap: clamp(1.7rem, 5vw, 4.75rem); }
+.nav-icon { display: inline-flex; align-items: center; justify-content: center; width: 2.75rem; height: 2.75rem; padding: 0; border: 0; border-radius: 50%; color: var(--green-dark); background: transparent; }
+.nav-icon svg { width: 1.4rem; height: 1.4rem; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.back-trips { order: -1; }
+.back-trips:hover, .profile { background: var(--green-soft); }
+.profile:hover:not(:disabled) { background: #dcebdd; }
+.header-inner .brand { margin-right: auto; }
+
+body:has(.create-dialog[open]) { overflow: hidden; }
+.create-dialog {
+  width: min(34rem, 100% - 2rem);
+  max-width: none;
+  max-height: calc(100dvh - 2rem);
+  margin: auto;
+  padding: clamp(1rem, 3vw, 1.75rem);
+  border: 0;
+  border-radius: 1.25rem;
+  color: var(--ink);
+  background: var(--surface);
+  box-shadow: 0 1rem 4rem #102b2033;
+  overscroll-behavior: contain;
+}
+.create-dialog::backdrop { background: #102b2080; }
+.create-content > header { display: flex; align-items: center; justify-content: space-between; }
+.create-content h2 { font-size: clamp(1.6rem, 4vw, 2rem); letter-spacing: -.04em; }
 .create-content { display: grid; gap: 1.35rem; min-width: 0; }
 .trip-hero {
   aspect-ratio: 4 / 4.6;
@@ -69,7 +89,6 @@ h3 { font-size: 1rem; letter-spacing: -.015em; }
 .notice > :not(:first-child) { margin-top: .65rem; }
 .create-form, .registration form, label { display: grid; gap: .45rem; min-width: 0; }
 .create-form, .registration form { gap: 1rem; }
-.create-form h2 { margin-bottom: .15rem; }
 label { color: var(--ink); font-size: .89rem; font-weight: 680; }
 .field-hint { margin-top: -.7rem; color: var(--muted); font-size: .82rem; }
 
@@ -109,7 +128,13 @@ button[type=submit]:hover:not(:disabled), button.primary:hover:not(:disabled) { 
 button:disabled { background: #e8eee8; border-color: #d9e2d9; color: #53675a; cursor: not-allowed; }
 .create-form button[type=submit] { justify-content: space-between; min-height: 3rem; margin-top: .2rem; }
 
-[role=alert] { display: block; padding: .7rem .85rem; border-radius: .65rem; background: #fff0ea; color: #863721; overflow-wrap: anywhere; }
+.sign-in-page { max-width: 30rem; display: grid; gap: 1.5rem; overflow-wrap: anywhere; }
+.sign-in-page h1 { font-size: clamp(2rem, 5vw, 2.75rem); }
+.sign-in-page .page-heading p { max-width: none; }
+.sign-in-page section.card { display: grid; gap: .75rem; }
+.sign-in-page button[type=submit] { justify-content: center; }
+
+main :is(p, span)[role=alert]:not(:empty) { display: block; padding: .7rem .85rem; border-radius: .65rem; background: #fff0ea; color: #863721; overflow-wrap: anywhere; }
 .location-picker { display: grid; gap: .55rem; min-width: 0; overflow-wrap: anywhere; }
 .picker-notice, [data-testid=provider-attribution], [data-testid=preview-estimate], [data-testid=saved-estimate] { color: var(--muted); font-size: .82rem; }
 .picker-notice { padding: .7rem .85rem; border-radius: .6rem; background: #f0f5ef; }
@@ -321,3 +346,21 @@ button:disabled { background: #e8eee8; border-color: #d9e2d9; color: #53675a; cu
 .invite-panel .row-actions { align-items: center; }
 .invite-open { padding: .55rem .65rem; font-size: .9rem; }
 .invite-url { flex-basis: 100%; }
+
+.landing { align-items: center; }
+.landing h1 { font-size: clamp(3rem, 6.5vw, 6rem); max-width: 11ch; line-height: 1.02; }
+.landing h1 + p { font-size: clamp(1.1rem, 1.6vw, 1.35rem); margin-top: 1.4rem; }
+.landing button { margin-top: 2rem; padding: .85rem 1.5rem; }
+.landing button + p { font-size: .92rem; max-width: 36ch; }
+.landing .trip-hero { max-height: 38rem; }
+.trips-home { max-width: 60rem; display: grid; gap: 1.25rem; }
+.home-heading, .trip-row, .trip-actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 1rem; }
+.home-heading:first-child { padding-bottom: 1.5rem; border-bottom: 1px solid var(--line); }
+.home-list { display: grid; gap: 1rem; list-style: none; padding: 0; margin: 0; }
+.trip-row { overflow-wrap: anywhere; }
+.trip-row h3 { margin: .6rem 0 .35rem; font-size: 1.5rem; }
+.trip-row p, .trip-row small, .empty-trips { color: var(--muted); }
+.trip-state { display: inline-block; padding: .2rem .65rem; border-radius: 1rem; background: var(--green-soft); color: var(--green-dark); font-size: .85rem; font-weight: 680; }
+.trip-actions button { color: #982f29; border-color: #e4c4c2; }
+.trip-actions button:hover:not(:disabled) { background: #fff0ef; }
+.empty-trips { text-align: center; padding-block: 3rem; }

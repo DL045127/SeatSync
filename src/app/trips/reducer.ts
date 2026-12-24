@@ -8,7 +8,7 @@ import type { PlanExclusions, PlanParticipantChange } from "../../contracts/inde
 
 export interface PendingOperation {
   key: string;
-  method: "POST" | "PATCH";
+  method: "POST" | "PATCH" | "DELETE";
   canonicalRoute: string;
   normalizedBody: unknown;
   tripId: string | null;

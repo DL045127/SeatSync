@@ -3,7 +3,7 @@ import { test, organizerHeaders } from "./organizer.ts";
 import { fillDeparture } from "./departure.ts";
 
 test("an invite lets guests join both roles and recovers a lost registration reply", async ({ page, browser }) => {
-  await page.goto("/");
+  await page.goto("/create");
   await page.getByLabel("Trip name").fill("Volunteer day");
   await page.getByLabel("Destination").fill("Riverside Park");
   await fillDeparture(page, "2027-04-10", "09:30", "America/Chicago");
@@ -65,7 +65,7 @@ test("an invite lets guests join both roles and recovers a lost registration rep
 });
 
 test("address invite selections are scoped to the invite and a late guest triggers a rematch", async ({ page, browser }) => {
-  await page.goto("/");
+  await page.goto("/create");
   await page.getByLabel("Trip name").fill("Address invitation");
   await page.getByRole("combobox", { name: "Trip type" }).selectOption("address");
   await fillDeparture(page, "2027-04-10", "09:30", "America/Chicago");

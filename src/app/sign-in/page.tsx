@@ -1,7 +1,6 @@
 "use client";
 
 // Organizer navigation uses document loads so private component state cannot survive a route change.
-/* eslint-disable @next/next/no-html-link-for-pages */
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { emailSchema } from "../../contracts/auth.ts";
@@ -9,7 +8,7 @@ import {
   authRequest, browserSession, currentMarker, CodeRejected, expectedInstance, finishSignIn, onSessionChange,
   preflight, transition, verifySignIn, type BrowserSession,
 } from "../organizer/browser.ts";
-import { AccountActions } from "../organizer/SessionView.tsx";
+import { AccountActions, OrganizerNav } from "../organizer/SessionView.tsx";
 
 type Challenge = {
   id: string;
@@ -140,10 +139,10 @@ export default function SignIn() {
     }
   }
 
-  return <main className="page" id="main-content" tabIndex={-1}>
+  return <main className="page sign-in-page" id="main-content" tabIndex={-1}>
     <header className="page-heading">
       <h1>Organizer sign-in</h1>
-      <a href="/">Create trip</a>{" "}<a href="/my-trips">My Trips</a>
+      {session?.kind === "signed-in" && <OrganizerNav page="account" />}
       <p>We’ll email you a six-digit code. Your verified mailbox controls access to your active trips.</p>
     </header>
     {session && <AccountActions state={session} />}

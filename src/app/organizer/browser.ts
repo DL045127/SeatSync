@@ -171,7 +171,7 @@ export async function signOutBrowser(snapshot: BrowserSession, all: boolean) {
 }
 
 export function safeOrganizerPath(path: string | null) {
-  if (path === "/" || path === "/my-trips") return path;
+  if (path === "/" || path === "/create" || path === "/my-trips") return path;
   if (path?.startsWith("/trips/") && uuid.test(path.slice(7))) return path;
   return "/my-trips";
 }

@@ -43,7 +43,7 @@ async function chooseByKeyboard(page: Page, name: string, text: string, expected
 }
 
 async function createAddressTrip(page: Page, name: string): Promise<string> {
-  await page.goto("/");
+  await page.goto("/create");
   await page.getByLabel("Trip type").selectOption("address");
   await page.getByLabel("Trip name").fill(name);
   await fillDeparture(page, "2027-03-05", "17:30", "America/Chicago");
@@ -63,7 +63,7 @@ test("a quota reply explains the pause and suppresses further autocomplete until
     await route.fulfill({ status: 503, headers: { "Retry-After": "8" }, json: { error: { code: "ADDRESS_QUOTA" } } });
   });
   await page.clock.install();
-  await page.goto("/");
+  await page.goto("/create");
   await page.getByLabel("Trip type").selectOption("address");
   const box = page.getByRole("combobox", { name: "Venue" });
   const message = page.getByTestId("picker-venue").getByRole("alert");
@@ -107,7 +107,7 @@ test.describe("phone layout", () => {
   test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
 
   test("a venue can be selected by touch and the trip dashboard fits the viewport", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/create");
     await page.getByLabel("Trip name").fill("Mobile event");
     await page.getByLabel("Trip type").selectOption("address");
     await page.getByRole("combobox", { name: "Venue" }).fill("event hall");
@@ -325,7 +325,7 @@ test("a production preview and saved reload show one charge for two riders at th
 });
 
 test("L-03: ambiguous results are shown but cannot be chosen, and empty results say so", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/create");
   await page.getByLabel("Trip type").selectOption("address");
   const box = page.getByRole("combobox", { name: "Venue" });
   await box.click();
@@ -349,7 +349,7 @@ test("L-03: ambiguous results are shown but cannot be chosen, and empty results 
 });
 
 test("ISSUE-084: the picker asks which building, clears the old choice and accepts a clarified street", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/create");
   await page.getByLabel("Trip type").selectOption("address");
   await page.getByLabel("Trip name").fill("Clarify the venue");
   await fillDeparture(page, "2027-03-05", "17:30", "America/Chicago");
@@ -381,7 +381,7 @@ test("ISSUE-084: the picker asks which building, clears the old choice and accep
 });
 
 test("L-03: editing the text clears the selection, so the form cannot submit a stale address", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/create");
   await page.getByLabel("Trip type").selectOption("address");
   await page.getByLabel("Trip name").fill("Edit Clears");
   await fillDeparture(page, "2027-03-05", "17:30", "America/Chicago");
@@ -399,7 +399,7 @@ test("L-03: a superseded search reply can neither replace newer results nor over
     if (body.query === "pickup") await new Promise((resolve) => setTimeout(resolve, 1500));
     await route.continue();
   });
-  await page.goto("/");
+  await page.goto("/create");
   await page.getByLabel("Trip type").selectOption("address");
   const box = page.getByRole("combobox", { name: "Venue" });
   await box.click();
@@ -425,7 +425,7 @@ test("ISSUE-055: editing the query invalidates the visible options at once, so E
     if (body.query === "bravo") await held;
     await route.continue();
   });
-  await page.goto("/");
+  await page.goto("/create");
   await page.getByLabel("Trip type").selectOption("address");
   const box = page.getByRole("combobox", { name: "Venue" });
   await box.click();
@@ -454,7 +454,7 @@ test("ISSUE-055: a pointer cannot choose an option from a superseded query eithe
     if (body.query === "bravo") await held;
     await route.continue();
   });
-  await page.goto("/");
+  await page.goto("/create");
   await page.getByLabel("Trip type").selectOption("address");
   const box = page.getByRole("combobox", { name: "Venue" });
   await box.click();
@@ -475,7 +475,7 @@ test("ISSUE-056: switching Addresses -> Zones -> Addresses leaves no hidden venu
   page.on("request", (request) => {
     if (request.method() === "POST" && new URL(request.url()).pathname === "/api/trips") posts.push(request.url());
   });
-  await page.goto("/");
+  await page.goto("/create");
   await page.getByLabel("Trip type").selectOption("address");
   await page.getByLabel("Trip name").fill("Hidden Venue");
   await fillDeparture(page, "2027-03-05", "17:30", "America/Chicago");
@@ -494,7 +494,7 @@ test("ISSUE-056: switching Addresses -> Zones -> Addresses leaves no hidden venu
   await page.getByLabel("Trip name").press("Enter");
   await page.waitForTimeout(500);
   expect(posts).toEqual([]);
-  expect(new URL(page.url()).pathname).toBe("/");
+  expect(new URL(page.url()).pathname).toBe("/create");
 
   // Choosing a venue again works normally and creates the trip.
   await chooseByKeyboard(page, "Venue", "event hall", VENUE);
@@ -505,7 +505,7 @@ test("ISSUE-056: switching Addresses -> Zones -> Addresses leaves no hidden venu
 });
 
 test("ISSUE-056: a zone trip is still created normally after visiting address mode", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/create");
   await page.getByLabel("Trip type").selectOption("address");
   await chooseByKeyboard(page, "Venue", "event hall", VENUE);
   await page.getByLabel("Trip type").selectOption("zone");
@@ -630,7 +630,7 @@ test("L-18: live-format fixture credits remain visible on suggestions, previews 
     await expect(section).toContainText(source);
     expect((await section.innerText()).split("© OpenStreetMap contributors")).toHaveLength(2);
   };
-  await page.goto("/");
+  await page.goto("/create");
   await page.getByLabel("Trip type").selectOption("address");
   const notice = page.getByText(/Geoapify receives your search text/);
   await expect(notice).toBeVisible();

@@ -892,7 +892,9 @@ function TripDashboard({ tripId }: { tripId: string }) {
       ) : null}
       {message ? <p role="status">{message}</p> : null}
 
-      {pending ? (
+      {pending?.method === "DELETE" ? (
+        <p className="notice" role="status">Deletion is pending. <a href="/my-trips">Return to My Trips to retry</a>.</p>
+      ) : pending ? (
         <section className="notice">
           <p role="status">Pending operation. Retry the last change before continuing.</p>
           <button onClick={retryPending}>Retry</button>

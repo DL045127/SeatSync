@@ -28,7 +28,7 @@ async function checkTripAuthorization(
   const driver = {name:"Matrix driver",zoneId:"east",seatCapacity:2};
   const passenger = {name:"Matrix passenger",zoneId:"north"};
   const operations = [
-    ["GET",trip], ["PATCH",trip,{name:newTrip.name,departAt:newTrip.departAt,baseDetailsVersion:0}],
+    ["GET",trip], ["DELETE",trip,{}], ["PATCH",trip,{name:newTrip.name,departAt:newTrip.departAt,baseDetailsVersion:0}],
     ["POST",trip+"/expiry",{}], ["POST",trip+"/claim",{}],
     ["POST",trip+"/drivers",driver], ["POST",trip+"/requests",passenger],
     ["PATCH",trip+"/drivers/"+fake,{baseVersion:0,seatCapacity:1}],
@@ -238,11 +238,11 @@ async function checkOrganizerBrowser(context: BrowserContext, page: Page, localD
   assert.equal(await contender.getByText("queued-organizer@example.test").count(), 0);
   await contender.close();
   await page.getByText("You have no active trips.").waitFor();
-  await page.goto(origin);
+  await page.getByRole("button", { name: "Create trip" }).click();
   await page.getByLabel("Trip name").fill("Browser-owned trip");
   await page.getByLabel("Destination").fill("Fictional venue");
   await fillDeparture(page, "2028-05-01", "10:00");
-  await page.getByRole("button", { name: "Create trip", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Create trip", exact: true }).click();
   await page.waitForURL(/\/trips\/[0-9a-f-]+$/);
   const ownedPath = new URL(page.url()).pathname;
   await page.getByRole("heading", { name: "Browser-owned trip" }).waitFor();
@@ -279,7 +279,7 @@ async function checkOrganizerBrowser(context: BrowserContext, page: Page, localD
   await holdReply(preview, "/api" + ownedPath + "/match/preview",
     () => preview.getByRole("button", { name: "Preview", exact: true }).click());
   const search = await context.newPage();
-  await search.goto(origin);
+  await search.goto(origin + "/create");
   await search.getByLabel("Trip type").selectOption("address");
   await holdReply(search, "/api/locations/search",
     () => search.getByRole("combobox", { name: "Venue" }).fill("event hall"));
@@ -446,7 +446,7 @@ async function checkReviewCorrections(page: Page, setupUrl: string, ownedTrip: s
     await page.evaluate(({pendingKey,create,user})=>sessionStorage.setItem(pendingKey,
       JSON.stringify({version:2,scope:"organizer",organizerId:user,operation:create})),{pendingKey,create,user});
     const recoveryDeadline = await shorten();
-    await page.goto(origin);
+    await page.goto(origin + "/create");
     await page.getByRole("button",{name:"Retry creation"}).click();
     await page.waitForURL(origin+"/trips/"+createdId);
     await page.getByRole("heading",{name:"Recovered creation"}).waitFor();
@@ -454,7 +454,7 @@ async function checkReviewCorrections(page: Page, setupUrl: string, ownedTrip: s
 
     const malformed = JSON.stringify({key:randomUUID(),method:"POST",canonicalRoute:"/api/trips",tripId:null,normalizedBody:{}});
     await page.evaluate(({pendingKey,malformed})=>sessionStorage.setItem(pendingKey,malformed),{pendingKey,malformed});
-    await page.goto(origin);
+    await page.goto(origin + "/create");
     await page.getByRole("alert").filter({hasText:"unreadable operation"}).waitFor();
     assert.equal(await page.evaluate(key=>sessionStorage.getItem(key),pendingKey),malformed);
     assert.equal(await page.getByRole("button",{name:"Check earlier creation"}).count(),0);
@@ -743,7 +743,7 @@ async function main() {
     let context=await chromium.launchPersistentContext(profile,{headless:true});
     try {
       let page=await context.newPage();
-      await page.goto(origin);
+      await page.goto(origin + "/create");
       assert.equal(await page.evaluate(()=>isSecureContext && !!navigator.locks),true);
       const pendingKey = "groupride.pending.v1";
       assert.equal(await page.getByRole("button", {name:"Create trip", exact:true}).count(), 0);
@@ -762,7 +762,7 @@ async function main() {
       assert.equal(await old.headerValue("idempotency-replayed"),"true");
       await page.waitForURL(origin+"/trips/"+legacyTrip);
       assert.equal(await page.evaluate(key=>sessionStorage.getItem(key),pendingKey),null);
-      await page.goto(origin);
+      await page.goto(origin + "/create");
       const unknownKey=randomUUID();
       await page.evaluate(({pendingKey,unknownKey,oldBody})=>{
         sessionStorage.setItem(pendingKey,JSON.stringify({
@@ -778,7 +778,7 @@ async function main() {
       console.log("Fresh creation leaves the slot empty; legacy probe clears a proven receipt and retains an unresolved one.");
       const blocked = await context.newPage();
       try {
-        await blocked.goto(origin);
+        await blocked.goto(origin + "/create");
         const raw = JSON.stringify({ key: oldKey, method: "POST", canonicalRoute: "/api/trips", normalizedBody: oldBody, tripId: null });
         await blocked.evaluate(({key,raw}) => sessionStorage.setItem(key, raw), {key:pendingKey,raw});
         await blocked.addInitScript(key => {

@@ -48,6 +48,7 @@ function routeScope(value: PendingOperation): "guest" | "trip" | null {
   const match = tripRoute.exec(value.canonicalRoute);
   if (!match || match[1] !== value.tripId) return null;
   const suffix = match[2] ?? "";
+  if (value.method === "DELETE" && !suffix) return "trip";
   if (value.method === "POST" && ["/drivers", "/requests", "/expiry", "/claim", "/match/commit", "/match/clear"].includes(suffix)) return "trip";
   if (value.method === "PATCH" && (!suffix || new RegExp(`^/(drivers|requests)/${uuidSource}$`).test(suffix))) return "trip";
   return null;
@@ -81,6 +82,7 @@ function valid(op: StoredOperation) {
   if (!route || !validBody(op, route)) return false;
   if (route === "guest") return op.scope === "guest" && !op.organizerId && !op.adopt;
   if (route !== "trip") return false;
+  if (op.method === "DELETE" && (op.scope !== "organizer" || op.adopt !== undefined)) return false;
   if (op.scope === "organizer") return typeof op.organizerId === "string" && uuid.test(op.organizerId)
     && (op.adopt === undefined || op.adopt === true);
   return (op.scope === "legacy" || op.scope === "legacy-unbound") && !op.organizerId && !op.adopt

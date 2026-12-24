@@ -230,6 +230,7 @@ export function LocationPicker({
         choose(suggestions[active]);
       }
     } else if (e.key === "Escape") {
+      if (open) e.preventDefault(); // Close suggestions before dismissing the trip dialog.
       setOpen(false);
     }
   }

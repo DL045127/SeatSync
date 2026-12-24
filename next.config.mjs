@@ -1,7 +1,7 @@
 /** @type {import("next").NextConfig} */
 const config = {
   async headers() {
-    return ["/", "/sign-in", "/my-trips", "/trips/:tripId"].map(source => ({
+    return ["/", "/create", "/sign-in", "/my-trips", "/trips/:tripId"].map(source => ({
       source,
       headers: [
         { key: "Cache-Control", value: "private, no-store" },
