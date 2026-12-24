@@ -175,13 +175,13 @@ export function OrganizerNav({ page = "trip" }: { page?: "home" | "trip" | "acco
   if (!header) return null;
   const signedIn = view?.state.kind === "signed-in";
   const label = signedIn ? "Organizer account" : "Sign in";
-  const openAccount = () => openSignIn(location.pathname);
+  const openAccount = () => openSignIn(location.pathname, "profile");
   return createPortal(<>
     {page !== "home" && <a className="nav-icon back-trips" href="/my-trips" aria-label="Back to My Trips" title="Back to My Trips">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7" /></svg>
     </a>}
     {page !== "account" && <button className="nav-icon profile" type="button" title={label} aria-label={label}
-      popoverTarget={signedIn ? "organizer-menu" : undefined} onClick={signedIn ? undefined : openAccount}>
+      popoverTarget={signedIn ? "organizer-menu" : undefined} onClick={signedIn ? undefined : () => openSignIn(location.pathname)}>
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4" /><path d="M4 21a8 7 0 0 1 16 0" /></svg>
     </button>}
     {page !== "account" && signedIn && <div id="organizer-menu" popover="auto" className="profile-dropdown">

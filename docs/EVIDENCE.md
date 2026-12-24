@@ -1,5 +1,11 @@
 # Project evidence
 
+## Organizer sign-in destination
+
+The student requested My Trips after organizer sign-in. Scope over `920bfe5` covers the sign-in and profile destinations, verified return paths, browser checks and documentation. Student review pending.
+
+The working diff separates the explicit profile view from the ordinary sign-in route and clears the saved trip return on logout. The production build, TypeScript, lint, whitespace and Chromium authentication probe passed in isolation using fixture email and disposable PostgreSQL on 55433. The probe verified My Trips after login and on direct sign-in visits with an active session, explicit profile access, pending-trip recovery, removal of the saved return path after logout and clearing of the competing sign-in form. The manual server needs a rebuild and restart.
+
 ## Organizer profile dropdown
 
 The student requested that the sign-in page show no back arrow after sign-out. Follow-up on the working diff over `5447220` checks the existing signed-in rendering condition in Chromium. Student review pending.

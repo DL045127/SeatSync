@@ -232,8 +232,9 @@ async function checkOrganizerBrowser(context: BrowserContext, page: Page, localD
   await page.waitForURL(origin + "/my-trips");
   await contender.getByRole("alert").filter({ hasText: /browser session changed/i }).waitFor();
   assert.equal(dispatchedBySecond, 0);
-  await contender.getByLabel("Email address").waitFor();
-  assert.equal(await contender.getByLabel("Email address").inputValue(), "");
+  await contender.getByRole("link", { name: "Continue to My Trips" }).waitFor();
+  assert.equal(await contender.getByLabel("Email address").count(), 0);
+  assert.equal(await contender.getByRole("heading", { name: "Organizer profile" }).count(), 0);
   assert.equal(await contender.getByLabel("Verification code").count(), 0);
   assert.equal(await contender.getByText("queued-organizer@example.test").count(), 0);
   await contender.close();
@@ -286,7 +287,7 @@ async function checkOrganizerBrowser(context: BrowserContext, page: Page, localD
   await holdReply(page, "/api" + ownedPath + "/drivers",
     () => page.getByRole("button", { name: "Retry", exact: true }).click());
   const switcher = await context.newPage();
-  await switcher.goto(origin + "/sign-in");
+  await switcher.goto(origin + "/sign-in?view=profile");
   await codeFromForm(switcher, localDir, "browser-switch@example.test");
   await verifyFromForm(switcher, "/my-trips");
   await switcher.close();
@@ -346,7 +347,7 @@ async function checkOrganizerBrowser(context: BrowserContext, page: Page, localD
   assert.deepEqual(await page.evaluate(key => JSON.parse(sessionStorage.getItem(key) ?? "null"), pendingKey), slot);
   await page.getByRole("button", { name: "View profile" }).waitFor();
   await page.getByRole("button", { name: "View profile" }).click();
-  await page.waitForURL(origin + "/sign-in");
+  await page.waitForURL(origin + "/sign-in?view=profile");
   await codeFromForm(page, localDir, owner);
   await verifyFromForm(page, ownedPath);
   await page.getByRole("button", { name: "Retry", exact: true }).click();
@@ -552,7 +553,7 @@ async function checkVerifyReadback(page: Page, localDir: string) {
 
 async function checkLateLogout(context: BrowserContext, current: Page, localDir: string) {
   const abandoned = await context.newPage();
-  await abandoned.goto(origin + "/sign-in");
+  await abandoned.goto(origin + "/sign-in?view=profile");
   const wire = await playwrightRequest.newContext({ baseURL: origin, extraHTTPHeaders: { Origin: origin } });
   let deliver!: (header: string) => void;
   let fail!: (error: unknown) => void;
@@ -961,6 +962,12 @@ async function main() {
       await page.getByRole("link", { name: "Manage Browser-owned trip" }).waitFor();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
       await page.goto(origin + "/sign-in");
+      await page.waitForURL(origin + "/my-trips");
+      await page.getByRole("link", { name: "Manage Browser-owned trip" }).waitFor();
+      await page.getByRole("link", { name: "Manage Browser-owned trip" }).click();
+      await page.getByRole("button", { name: "Organizer account" }).click();
+      await page.getByRole("button", { name: "View profile" }).click();
+      await page.waitForURL(origin + "/sign-in?view=profile");
       await page.getByRole("button", { name: "Sign out all browsers" }).waitFor();
       const backToTrips = page.getByRole("link", { name: "Back to My Trips", includeHidden: true });
       await backToTrips.waitFor();
@@ -977,6 +984,7 @@ async function main() {
       await signedOut;
       await page.getByRole("button", { name: "Email a code" }).waitFor();
       await checkSignedOutPage();
+      assert.equal(await page.evaluate(() => sessionStorage.getItem("groupride.organizer.return")), null);
       await page.waitForFunction(()=> { const m=JSON.parse(localStorage.getItem("groupride.organizer")??"null"); return m?.instance===null && !m.pending; });
       await page.goBack();
       await checkSignedOutPage();

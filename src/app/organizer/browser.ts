@@ -163,6 +163,8 @@ export async function signOutBrowser(snapshot: BrowserSession, all: boolean) {
     const { status, body } = await readSession(expected);
     if (status === 200 && !body.user) {
       publish(null);
+      // A later sign-in must not inherit the trip that opened this profile.
+      try { sessionStorage.removeItem(returnKey); } catch { /* Storage may be unavailable. */ }
       return;
     }
     if (status === 200 && body.instance === expected && snapshot.kind === "signed-in") publish(expected);
@@ -191,10 +193,10 @@ export function deliberateNavigation() {
   } catch { return false; }
 }
 
-export function openSignIn(returnPath: string) {
+export function openSignIn(returnPath: string, view: "sign-in" | "profile" = "sign-in") {
   try { sessionStorage.setItem(returnKey, safeOrganizerPath(returnPath)); } catch { /* default to My Trips */ }
   // Replace the document to drop private router and component state.
-  location.replace("/sign-in");
+  location.replace(view === "profile" ? "/sign-in?view=profile" : "/sign-in");
 }
 
 export function finishSignIn() {

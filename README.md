@@ -116,7 +116,7 @@ Open [sign-in](http://127.0.0.1:3000/sign-in) and use your own authorized inbox.
 
 ### Manual UX walkthrough
 
-1. Open [GroupRide](http://127.0.0.1:3000/) using one of the two launch modes above. Choose **Sign in to get started**. The email code works for new and returning organizers. Once signed in, the home page shows **My Trips**. Select **Create trip** to open the dialog. Try closing it with **×** or Escape, then reopen it. Choose a future departure and confirm the time zone.
+1. Open [GroupRide](http://127.0.0.1:3000/) using one of the two launch modes above. Choose **Sign in to get started**. The email code works for new and returning organizers. After verification, the app opens **My Trips**. If you already have a session, opening the sign-in page also takes you there. Select **Create trip** to open the dialog. Try closing it with **×** or Escape, then reopen it. Choose a future departure and confirm the time zone.
 2. For a simple first run, use **Zones** and follow the [guest and departure walkthrough](#manually-test-guest-registration-and-departure). For **Addresses**, use Event Hall, Driver Start Delta and Pickup Alpha as in the [fixture example](#address-trips-with-the-offline-fixture-checkpoint-a-verified).
 3. Copy the invite into a separate private browser window on this computer. Confirm a guest can join without organizer access. Keep the private registration link separate from the shared invite.
 4. Preview, edit if desired, save and reload. Reopen the trip from **My Trips**. Check the guest’s assignment, then withdraw the guest and verify that the old plan clears. Rematch.

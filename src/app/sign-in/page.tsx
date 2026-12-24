@@ -22,6 +22,7 @@ type Challenge = {
 
 export default function SignIn() {
   const [session, setSession] = useState<BrowserSession>();
+  const [profileRequested, setProfileRequested] = useState(false);
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
   const [challenge, setChallenge] = useState<Challenge>();
@@ -35,6 +36,7 @@ export default function SignIn() {
   useEffect(() => {
     let alive = true;
     let sequence = 0;
+    const profile = new URLSearchParams(location.search).get("view") === "profile";
     function clearForm() {
       formGeneration.current++;
       setChallenge(undefined);
@@ -49,10 +51,16 @@ export default function SignIn() {
       void browserSession().then(value => {
         if (!alive || request !== sequence) return;
         const previous = observed.current;
+        // Verification owns its redirect, including the validated trip return path.
+        if (value.kind === "signed-in" && !profile && !ownVerification && !previous) {
+          location.replace("/my-trips");
+          return;
+        }
         if (!ownVerification && previous && (
           value.kind === "unavailable" || previous.kind === "unavailable" ||
           value.marker !== previous.marker || expectedInstance(value) !== expectedInstance(previous)
         )) clearForm();
+        setProfileRequested(profile);
         observed.current = value;
         setSession(value);
       });
@@ -139,11 +147,18 @@ export default function SignIn() {
     }
   }
 
+  const profile = profileRequested && session?.kind === "signed-in";
+  if (session?.kind === "signed-in" && !profile) {
+    return <main className="page sign-in-page" id="main-content">
+      {error && <p role="alert">{error}</p>}
+      <a href="/my-trips">Continue to My Trips</a>
+    </main>;
+  }
   return <main className="page sign-in-page" id="main-content" tabIndex={-1}>
     <header className="page-heading">
-      <h1>{session?.kind === "signed-in" ? "Organizer profile" : "Organizer sign-in"}</h1>
-      {session?.kind === "signed-in" && <OrganizerNav page="account" />}
-      <p>{session?.kind === "signed-in" ? "To switch accounts, request a code for another email address."
+      <h1>{profile ? "Organizer profile" : "Organizer sign-in"}</h1>
+      {profile && <OrganizerNav page="account" />}
+      <p>{profile ? "To switch accounts, request a code for another email address."
         : "We’ll email you a six-digit code. Your verified mailbox controls access to your active trips."}</p>
     </header>
     {session && <AccountActions state={session} />}
