@@ -6,6 +6,7 @@ import { canonicalDataset, DatasetMismatch, readDataset, sameDataset } from "./d
 import { appRole, assertLocalTarget, datasetLock, type LocalDatabase, setupRole } from "./local-target.ts";
 import { createPool } from "./pool.ts";
 import { withTransaction } from "./transaction.ts";
+import { assertBoundAuthConfig, authConfig, keyFingerprint, type BoundAuthConfig } from "../auth/config.ts";
 
 const migrationDirectory = new URL("../../db/migrations/", import.meta.url);
 
@@ -53,7 +54,7 @@ async function seed(client: PoolClient): Promise<void> {
 export async function runSetup(
   url: string,
   database: LocalDatabase,
-  action: "migrate" | "reset",
+  action: "migrate" | "reset" | "rotate-auth",
 ): Promise<string | undefined> {
   assertLocalTarget(url, database, setupRole);
   const pool = createPool(url, 1);
@@ -80,14 +81,57 @@ export async function runSetup(
       if (sessions.rows[0]?.present) throw new Error("Stop the app and disconnect app clients before setup.");
 
       const fresh = await migrate(client);
-      if (action === "migrate") {
+      if (action === "migrate" || action === "rotate-auth") {
         if (fresh) await seed(client);
         if (!sameDataset(await readDataset(client), canonicalDataset)) throw new DatasetMismatch();
+        if (action === "rotate-auth") {
+          const config = authConfig();
+          if (config.mode === "off") throw new Error("Enable the existing mail mode for rotation.");
+          const existing = (await client.query<BoundAuthConfig>("SELECT * FROM organizer_auth_config FOR UPDATE")).rows[0];
+          if (!existing || existing.mail_mode !== config.mode) throw new Error("Rotation requires the existing bound dataset mail mode.");
+          const now = (await client.query<{now:Date}>("SELECT clock_timestamp() AS now")).rows[0].now;
+          const otpFingerprint = keyFingerprint(config.otpKey);
+          const rateFingerprint = keyFingerprint(config.rateKey);
+          const rotateOtp = existing.otp_fingerprint !== otpFingerprint;
+          const otpVersionChanged = existing.otp_version !== config.otpVersion;
+          if (rotateOtp !== otpVersionChanged) {
+            throw new Error("OTP rotation requires both a new key and a new version.");
+          }
+          const proposed = { ...existing, otp_version: config.otpVersion, otp_fingerprint: otpFingerprint };
+          if (existing.rate_fingerprint !== rateFingerprint) {
+            if (existing.rate_version === config.rateVersion || (existing.rotation_deadline && existing.rotation_deadline > now)) {
+              throw new Error("Rate key rotation requires a new version and completed prior overlap.");
+            }
+            const hasPrevious = config.previousRateKey && config.previousRateVersion === existing.rate_version
+              && keyFingerprint(config.previousRateKey) === existing.rate_fingerprint;
+            if (!hasPrevious) {
+              const active = (await client.query<{active:boolean}>(`SELECT EXISTS (
+                SELECT 1 FROM organizer_auth_attempts WHERE occurred_at > $1::timestamptz - interval '24 hours') AS active`, [now])).rows[0].active;
+              if (active) throw new Error("Previous rate key required until all admitted events age out.");
+            }
+            proposed.rate_version = config.rateVersion;
+            proposed.rate_fingerprint = rateFingerprint;
+            proposed.previous_rate_version = hasPrevious ? existing.rate_version : null;
+            proposed.previous_rate_fingerprint = hasPrevious ? existing.rate_fingerprint : null;
+            proposed.rotation_deadline = hasPrevious ? new Date(now.getTime() + 86400000) : null;
+          } else if (existing.rate_version !== config.rateVersion) throw new Error("Rate version change requires a new key.");
+          // The same predicate used at runtime checks the complete resulting
+          // configuration before superseding challenges or changing key state.
+          assertBoundAuthConfig(config, proposed, now);
+          if (rotateOtp) {
+            await client.query("UPDATE organizer_email_challenges SET superseded_at = $1 WHERE consumed_at IS NULL AND superseded_at IS NULL", [now]);
+          }
+          await client.query(`UPDATE organizer_auth_config SET otp_version=$1,otp_fingerprint=$2,
+            rate_version=$3,rate_fingerprint=$4,previous_rate_version=$5,previous_rate_fingerprint=$6,rotation_deadline=$7 WHERE singleton`,
+            [proposed.otp_version, proposed.otp_fingerprint, proposed.rate_version, proposed.rate_fingerprint,
+              proposed.previous_rate_version, proposed.previous_rate_fingerprint, proposed.rotation_deadline]);
+        }
         return;
       }
 
       await client.query(`
-        TRUNCATE assignments, match_previews, drivers, ride_requests, participant_location_history, trips, mutation_receipts,
+        TRUNCATE expired_trip_scopes, organizer_sessions, organizer_email_challenges, organizer_auth_attempts, organizer_auth_config, organizer_users,
+          assignments, match_previews, drivers, ride_requests, participant_location_history, trips, mutation_receipts,
           travel_times, saved_places, saved_place_deletions, place_passes, workspace_sessions, workspaces, zone_costs, zones
       `);
       await seed(client);

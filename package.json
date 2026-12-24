@@ -13,6 +13,7 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "db:migrate": "tsx scripts/db.ts migrate",
+    "auth:rotate": "tsx scripts/db.ts rotate-auth",
     "demo:reset": "tsx scripts/db.ts reset",
     "demo": "tsx scripts/demo.ts",
     "demo:invites": "node --import tsx scripts/demo-invites.ts",
@@ -32,6 +33,7 @@
   "dependencies": {
     "highs": "1.16.0",
     "next": "16.4.6",
+    "nodemailer": "11.1.0",
     "pg": "8.23.0",
     "react": "19.2.7",
     "react-dom": "19.2.7",
