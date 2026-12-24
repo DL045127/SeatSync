@@ -5,6 +5,7 @@ set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 cluster="groupride-upgrade-$$"
 docker run --rm -d --network none --name "$cluster" \
+  -e POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 \
   -v "$repo:/workspace:ro" \
   -v "$repo/db/init.sql:/docker-entrypoint-initdb.d/01-groupride.sql:ro" \
   -e POSTGRES_PASSWORD=fictional-upgrade-only postgres:18.7-bookworm -p 55432 >/dev/null
@@ -107,10 +108,27 @@ test "$before" = "$(psql_in -At auth_rollback -c "$projection")"
 test "$(psql_in -At auth_rollback -c "SELECT count(*) FROM schema_migrations")" = 14
 test "$(psql_in -At auth_rollback -c "SELECT to_regclass('public.organizer_sessions') IS NULL")" = t
 
-docker run --rm --network "container:$cluster" -v "$repo:/workspace:ro" -w /workspace \
+# Prove the old writer could connect, drain it, then require a password
+# rejection on the same TCP endpoint before admitting the replacement.
+writer() {
+  pg env PGPASSWORD="$1" psql -X -w -h 127.0.0.1 -p 55432 -U groupride_app -At groupride_test -c 'SELECT count(*) FROM trips'
+}
+test "$(writer local_app)" = 1
+test "$(psql_in -At postgres -c "SELECT count(*) FROM pg_stat_activity WHERE usename='groupride_app'")" = 0
+psql_in -q postgres -c "ALTER ROLE groupride_app PASSWORD 'isolated_replacement'"
+if denial=$(writer local_app 2>&1); then exit 1; fi
+[[ "$denial" == *"password authentication failed"* ]]
+test "$(writer isolated_replacement)" = 1
+echo "Retired writer rejected and replacement authenticated."
+
+git -C "$repo" archive 72e93736cd1f6aa8840a59d13dfebc008b7d8c89 src data package.json |
+docker run --rm -i --network "container:$cluster" -v "$repo:/workspace:ro" -w /workspace \
+  -e GROUPRIDE_EMAIL_MODE=off -e GROUPRIDE_AUTH_ORIGIN=http://127.0.0.1:3000 \
   -e GROUPRIDE_ISOLATED_UPGRADE=1 node:26-bookworm@sha256:46b1474ea201f33d5e7e48161021d9951de265d886ec0e638ebfb430ac3e84be \
   node --input-type=module --eval '
-    import { readFileSync } from "node:fs";
+    import { mkdirSync, readFileSync, symlinkSync } from "node:fs";
+    import { execFileSync } from "node:child_process";
+    import assert from "node:assert/strict";
     import { registerHooks } from "node:module";
     import ts from "typescript";
     // Use the lockfile TypeScript compiler without host-native esbuild binaries.
@@ -121,6 +139,24 @@ docker run --rm --network "container:$cluster" -v "$repo:/workspace:ro" -w /work
       }).outputText;
       return { format: "module", source, shortCircuit: true };
     } });
+    // Run the pre-auth service against the separately restored 014 copy
+    // before accepting any writes. The archive stays inside this container.
+    mkdirSync("/prior");
+    execFileSync("tar", ["-x", "-C", "/prior"], {stdio:["inherit","inherit","inherit"]});
+    symlinkSync("/workspace/node_modules", "/prior/node_modules");
+    const { createPool } = await import("/prior/src/db/pool.ts");
+    const { getTripSnapshot } = await import("/prior/src/trips/service.ts");
+    const prior = createPool("postgresql://groupride_app:isolated_replacement@127.0.0.1:55432/auth_rollback", 1);
+    try {
+      const trip = await getTripSnapshot(prior, "10000000-0000-4000-8000-000000000001");
+      assert.equal(trip.status, "assigned");
+      assert.equal(trip.inviteId, "10000000-0000-4000-8000-000000000002");
+      assert.deepEqual(trip.assignments, [{
+        driverId: "10000000-0000-4000-8000-000000000005",
+        requestId: "10000000-0000-4000-8000-000000000007", pickupCost: 7
+      }]);
+    } finally { await prior.end(); }
+    console.log("Prior service read the restored plan and invitation.");
     await import("./scripts/check-auth-upgrade.ts");
   '
 test "$before" = "$(psql_in -At groupride_test -c "$projection")"

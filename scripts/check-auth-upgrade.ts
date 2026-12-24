@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
-import { readdir } from "node:fs/promises";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
+import { startAuth } from "../src/auth/startup.ts";
 import type { EnabledAuthConfig } from "../src/auth/config.ts";
 import type { OrganizerCaller } from "../src/auth/authorization.ts";
 import { requestCode, verifyCode } from "../src/auth/service.ts";
@@ -20,7 +21,7 @@ const fixture = {
   save: "10000000-0000-4000-8000-000000000010",
 };
 const setupUrl = "postgresql://groupride_setup:local_setup@127.0.0.1:55432/groupride_test";
-const appUrl = "postgresql://groupride_app:local_app@127.0.0.1:55432/groupride_test";
+const appUrl = "postgresql://groupride_app:isolated_replacement@127.0.0.1:55432/groupride_test";
 const config: EnabledAuthConfig = {
   mode: "fixture", origin: "http://127.0.0.1:3000", cookieName: "local-fixture", secure: false,
   otpVersion: "1", otpKey: randomBytes(32), rateVersion: "1", rateKey: randomBytes(32),
@@ -37,7 +38,15 @@ async function main() {
     assert.equal(baseline.rows.at(-1)?.name, "014_trip_details.sql");
     assert.equal((await setup.query("SELECT id FROM trips WHERE id=$1 AND committed_preview_id=$2",
       [fixture.trip, fixture.preview])).rowCount, 1);
+    // Stop after the session tables exist, before ownership and receipt migrations.
+    const name = "015_organizer_accounts.sql";
+    const sql = await readFile(new URL("../db/migrations/" + name, import.meta.url), "utf8");
+    await setup.query(sql);
+    await setup.query("INSERT INTO schema_migrations(name,checksum) VALUES ($1,$2)",
+      [name, createHash("sha256").update(sql).digest("hex")]);
   } finally { await setup.end(); }
+
+  await assert.rejects(startAuth(appUrl), { code: "42P01" });
 
   await runSetup(setupUrl, testDatabase, "migrate");
   // Also verifies the applied checksum path against the same files.

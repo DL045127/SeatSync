@@ -14,7 +14,13 @@ export function startAuth(databaseUrl: string): Promise<void> {
       await authTransaction(pool, "write", async client => {
         // Confirm that authentication migrations and the role are ready even
         // when mail is deliberately disabled.
-        await client.query("SELECT id FROM organizer_sessions LIMIT 0");
+        // Migration 015 alone allows login but cannot enforce ownership.
+        // Check the app role's access through the final expiry migration too.
+        await client.query(`
+          SELECT s.id, t.organizer_id, r.auth_scope, e.invite_digest
+          FROM organizer_sessions s, trips t, mutation_receipts r, expired_trip_scopes e
+          LIMIT 0
+        `);
         if (config.mode !== "off") await bindAuthConfig(client, config);
       });
       await sweepAuth(pool);
