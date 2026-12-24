@@ -956,6 +956,29 @@ for (const committed of [false, true]) {
   });
 }
 
+test("AUTH-21: a restored dashboard stays private until session verification completes", async ({ page }) => {
+  await createTrip(page, "Restored private trip");
+  const heading = page.getByRole("heading", { name: "Restored private trip" });
+  await expect(heading).toBeVisible();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/auth/session", async route => {
+    await gate;
+    await route.continue();
+  });
+  const checked = page.waitForRequest("**/api/auth/session");
+  try {
+    // Exercise persisted events even when Chromium disables the back/forward cache.
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
+    await expect(heading).toBeHidden();
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+    await checked;
+    await expect(heading).toBeHidden();
+    await expect(page.getByText("Checking organizer session…")).toBeVisible();
+  } finally { release(); }
+  await expect(heading).toBeVisible();
+});
+
 test("ISSUE-204: organizer retry blocks a substituted operation and recovers the original", async ({ page }) => {
   const id = await createTrip(page, "Organizer retry identity");
   const trip = `/api/trips/${id}`;

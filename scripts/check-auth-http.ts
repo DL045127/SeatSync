@@ -46,6 +46,7 @@ async function checkTripAuthorization(
     const response=await fetch(origin+route,{method,headers:{
       Origin:origin,"Content-Type":"application/json","Idempotency-Key":key,...identity,
     },...(body===undefined?{}:{body:JSON.stringify(body)})});
+    if (response.status === 426) assert.equal(response.headers.get("set-cookie"), null);
     return {status:response.status,body:await response.json(),replayed:response.headers.get("idempotency-replayed")};
   }
   for (const [method,route,body] of operations) {
@@ -62,10 +63,19 @@ async function checkTripAuthorization(
   assert.equal((await send("GET",trip,undefined,{...organizer,"X-GroupRide-Session":fake})).status,409);
 
   const driverKey=randomUUID();
+  const staleOwner = {...organizer, "X-GroupRide-Protocol":"1"};
+  const beforeStale = await send("GET",trip,undefined,organizer);
+  assert.equal(beforeStale.status,200);
+  const staleWrite = await send("POST",trip+"/drivers",driver,staleOwner,driverKey);
+  assert.equal(staleWrite.status,426);
+  assert.equal(staleWrite.body.operation,undefined);
+  assert.deepEqual((await send("GET",trip,undefined,organizer)).body,beforeStale.body);
   const firstDenial=await send("POST",trip+"/drivers",driver,other,driverKey);
   assert.equal(firstDenial.status,404);
   assert.equal(firstDenial.body.operation,undefined);
-  assert.equal((await send("POST",trip+"/drivers",driver,organizer,driverKey)).status,201);
+  const admitted = await send("POST",trip+"/drivers",driver,organizer,driverKey);
+  assert.equal(admitted.status,201);
+  assert.notEqual(admitted.replayed,"true");
   const otherReplay=await send("POST",trip+"/drivers",driver,other,driverKey);
   assert.equal(otherReplay.status,404);
   assert.equal(otherReplay.body.operation,undefined);
@@ -165,6 +175,29 @@ async function verifyFromForm(page: Page, path: string) {
   await page.waitForURL(origin + path);
 }
 
+// Hold the actual decoded response inside the old document. Aborting the
+// network after a switch cannot prevent this continuation from running.
+async function holdReply(page: Page, path: string, trigger: () => Promise<unknown>) {
+  await page.evaluate(path => {
+    const original = Response.prototype.json;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    Response.prototype.json = async function () {
+      const body = await original.call(this);
+      if (this.url && new URL(this.url).pathname === path) {
+        Response.prototype.json = original;
+        Object.assign(window, { held: this.status, release });
+        await gate;
+      }
+      return body;
+    };
+  }, path);
+  await trigger();
+  await page.waitForFunction(() => "held" in window);
+  const status = await page.evaluate(() => (window as Window & { held?: number }).held);
+  assert.ok(status && status >= 200 && status < 300, path);
+}
+
 async function checkOrganizerBrowser(context: BrowserContext, page: Page, localDir: string, setupUrl: string, legacyTrip: string) {
   const pendingKey = "groupride.pending.v1";
   const owner = "browser-organizer@example.test";
@@ -231,11 +264,69 @@ async function checkOrganizerBrowser(context: BrowserContext, page: Page, localD
   const observer = await context.newPage();
   await observer.goto(origin + "/my-trips");
   await observer.getByRole("link", { name: "Manage Browser-owned trip" }).waitFor();
-  await page.getByRole("button", { name: "Organizer account" }).click();
-  await page.waitForURL(origin + "/sign-in");
-  await codeFromForm(page, localDir, "browser-switch@example.test");
-  await verifyFromForm(page, ownedPath);
+  const history = await context.newPage();
+  await history.goto(origin + "/my-trips");
+  await history.getByRole("link", { name: "Manage Browser-owned trip" }).waitFor();
+  await history.goto("about:blank");
+  const poll = await context.newPage();
+  await poll.goto(origin + ownedPath);
+  await poll.getByRole("heading", {name:"Browser-owned trip"}).waitFor();
+  await holdReply(poll, "/api" + ownedPath, () => poll.evaluate(() => {
+    document.dispatchEvent(new Event("visibilitychange"));
+  }));
+  const preview = await context.newPage();
+  await preview.goto(origin + ownedPath);
+  await holdReply(preview, "/api" + ownedPath + "/match/preview",
+    () => preview.getByRole("button", { name: "Preview", exact: true }).click());
+  const search = await context.newPage();
+  await search.goto(origin);
+  await search.getByLabel("Trip type").selectOption("address");
+  await holdReply(search, "/api/locations/search",
+    () => search.getByRole("combobox", { name: "Venue" }).fill("event hall"));
+  await holdReply(page, "/api" + ownedPath + "/drivers",
+    () => page.getByRole("button", { name: "Retry", exact: true }).click());
+  const switcher = await context.newPage();
+  await switcher.goto(origin + "/sign-in");
+  await codeFromForm(switcher, localDir, "browser-switch@example.test");
+  await verifyFromForm(switcher, "/my-trips");
+  await switcher.close();
+  for (const tab of [page, preview, search, poll]) {
+    await tab.getByRole("heading", { name: "Organizer account changed" }).waitFor();
+    await tab.evaluate(async () => {
+      (window as unknown as { release: () => void }).release();
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    assert.equal(await tab.getByTestId("preview-ready").count(), 0);
+    assert.equal(await tab.getByRole("option").count(), 0);
+    assert.equal(await tab.getByText("Recovery driver").count(), 0);
+  }
+  await preview.close();
+  await search.close();
+  await poll.close();
+  // This entry was created before the account change. A restored document
+  // may require explicit confirmation, while a new document loads the new list.
+  await history.goBack();
+  const changed = history.getByRole("button", { name: "Continue with current account" });
+  const empty = history.getByText("You have no active trips.");
+  await changed.or(empty).waitFor();
+  if (await changed.isVisible()) await changed.click();
+  await empty.waitFor();
+  assert.equal(await history.getByText("Browser-owned trip").count(), 0);
+  await history.goForward();
+  assert.equal(history.url(), "about:blank");
+  await history.close();
+  assert.deepEqual(await page.evaluate(key => JSON.parse(sessionStorage.getItem(key) ?? "null"), pendingKey), slot);
+  await page.getByRole("button", { name: "Continue with current account" }).click();
   await page.getByText("Could not load the current trip.").waitFor();
+  await page.goto(origin + "/my-trips");
+  await page.getByText("You have no active trips.").waitFor();
+  await page.goBack();
+  await page.getByText("Could not load the current trip.").waitFor();
+  await page.goForward();
+  await page.getByText("You have no active trips.").waitFor();
+  await page.goBack();
+  await page.getByText("Could not load the current trip.").waitFor();
+  console.log("Account switch blocked delayed retry, poll, preview and search replies and preserved the pending operation through history navigation.");
   await observer.getByRole("heading", { name: "Organizer account changed" }).waitFor();
   assert.equal(await observer.getByRole("link", { name: "Manage Browser-owned trip" }).count(), 0);
   await observer.getByRole("button", { name: "Continue with current account" }).click();
@@ -497,6 +588,62 @@ async function checkLateLogout(context: BrowserContext, current: Page, localDir:
   }
 }
 
+async function checkAdmissionAndExpiry(page: Page, setupUrl: string, localDir: string) {
+  const pool = createPool(setupUrl, 1);
+  const client = await playwrightRequest.newContext({baseURL:origin, extraHTTPHeaders:{Origin:origin}});
+  try {
+    const instance = await page.evaluate(() => JSON.parse(localStorage.getItem("groupride.organizer")!).instance);
+    const owner = (await pool.query("SELECT user_id FROM organizer_sessions WHERE id=$1",[instance])).rows[0];
+    const session = () => page.request.get(origin + "/api/auth/session", {headers:{"X-GroupRide-Session":instance}});
+    assert.equal((await (await session()).json()).user.id,owner.user_id);
+    const marker = await page.evaluate(() => {
+      const saved = localStorage.getItem("groupride.organizer");
+      localStorage.removeItem("groupride.organizer");
+      return saved;
+    });
+    assert.ok(marker);
+    await page.reload();
+    await page.getByRole("heading", {name:"Check your browser session"}).waitFor();
+    assert.equal(await page.getByRole("heading", {name:"My Trips"}).count(),0);
+    await page.evaluate(saved => localStorage.setItem("groupride.organizer",saved),marker);
+    await page.reload();
+    await page.getByText("You have no active trips.").waitFor();
+    await pool.query(`UPDATE organizer_sessions SET issued_at=now()-interval '30 days',
+      last_activity_at=now()-interval '30 days', idle_expires_at=now(), absolute_expires_at=now()+interval '60 days'
+      WHERE id=$1`,[instance]);
+    assert.deepEqual(await (await session()).json(),{user:null});
+    await page.reload();
+    await page.getByRole("button",{name:"Sign in to see your trips"}).waitFor();
+
+    // Isolate a fresh source window without removing any challenge or identity.
+    await pool.query("UPDATE organizer_auth_attempts SET occurred_at=occurred_at-interval '2 hours'");
+    const issue = (email:string) => client.post("/api/auth/email/request",{data:{email,expectedInstance:null}});
+    const known = await issue("WRONG-CODE-RETRY@example.test");
+    const alias = "wrong-code-retry+alias@example.test";
+    const fresh = await issue(alias);
+    assert.equal(known.status(),202);
+    assert.equal(fresh.status(),202);
+    const challenge = await fresh.json();
+    assert.deepEqual(Object.keys(await known.json()).sort(),Object.keys(challenge).sort());
+    const mail = JSON.parse(await readFile(path.join(localDir,"test-auth-mail",challenge.label+".json"),"utf8"));
+    assert.equal(mail.recipient,alias);
+    const login = await client.post("/api/auth/email/verify",{data:{
+      email:alias,challengeId:challenge.challengeId,code:mail.code,expectedInstance:null,attemptId:randomUUID(),
+    }});
+    assert.equal(login.status(),200);
+    assert.notEqual((await login.json()).user.id,owner.user_id);
+    // Two admitted requests plus 18 malformed attempts fill the one local source.
+    for (let i=1;i<=19;i++) {
+      const response = await client.post("/api/auth/email/request", {
+        headers:{"X-Forwarded-For":i%2 ? "192.0.2."+i : "::ffff:192.0.2."+i}, data:{},
+      });
+      assert.equal(response.status(),i===19 ? 429 : 400);
+      if(i===19) assert.ok(Number(response.headers()["retry-after"])>0);
+    }
+    console.log("Marker loss, day-30 expiry, plus-alias separation, generic challenge responses and shared source limits passed.");
+  } finally { await client.dispose(); await pool.end(); }
+}
+
 async function main() {
   if (existsSync(".env")) loadEnvFile();
   const setupUrl = process.env.TEST_SETUP_DATABASE_URL!;
@@ -552,10 +699,12 @@ async function main() {
   } finally {
     if(wrongOrigin.exitCode===null && wrongOrigin.signalCode===null){wrongOrigin.kill("SIGKILL");await wrongExited;}
   }
+  const audited = new Set<string>();
   function launch() {
     const processHandle = spawn(process.execPath,args,{env,stdio:["ignore","pipe","inherit"]});
-    processHandle.stdout.pipe(process.stdout);
-    return { processHandle, exited: new Promise(resolve => processHandle.once("exit", resolve)) };
+    let output = "";
+    processHandle.stdout.on("data", chunk => { output += String(chunk); });
+    return { processHandle, output: () => output, exited: new Promise(resolve => processHandle.once("close", resolve)) };
   }
   async function ready(server: ReturnType<typeof launch>) {
     for (let i=0;i<100;i++) {
@@ -571,6 +720,20 @@ async function main() {
     if (server.processHandle.exitCode === null && server.processHandle.signalCode === null) {
       server.processHandle.kill("SIGKILL");
       await server.exited;
+    }
+    const lines = server.output().split(/\r?\n/);
+    for (const line of lines) {
+      assert.ok(!/@example\.test|Bearer |Set-Cookie:|Idempotency-Key:|\/api\/trips\/[0-9a-f-]{36}/i.test(line),
+        "Private information in server output");
+      if (!line.startsWith("{")) continue;
+      const row = JSON.parse(line);
+      assert.deepEqual(Object.keys(row).sort(), ["event","eventId","reason","result","route","timestamp"]);
+      assert.match(row.eventId,/^[a-f0-9-]{36}$/);
+      assert.equal(new Date(row.timestamp).toISOString(),row.timestamp);
+      assert.match(row.route,/^\/api\/(auth\/(email\/(request|verify)|sign-out(-all)?)|trips\/:tripId\/claim|:resource)$/);
+      assert.ok(Number.isInteger(row.result) && row.result >= 200 && row.result < 600);
+      assert.ok(["confirmed","rejected","unavailable-or-uncertain"].includes(row.reason));
+      audited.add(row.event);
     }
   }
   let server = launch();
@@ -824,11 +987,16 @@ async function main() {
       await verifyFromForm(page,"/my-trips");
       await page.getByText("You have no active trips.").waitFor();
       console.log("A local wrong-code response preserved the challenge for a corrected code.");
+      await checkAdmissionAndExpiry(page,setupUrl,localDir);
     } finally { await context.close(); }
   } finally {
-    await stop(server);
-    await runSetup(setupUrl,testDatabase,"reset");
-    await rm(localDir,{recursive:true,force:true});
+    try { await stop(server); }
+    finally {
+      await runSetup(setupUrl,testDatabase,"reset");
+      await rm(localDir,{recursive:true,force:true});
+    }
   }
+  assert.deepEqual([...audited].sort(),["authorization","claim","delivery","email/request","email/verify","sign-out","sign-out-all"]);
+  console.log("Sanitized audit output verified across both server launches.");
 }
 main().catch(error=>{console.error(error instanceof Error ? error.message : "Authentication HTTP check failed.");process.exitCode=1;});

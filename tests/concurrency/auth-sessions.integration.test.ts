@@ -10,6 +10,7 @@ import { activity, authTransaction, probeSession, requestCode, signOut, sweepAut
 import type { CodeMail } from "../../src/auth/mail.ts";
 import { authorizeOrganizer, authorizeTripOwner, type OrganizerCaller } from "../../src/auth/authorization.ts";
 import { tokenDigest } from "../../src/auth/session.ts";
+import { admit, buckets, lockBuckets } from "../../src/auth/limits.ts";
 
 if (existsSync(".env")) loadEnvFile();
 const setupUrl = process.env.TEST_SETUP_DATABASE_URL!;
@@ -81,6 +82,12 @@ test("AUTH-01/02/03/05/16/20: independent challenges, durable guesses, digest se
   expect((await app.query("SELECT idle_expires_at FROM organizer_sessions WHERE id=$1",[info.instance])).rows).toEqual(before.rows);
   await activity(app,token,info.instance);
   expect((await app.query("SELECT idle_expires_at FROM organizer_sessions WHERE id=$1",[info.instance])).rows[0].idle_expires_at.getTime()).toBeGreaterThan(before.rows[0].idle_expires_at.getTime());
+  // Day 89. Lose the activity response and recover the exact fixed ceiling by readback.
+  await setup.query(`UPDATE organizer_sessions SET issued_at=now()-interval '89 days',
+    idle_expires_at=now()+interval '1 hour',absolute_expires_at=now()+interval '1 day' WHERE id=$1`, [info.instance]);
+  const ceiling = (await setup.query("SELECT absolute_expires_at FROM organizer_sessions WHERE id=$1",[info.instance])).rows[0];
+  await activity(app,token,info.instance);
+  expect((await probeSession(app,token,info.instance,null)).body).toMatchObject({expiresAt:ceiling.absolute_expires_at.toISOString()});
   expect((await signOut(app, token, info.instance, false)).status).toBe(204);
   expect((await probeSession(app,token,info.instance,null)).body).toEqual({user:null});
   await expect(authTransaction(app,"write",client=>authorizeOrganizer(client,caller,true))).rejects.toMatchObject({code:"AUTH_REQUIRED"});
@@ -155,6 +162,56 @@ test("AUTH-05/16: session expiry is checked after database lock waits", async ()
     expect(await attempt).toMatchObject({code:"SESSION_CHANGED"});
     expect((await probeSession(app,token,instance,null)).body).toEqual({user:null});
   } finally { await blocker.query("ROLLBACK"); blocker.release(); }
+});
+
+test("AUTH-03/20: pending delivery releases the only connection and does not bypass cooldown", async () => {
+  const pool = createPool(appUrl, 1);
+  const input = { email:"parallel+delivery@example.test", expectedInstance:null };
+  let release!: () => void;
+  let started!: () => void;
+  const ready = new Promise<void>(resolve => { started = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const first = requestCode(pool, config, async () => { started(); await gate; }, undefined, input);
+  try {
+    await Promise.race([ready, first.then(() => { throw new Error("Missing delivery"); })]);
+    const denied = await requestCode(pool, config, transport, undefined, input);
+    expect(denied.status).toBe(429);
+    expect(denied.retryAfter).toBeGreaterThan(0);
+    expect(denied.retryAfter).toBeLessThanOrEqual(60);
+    await setup.query("UPDATE organizer_auth_attempts SET occurred_at=occurred_at-interval '61 seconds' WHERE scope='email'");
+    const later = await requestCode(pool, config, transport, undefined, input);
+    expect(later.status).toBe(202);
+  } finally {
+    release();
+    await pool.end();
+  }
+  expect((await first).status).toBe(202);
+});
+
+test("AUTH-20: final source debit dominates mailbox cooldown and sender window expires exactly", async () => {
+  const client = await app.connect();
+  const selected = buckets({...config,rateKey:randomBytes(32)}, "issue", "limits@example.test");
+  const now = new Date("2030-01-02T00:00:00Z");
+  try {
+    await client.query("BEGIN");
+    await lockBuckets(client, selected);
+    const seed = async (index:number, count:number, age:number) => {
+      const bucket = selected[index];
+      await client.query(`INSERT INTO organizer_auth_attempts(kind,scope,subject_digest,occurred_at)
+        SELECT 'issue',$1,$2,$3 FROM generate_series(1,$4::int)`,
+        [bucket.scope,bucket.digests[0],new Date(now.getTime()-age),count]);
+    };
+    await seed(0,19,1000);
+    await seed(1,1,1000);
+    expect(await admit(client,selected,now,true)).toBe(3599);
+    expect(await admit(client,selected,now,false)).toBe(3599);
+    await seed(2,100,0);
+    expect(await admit(client,selected,new Date(now.getTime()+86_399_999),true)).toBe(1);
+    expect(await admit(client,selected,new Date(now.getTime()+86_400_000),true)).toBe(0);
+  } finally {
+    await client.query("ROLLBACK");
+    client.release();
+  }
 });
 
 test("AUTH-12/20: offline key rotation preserves admission history and reset removes authentication data", async () => {

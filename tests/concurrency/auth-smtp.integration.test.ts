@@ -17,6 +17,20 @@ function config(port:number,secure:boolean): EnabledAuthConfig {
 }
 const mail={recipient:"recipient@example.test",code:"123456",label:"test",issuedAt:new Date(0).toISOString()};
 
+test("AUTH-20: a silent SMTP peer times out before any credentials are sent", async () => {
+  let bytes = 0;
+  const server = createServer(socket => {
+    socket.on("data", chunk => { bytes += chunk.length; });
+  });
+  await once(server.listen(0,"127.0.0.1"),"listening");
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Invalid fixture socket.");
+    await expect(smtpTransport(config(address.port,false))(mail)).rejects.toMatchObject({code:"ETIMEDOUT"});
+    expect(bytes).toBe(0);
+  } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
+});
+
 test("AUTH-22: SMTP rejects a server that omits STARTTLS before sending credentials", async () => {
   const commands:string[]=[];
   const server=createServer(socket=>{

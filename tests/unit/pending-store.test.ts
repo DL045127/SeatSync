@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { claimSlot, markGuestPassCleanup, readPending, samePending, storageWritable, type StoredOperation } from "../../src/app/trips/pendingStore.ts";
+import { adoptPending, claimSlot, markGuestPassCleanup, readPending, samePending, storageWritable, type StoredOperation } from "../../src/app/trips/pendingStore.ts";
 import type { PendingOperation } from "../../src/app/trips/reducer.ts";
 
 const key = "groupride.pending.v1";
@@ -50,6 +50,29 @@ test.each(cases)("ISSUE-201 validates $method $route in both storage formats", (
     expect(storage.get(key)).toBe(raw);
   }
 });
+
+test.each(["organizer", "legacy", "legacy-unbound"] as const)(
+  "ISSUE-204: %s creation recovery rejects a body-only substitution", scope => {
+    const expected: StoredOperation = {
+      key:requestKey, method:"POST", tripId:null, canonicalRoute:"/api/trips", scope,
+      normalizedBody:{name:"Original",destinationLabel:"Union",departAt:"2028-01-01T12:00:00Z"},
+      ...(scope === "organizer" && {organizerId:participant}),
+    };
+    expect(claimSlot(expected)).toEqual({ok:true});
+    const original = storage.get(key)!;
+    const changed = original.replace("Original","Replacement");
+    storage.set(key,changed);
+    expect(readPending(false)).not.toBeNull();
+    expect(samePending(readPending(false),expected)).toBe(false);
+    expect(adoptPending(expected,participant)).toBeNull();
+    expect(storage.get(key)).toBe(changed);
+    storage.set(key,original);
+    expect(samePending(readPending(false),expected)).toBe(true);
+    if (scope !== "organizer") {
+      expect(adoptPending(expected,participant)).toMatchObject({scope:"organizer",organizerId:participant,adopt:true});
+    }
+  },
+);
 
 test("ISSUE-201 validates the owner-bound claim body", () => {
   const operation: PendingOperation = {key:requestKey,method:"POST",canonicalRoute:`/api/trips/${trip}/claim`,tripId:trip,normalizedBody:{}};
