@@ -125,6 +125,11 @@ export async function insertTrip(
   return result.rows[0];
 }
 
+export async function expireTrip(client: PoolClient, tripId: string): Promise<void> {
+  // Round down to the column precision so even an immediate read sees expiry.
+  await client.query("UPDATE trips SET expires_at = date_trunc('milliseconds', clock_timestamp()) WHERE id = $1", [tripId]);
+}
+
 export async function extendTripExpiry(client: PoolClient, tripId: string): Promise<boolean> {
   const result = await client.query(
     `UPDATE trips SET expires_at = expires_at + interval '24 hours'

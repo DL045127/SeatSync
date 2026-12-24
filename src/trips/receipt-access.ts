@@ -132,7 +132,9 @@ export async function authorizeMutation(
   if (!after && create && access.recovery !== undefined && !session) throw authRequired();
   if (access.recovery === "adopt" && !session) throw authRequired();
   if (!after && access.recovery === "probe") throw new AuthDenial(409,"NO_RECEIPT","No completed operation was found.");
-  if (!after && expired && (guest || claim || (scope === "organizer" && access.recovery !== "adopt"))) throw inaccessibleTrip();
+  // If another tab deleted the trip first, resolve the authenticated owner's
+  // pending deletion with a stripped expired receipt, even after purge.
+  if (!after && expired && (guest || claim || (scope === "organizer" && request.method !== "DELETE" && access.recovery !== "adopt"))) throw inaccessibleTrip();
   if (!after && !create && !trip && !expired) throw inaccessibleTrip();
   return { trip, existing: after, scope, organizerId, guestDigest, expired };
 }

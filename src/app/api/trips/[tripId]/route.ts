@@ -1,9 +1,18 @@
 import { inaccessibleTrip } from "../../../../auth/authorization.ts";
-import { appPool, readJsonBody, readRequestKey, runMutation, runPreview, readOrganizerRequest, readMutationAccess } from "../../http.ts";
-import { editTripDetails, getTripSnapshot } from "../../../../trips/service.ts";
+import { appPool, readEmptyBody, readJsonBody, readRequestKey, runMutation, runPreview, readOrganizerRequest, readMutationAccess } from "../../http.ts";
+import { deleteTrip, editTripDetails, getTripSnapshot } from "../../../../trips/service.ts";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+export async function DELETE(request: Request, { params }: { params: Promise<{ tripId: string }> }): Promise<Response> {
+  const key = readRequestKey(request);
+  if (key instanceof Response) return key;
+  const invalid = await readEmptyBody(request);
+  if (invalid) return invalid;
+  const { tripId } = await params;
+  return runMutation(key, () => deleteTrip(appPool(), tripId, key, readMutationAccess(request)));
+}
 
 export async function PATCH(request: Request, { params }: { params: Promise<{ tripId: string }> }): Promise<Response> {
   const key = readRequestKey(request);

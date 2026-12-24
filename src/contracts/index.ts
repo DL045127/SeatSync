@@ -467,7 +467,7 @@ function normalizeZoneId(
   return value;
 }
 
-export type CanonicalMethod = "POST" | "PATCH" | "GET";
+export type CanonicalMethod = "POST" | "PATCH" | "DELETE" | "GET";
 
 /**
  * `request-v1` fingerprint = SHA-256 of UTF-8 JSON for

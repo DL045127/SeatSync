@@ -645,6 +645,23 @@ export function editTripDetails(pool: Pool, tripIdRaw: string, requestKey: strin
   });
 }
 
+/** Retire all access immediately. The existing sweeper purges the trip and
+ * strips receipt payloads, retaining proof for same-key retries. */
+export function deleteTrip(pool: Pool, tripIdRaw: string, requestKey: string, access: MutationAccess): Promise<MutationResponse> {
+  const tripId = normalizeUuid(tripIdRaw);
+  const key = normalizeUuid(requestKey);
+  if (access.caller?.scope !== "organizer" || access.recovery === "adopt") throw authRequired();
+  return runKeyedMutation<repo.TripRow>({
+    pool, access,
+    request: { requestKey: key, method: "DELETE", canonicalRoute: `/api/trips/${tripId}`, normalizedBody: {} },
+    work: async ({ client, locked: trip }) => {
+      await repo.expireTrip(client, trip.id);
+      return appliedRoster(key, 200, { mutationVersion: trip.version });
+    },
+    makeRequestId: requestId,
+  });
+}
+
 export function extendTripExpiry(pool: Pool, tripIdRaw: string, requestKey: string, access: MutationAccess = {}): Promise<MutationResponse> {
   const tripId = normalizeUuid(tripIdRaw);
   const key = normalizeUuid(requestKey);

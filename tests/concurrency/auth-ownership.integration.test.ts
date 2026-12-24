@@ -8,7 +8,7 @@ import { runSetup } from "../../src/db/setup.ts";
 import { requestCode, signOut, verifyCode } from "../../src/auth/service.ts";
 import type { OrganizerCaller } from "../../src/auth/authorization.ts";
 import type { EnabledAuthConfig } from "../../src/auth/config.ts";
-import { addDriver, addRequest, claimTrip, clearPlan, createTrip, editDriver, editRequest, editTripDetails, extendTripExpiry, getTripSnapshot, leaveTrip, listOrganizerTrips } from "../../src/trips/service.ts";
+import { addDriver, addRequest, claimTrip, clearPlan, createTrip, deleteTrip, editDriver, editRequest, editTripDetails, extendTripExpiry, getTripInvitation, getTripSnapshot, leaveTrip, listOrganizerTrips } from "../../src/trips/service.ts";
 import { __setPublishBarrier, publishPlanEdit, publishPlanParticipantChange, publishPreview, publishSavedPlanPreview } from "../../src/trips/preview.ts";
 import { commitPreview } from "../../src/trips/commit.ts";
 import { searchLocations } from "../../src/locations/selection-service.ts";
@@ -592,5 +592,30 @@ test("ISSUE-191: migration 017 guest failures remain recoverable across purge", 
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
     }
+  }
+});
+
+test("only the owner can delete a trip and recover the deletion after purge", async () => {
+  const caller = await signIn("delete-owner@example.test");
+  const other = await signIn("delete-other@example.test");
+  const created = await createTrip(app, randomUUID(), {
+    name: "Delete me", destinationLabel: "Union", departAt: "2028-01-01T12:00:00Z",
+  }, { caller });
+  const { id } = created.body as { id: string };
+  const key = randomUUID();
+  const { inviteId } = (await getTripSnapshot(app, id, caller))!;
+  expect(await getTripInvitation(app, inviteId)).toBeDefined();
+  expect(() => deleteTrip(app, id, key, {})).toThrow("Sign in to continue.");
+  await expect(deleteTrip(app, id, key, { caller: other })).rejects.toMatchObject({ status: 404 });
+  expect((await deleteTrip(app, id, key, { caller })).body).toMatchObject({ operation: { key, outcome: "applied" } });
+  expect((await listOrganizerTrips(app, caller, null, null)).trips).toEqual([]);
+  expect(await getTripSnapshot(app, id, caller)).toBeUndefined();
+  expect(await getTripInvitation(app, inviteId)).toBeUndefined();
+  await purgeExpiredTrips(app);
+  await expect(deleteTrip(app, id, key, { caller: other })).rejects.toMatchObject({ status: 404 });
+  for (const retryKey of [key, randomUUID()]) {
+    expect((await deleteTrip(app, id, retryKey, { caller })).body).toMatchObject({
+      operation: { key: retryKey, outcome: "expired" },
+    });
   }
 });
