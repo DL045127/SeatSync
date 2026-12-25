@@ -4018,3 +4018,9 @@ Focused Chromium testing exercised registration receipts committed through the o
 | `npm run test:e2e` | All 69 Chromium workflows passed on the production loopback build before the final skip-control adjustment. The first targeted run had exposed stale form and timer state on same-document fragment changes. Corrected navigation, expiry and recovery cases passed the rerun and the full suite. |
 | `npm run test:e2e -- tests/e2e/invite.spec.ts` | Both invitation workflows passed after rebuilding with the final skip control. The browser focused the main content with the invite fragment intact and verified that invitation and registration credentials stayed out of the observed request paths and query strings. |
 | `npm run test:auth-http` | The production Chromium probe and 17-route organizer authorization matrix passed, including historical guest recovery on the fragment page. |
+
+## ISSUE-217 Vercel prerender correction
+
+The student reported that the Vercel build of the new `/join` route failed while prerendering with no hosted `GROUPRIDE_ENVIRONMENT` configured. The requested correction is to keep the build independent of runtime staging configuration while preserving request-time ingress validation. Student review is pending.
+
+`VERCEL=1 VERCEL_ENV=production GROUPRIDE_ENVIRONMENT='' DATABASE_URL='' NEXT_TELEMETRY_DISABLED=1 npm run build` reproduced the same error on `f0789ec`. The same command passed on the working diff after marking `/join` as request-time rendered, and the build listed `/join` as dynamic. All 512 unit tests, ESLint and both production Chromium invite workflows passed, including account-free registration, old receipt recovery and private registration links. Whitespace checks passed. The protected Vercel build and hosted runtime still require separate verification.
