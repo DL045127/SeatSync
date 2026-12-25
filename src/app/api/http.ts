@@ -4,6 +4,7 @@ import { authConfig } from "../../auth/config.ts";
 import { tripCaller } from "../../auth/authorization.ts";
 import type { RequestDeadline } from "../../db/deadline.ts";
 import { deploymentEnvironment } from "../../deployment/config.ts";
+import { TrafficLimited } from "../../deployment/admission.ts";
 import { trustedHostedAuthority } from "../../deployment/ingress.ts";
 // HTTP translation shared by the JSON route handlers. It extracts the request
 // key, parses the body, invokes a service function, and maps results and typed
@@ -367,6 +368,10 @@ export async function runPreview(op: () => Promise<{ httpStatus: number; body: u
 }
 
 function mapError(error: unknown, requestKey: string): Response {
+  if (error instanceof TrafficLimited) {
+    return errorResponse(429, { error: { code: "TRAFFIC_LIMIT", message: error.message, requestId: randomUUID() } },
+      { "retry-after": String(error.retryAfterSeconds) });
+  }
   if (error instanceof AuthDenial) {
     audit("authorization", error.status);
     return errorResponse(error.status,{error:{code:error.code as ApiErrorBody["error"]["code"],message:error.message,requestId:randomUUID()}});

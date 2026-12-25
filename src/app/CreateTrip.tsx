@@ -88,8 +88,9 @@ export function CreateTrip({ addressesEnabled, onDismiss }: { addressesEnabled: 
         }
       } else {
         setCanAdopt(probe && result.error?.code === "NO_RECEIPT");
-        setError(probe ? "The earlier creation could not be recovered. Its pending request is still saved." :
-          "Outcome unknown. Retry the same creation.");
+        setError(result.error?.code === "TRAFFIC_LIMIT" ? "Too many requests. Wait and retry the saved creation." :
+          probe ? "The earlier creation could not be recovered. Its pending request is still saved." :
+            "Outcome unknown. Retry the same creation.");
       }
     } catch {
       if (view.active()) setError("Network error. Check the pending creation again.");

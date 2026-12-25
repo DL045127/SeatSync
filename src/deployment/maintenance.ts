@@ -50,6 +50,14 @@ export function runMaintenance(pool: Pool, signal?: AbortSignal) {
     });
     const guestPasses = await drain(() => purgeGuestPassBatch(client));
     const rateAttempts = await drain(() => sweepRateAttempts(client, 10));
+    const admissionWindows = await drain(async () => {
+      const result = await client.query(`DELETE FROM hosted_admission_windows WHERE bucket IN (
+        SELECT bucket FROM hosted_admission_windows
+        WHERE expires_at <= statement_timestamp() - interval '1 hour'
+        ORDER BY expires_at, bucket LIMIT 1000 FOR UPDATE SKIP LOCKED
+      )`);
+      return result.rowCount ?? 0;
+    });
 
     // Locked rows and overflow stay eligible for a future run.
     const { rows: [{ backlog }] } = await client.query<{ backlog: boolean }>(`
@@ -60,8 +68,9 @@ export function runMaintenance(pool: Pool, signal?: AbortSignal) {
                     OR absolute_expires_at <= statement_timestamp() OR revoked_at IS NOT NULL)
           OR EXISTS(SELECT 1 FROM organizer_auth_attempts WHERE occurred_at <= statement_timestamp() - interval '24 hours')
           OR EXISTS(SELECT 1 FROM place_passes WHERE last_used_at <= statement_timestamp() - interval '180 days')
+          OR EXISTS(SELECT 1 FROM hosted_admission_windows WHERE expires_at <= statement_timestamp() - interval '1 hour')
         AS backlog
     `);
-    return { status: "complete", backlog, removed: { trips, challenges, sessions, rateAttempts, guestPasses } } as const;
+    return { status: "complete", backlog, removed: { trips, challenges, sessions, rateAttempts, guestPasses, admissionWindows } } as const;
   }, deadline, { lockTimeoutMs: 250 });
 }

@@ -1,5 +1,6 @@
 import { appPool, readJsonBody, readRequestKey, rejectCrossSite, rejectUntrustedHost, runMutation, runPreview } from "../../../http.ts";
 import { searchDeadline } from "../../../../../db/deadline.ts";
+import { readTrafficIngress } from "../../../../../deployment/admission.ts";
 import { after } from "next/server";
 import { manageGuestPass, purgeGuestPasses } from "../../../../../locations/place-passes.ts";
 import { searchLocations } from "../../../../../locations/selection-service.ts";
@@ -46,7 +47,7 @@ export async function POST(
   const register = action === "drivers" ? addDriver : addRequest;
   return runMutation(key, async () => {
     const pool = appPool();
-    const result = await register(pool, inviteId, key, body, true);
+    const result = await register(pool, inviteId, key, body, true, { ingress: readTrafficIngress(request) });
     if (!result.replayed && (result.body as { passSaved?: boolean }).passSaved) {
       try {
         after(() => purgeGuestPasses(pool));

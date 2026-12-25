@@ -158,7 +158,7 @@ export async function runSetup(
 
       applied = (await migrate(client)).applied;
       await client.query(`
-        TRUNCATE expired_trip_scopes, organizer_sessions, organizer_email_challenges, organizer_auth_attempts, organizer_auth_config, organizer_users,
+        TRUNCATE hosted_admission_windows, expired_trip_scopes, organizer_sessions, organizer_email_challenges, organizer_auth_attempts, organizer_auth_config, organizer_users,
           assignments, match_previews, drivers, ride_requests, participant_location_history, trips, mutation_receipts,
           travel_times, saved_places, saved_place_deletions, place_passes, workspace_sessions, workspaces, zone_costs, zones
       `);

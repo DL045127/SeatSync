@@ -5,6 +5,7 @@ import { AuthDenial, authRequired } from "../auth/session.ts";
 import { databaseNow } from "../auth/limits.ts";
 import * as repo from "./repository.ts";
 import type { MutationRequest } from "./mutation.ts";
+import type { TrafficIngress } from "../deployment/admission.ts";
 
 export type ReceiptScope = "historical" | "legacy" | "organizer" | "guest";
 export type ReceiptMetadata = {
@@ -20,6 +21,7 @@ export type ReceiptMetadata = {
 export type MutationAccess = {
   caller?: TripCaller;
   recovery?: "probe" | "adopt";
+  ingress?: TrafficIngress;
   guestLeave?: { role: "driver" | "passenger"; tokenHash: string };
 };
 const digest = (domain: string, id: string) => createHash("sha256").update(domain + id).digest();

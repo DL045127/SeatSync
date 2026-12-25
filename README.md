@@ -41,7 +41,7 @@ docker compose config --quiet
 docker compose up -d --wait db
 ```
 
-Migrate only the selected target while its app is stopped. `npm run db:migrate` selects demo. `npm run db:migrate -- test` selects test. Both apply migrations through 018 and check the dataset. Back up valued data first. Setup scripts read `.env`. Next.js also reads `.env.local`. An existing checkout may need the new auth variables even when database URLs are already present.
+Migrate only the selected target while its app is stopped. `npm run db:migrate` selects demo. `npm run db:migrate -- test` selects test. Both apply migrations through 019 and check the dataset. Back up valued data first. Setup scripts read `.env`. Next.js also reads `.env.local`. An existing checkout may need the new auth variables even when database URLs are already present.
 
 If you already have a running manual session, go straight to the [walkthrough](#manual-ux-walkthrough). Do not run migration, setup or reset commands while using that session.
 
@@ -191,6 +191,12 @@ Keep project protection enabled. Once Neon is ready, use **Schedules → groupri
 
 Run the focused local database regression with `npm run test:concurrency -- maintenance.integration.test.ts` after stopping local GroupRide servers. It resets only the designated test database. Route authentication and schedule configuration also run in `npm run test:unit`.
 
+#### Hosted abuse limits and log review
+
+Migration 019 adds app-side admission limits for fresh organizer trip creation, guest registration and matching submissions. A 429 includes `Retry-After`; organizer creation and guest registration keep the original pending request so it can be retried after the wait. Committed receipt recovery still uses the original key. Run the focused database check with `npm run test:concurrency -- hosted-admission.integration.test.ts` using the designated test database.
+
+Keep staging protected and use fictional records while checking request logs and traces. Vercel documents a filter for the full request path, and current guest URLs carry invitation credentials in that path. Complete ISSUE-212 before distributing invitation links. Stage verification must also measure visible versus hidden tabs, inspect sender and function usage, and validate edge limits that cover malformed or unauthorized traffic before it reaches the application. [Vercel runtime logs](https://vercel.com/docs/logs/runtime) · [Vercel rate limiting](https://vercel.com/docs/vercel-firewall/vercel-waf/rate-limiting)
+
 ### Organizer accounts
 
 Organizer accounts support email sign-in, My Trips and explicit claiming of active legacy trips. Invitations remain account-free. Use the [migration command for your chosen database](#first-checkout) before starting the app. Set `GROUPRIDE_AUTH_ORIGIN` to the exact listening origin. Mail mode `off` preserves valid sessions and legacy or guest access while disabling email sign-in. [Organizer account contract](docs/ARCHITECTURE-v2.md#14-organizer-accounts-and-trip-recovery)
@@ -213,7 +219,7 @@ To run the populated legacy upgrade and rollback rehearsal, install the lockfile
 bash scripts/check-auth-upgrade.sh
 ```
 
-The script requires Docker and the pre-auth Git revision `72e9373` locally. It uses disposable PostgreSQL 18.7 and Node 26 containers on a network-isolated loopback. The prior trip service reads the saved assignment and invitation from a separate restore at migration 014. The rehearsal rotates the isolated writer password, verifies old and new credentials, rejects startup at 015, completes migrations through 018, claims the trip and replays its existing Save receipt. It compares the persisted plan, roster and assignments.
+The script requires Docker and the pre-auth Git revision `72e9373` locally. It uses disposable PostgreSQL 18.7 and Node 26 containers on a network-isolated loopback. The prior trip service reads the saved assignment and invitation from a separate restore at migration 014. The rehearsal rotates the isolated writer password, verifies old and new credentials, rejects startup at 015, applies the current migration ledger, claims the trip and replays its existing Save receipt. It compares the persisted plan, roster and assignments.
 
 For cutover, stop all writers and automatic restarts, drain connections and retain a matching backup and application revision. Verify migration checksums, replacement credentials, protocol 2 access, guest invitations and owner recovery before admitting writes. Restore the matched backup and prior version only before accepting writes. After that point keep maintenance active and repair forward with an ownership-aware version. See the [rollout contract](docs/ARCHITECTURE-v2.md#operating-limits-and-rollout).
 

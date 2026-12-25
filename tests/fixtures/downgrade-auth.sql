@@ -13,7 +13,7 @@ DROP FUNCTION IF EXISTS enforce_trip_owner();
 ALTER TABLE IF EXISTS trips DROP COLUMN IF EXISTS organizer_id;
 ALTER TABLE IF EXISTS mutation_receipts DROP COLUMN IF EXISTS auth_scope,
   DROP COLUMN IF EXISTS organizer_id, DROP COLUMN IF EXISTS guest_invite_digest, DROP COLUMN IF EXISTS payload_state;
-DROP TABLE IF EXISTS expired_trip_scopes, organizer_sessions, organizer_email_challenges,
+DROP TABLE IF EXISTS hosted_admission_windows, expired_trip_scopes, organizer_sessions, organizer_email_challenges,
   organizer_auth_attempts, organizer_auth_config, organizer_users;
 DO $$
 BEGIN

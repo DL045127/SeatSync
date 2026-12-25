@@ -3982,3 +3982,24 @@ The working diff over `97f6cfd` declares the hourly Vercel Schedule and adds a h
 | `npm run build`, `npm run typecheck`, `npm run lint`, `git diff --check` | Passed. |
 
 All cleanup verification used local tests with fictional data or request doubles. ISSUE-215 remains open for a manual and an automatic Vercel invocation under deployment protection with the intended Neon staging dataset. Student review is pending.
+
+## DEPLOY-4 local security and polling implementation
+
+The student requested the local start of DEPLOY-4 while Neon is deferred. The scope is abuse admission for fresh trip creation, guest registrations and matching, plus review of organizer polling and staging observability requirements. Hosted resource, infrastructure log and retention verification remains pending.
+
+The working diff over `a1037ac` adds migration 019, database-backed source and target budgets and a `429 TRAFFIC_LIMIT` response with `Retry-After`. Authorized receipt recovery and disabled address creation retain their prior behavior. Capped fresh operations produce no terminal receipt. Scheduled cleanup removes older admission windows, and setup resets the counters only on the designated disposable or demo target. The existing OTP throttles remain in use.
+
+Polling review found up to 30 trip reads and three periodic session probes per minute for a visible organizer tab, excluding navigation and focus events. Trip polling skips hidden tabs, in-flight reads and pending operations. A visible guest with an active registration can make up to 12 status checks per minute, spaced from the previous response. Hiding a guest tab stops the timer and aborts its in-flight status check. These are code-derived ceilings. The intervals remain unchanged pending measurements of hosted Function invocations, database transactions and update latency.
+
+Vercel documents a filter for the actual path, and the current invitation page and API put the invite capability in the path. The provider documentation establishes a disclosure risk but does not show which fields this staging project has recorded. ISSUE-212 requires review of logs, traces and exports with fictional credentials, plus a verified transport change if credential paths cannot be excluded. ISSUE-216 covers edge rules, Function and database usage, sender budget and provider retention. [Vercel runtime logs](https://vercel.com/docs/logs/runtime) · [Vercel rate limiting](https://vercel.com/docs/vercel-firewall/vercel-waf/rate-limiting)
+
+| Command | Observed result |
+|---|---|
+| `npm run test:unit` | 512 passed. |
+| `npm run test:concurrency -- hosted-admission.integration.test.ts maintenance.integration.test.ts address-reset-upgrade.integration.test.ts` | 22 passed. Concurrent creation spent the last place once, denial left the key unresolved, exact receipts bypassed limits, guest registration and matching applied their budgets, and maintenance and migration checks passed. |
+| `npm run test:concurrency` | All 366 PostgreSQL integration tests passed. |
+| `node --import tsx scripts/check-hosted-db.ts` | Applied all 19 migrations to disposable PostgreSQL 18 and verified runtime role guards, the ledger and portable restore. |
+| `npm run test:auth-http`, `npm run test:readiness` | The production Chromium authentication and 17-route authorization probes passed. Production and development reported ready, and intentional dataset drift returned 503. |
+| `npm run build`, `npm run typecheck`, `npm run lint`, `git diff --check` | Passed. |
+
+All verification used fictional data and local services. Hosted acceptance and student review remain pending.

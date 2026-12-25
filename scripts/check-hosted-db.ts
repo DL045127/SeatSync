@@ -51,10 +51,10 @@ async function main() {
     const app = createPool(url("groupride_app"), 2, true);
     try {
       await assert.rejects(migrateHostedDatabase(setup, "production"), /does not match/);
-      assert.equal(await migrateHostedDatabase(setup, "staging"), 18);
+      assert.equal(await migrateHostedDatabase(setup, "staging"), 19);
       assert.equal(await migrateHostedDatabase(setup, "staging"), 0);
       await assert.rejects(migrateHostedDatabase(app, "staging"), /does not match/);
-      assert.equal(await checkHostedDatabase(app, "staging"), 18);
+      assert.equal(await checkHostedDatabase(app, "staging"), 19);
       const auth = authConfig({
         GROUPRIDE_EMAIL_MODE: "smtp", GROUPRIDE_AUTH_ORIGIN: "https://staging.example.test",
         GROUPRIDE_AUTH_HMAC_KEY: randomBytes(32).toString("base64url"),
@@ -109,9 +109,9 @@ async function main() {
       `, [key, JSON.stringify({ id: trip.rows[0].id, mutationVersion: 0, operation: { key, outcome: "applied" } }),
         trip.rows[0].id, user.rows[0].id]);
       const checksum = (await setup.query("SELECT checksum FROM schema_migrations ORDER BY name DESC LIMIT 1")).rows[0].checksum;
-      await setup.query("UPDATE schema_migrations SET checksum = 'drift' WHERE name LIKE '018%'");
+      await setup.query("UPDATE schema_migrations SET checksum = 'drift' WHERE name LIKE '019%'");
       await assert.rejects(checkHostedDatabase(app, "staging"), /ledger differs/);
-      await setup.query("UPDATE schema_migrations SET checksum = $1 WHERE name LIKE '018%'", [checksum]);
+      await setup.query("UPDATE schema_migrations SET checksum = $1 WHERE name LIKE '019%'", [checksum]);
     } finally {
       await app.end();
       await setup.end();

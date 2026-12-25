@@ -295,7 +295,7 @@ export function JoinForm({ inviteId, mode, unavailable = false }: {
       });
       const body = await response.json();
       if (!isTerminalForKey(op.key, body)) {
-        if (isCurrent()) setError(uncertain);
+        if (isCurrent()) setError(body.error?.code === "TRAFFIC_LIMIT" ? "Too many requests. Wait and retry the saved registration." : uncertain);
         return;
       }
       const current = readPending(false);

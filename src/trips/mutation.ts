@@ -20,6 +20,7 @@ import {
 } from "../contracts/errors.ts";
 import { requestFingerprint, type CanonicalMethod } from "../contracts/index.ts";
 import { mutationLockId } from "../db/advisory-lock.ts";
+import { admitTraffic, TrafficLimited, type TrafficAction } from "../deployment/admission.ts";
 import {
   classifyCommitFailure,
   isRetryableQueryError,
@@ -116,6 +117,7 @@ export interface KeyedMutationOptions<L> {
   pool: Pool;
   request: MutationRequest;
   access?: MutationAccess;
+  admission?: Exclude<TrafficAction, "match">;
   work: BusinessWork<L>;
   makeRequestId: () => string;
 }
@@ -196,6 +198,11 @@ export async function runKeyedMutation<L extends { id: string } | undefined = un
 
     const locked = authorization.trip as L;
     if (connectionError) throw connectionError;
+    if (options.admission && options.access?.ingress) {
+      const target = authorization.organizerId ?? locked?.id;
+      if (!target) throw new Error("Authorized admission is missing its target.");
+      await admitTraffic(client, options.admission, options.access.ingress, target);
+    }
 
     // Step 3: business work inside a savepoint.
     await client.query(`SAVEPOINT ${SAVEPOINT}`);
@@ -261,7 +268,8 @@ export async function runKeyedMutation<L extends { id: string } | undefined = un
     // If a receipt already committed, the outcome is durable; a later fault
     // (lost result delivery) is unknown-to-the-client and resolves by replay.
     if (committed) throw new OutcomeUnknown(error);
-    await safeRollback(client);
+    const rolledBack = await safeRollback(client);
+    if (error instanceof TrafficLimited && rolledBack) discard = false;
     throw classifyFailure(error, connectionError);
   } finally {
     client.off("error", onError);
@@ -347,11 +355,12 @@ async function commitOrClassify(
   onSuccess?.();
 }
 
-async function safeRollback(client: PoolClient): Promise<void> {
+async function safeRollback(client: PoolClient): Promise<boolean> {
   try {
-    await client.query("ROLLBACK");
+    return (await client.query("ROLLBACK")).command === "ROLLBACK";
   } catch {
     // The connection is already being discarded.
+    return false;
   }
 }
 

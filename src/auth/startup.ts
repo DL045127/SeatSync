@@ -21,6 +21,7 @@ export function startAuth(databaseUrl: string, hosted = false): Promise<void> {
           FROM organizer_sessions s, trips t, mutation_receipts r, expired_trip_scopes e
           LIMIT 0
         `);
+        if (hosted) await client.query("SELECT hits FROM hosted_admission_windows LIMIT 0");
         if (config.mode !== "off") await bindAuthConfig(client, config);
       });
       if (!hosted) await sweepAuth(pool);

@@ -1,4 +1,5 @@
 import { authorizeOrganizer, authorizeTripOwner, recheckOrganizer, type TripCaller } from "../auth/authorization.ts";
+import { admitTraffic, type TrafficIngress } from "../deployment/admission.ts";
 // Preview publication (docs/ARCHITECTURE.md section 6 "Preview publication").
 // Read a consistent snapshot at version v; reuse an existing immutable preview
 // for (trip, v, algorithm) or compute outside locks, then lock the trip, recheck
@@ -255,6 +256,17 @@ async function authorizedTrip(client: PoolClient, tripId: string, caller: TripCa
   if (!trip) throw new TerminalBusinessError(404,"NOT_FOUND","Trip not found.");
   authorizeTripOwner(caller,trip.organizer_id);
   return trip;
+}
+
+export async function admitMatchingTraffic(pool: Pool, tripIdRaw: string, caller: TripCaller,
+  ingress: TrafficIngress, deadline: PreviewDeadline) {
+  const tripId = normalizeUuid(tripIdRaw);
+  await withTransaction(pool, "write", async client => {
+    await client.query("SELECT pg_advisory_xact_lock_shared($1::int, $2::int)", [...datasetLock]);
+    await assertDataset(client);
+    await authorizedTrip(client, tripId, caller, false);
+    await admitTraffic(client, "match", ingress, caller.scope === "organizer" ? caller.organizerId : tripId);
+  }, deadline).catch(error => { throw classifyUnkeyedFailure(error); });
 }
 
 /** Read an existing draft without running the matcher, publishing or renewing activity. */

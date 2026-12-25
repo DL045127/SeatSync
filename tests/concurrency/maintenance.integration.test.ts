@@ -65,15 +65,17 @@ test("bounded cleanup drains a backlog, retains receipt proof, and preserves liv
     ('issue','source',sha256('fictional'::bytea),now()-interval '23 hours')`);
   await setup.query(`INSERT INTO place_passes(pass_hash,provider,snapshot,last_used_at) VALUES
     ('older-fixture','fixture','{}',now()-interval '181 days'),('newer-fixture','fixture','{}',now()-interval '179 days')`);
+  await setup.query(`INSERT INTO hosted_admission_windows(bucket,expires_at,hits) VALUES
+    (sha256('earlier'::bytea),now()-interval '2 hours',1), (sha256('later'::bytea),now()+interval '1 minute',1)`);
 
   expect(await getTripInvitation(app, earlier.invite_id)).toBeUndefined();
   expect((await probeSession(app, expiredToken, null, null)).body).toEqual({ user: null });
   expect(await runMaintenance(app)).toEqual({ status: "complete", backlog: true,
-    removed: { trips: 300, sessions: 2, challenges: 3, rateAttempts: 1, guestPasses: 1 } });
+    removed: { trips: 300, sessions: 2, challenges: 3, rateAttempts: 1, guestPasses: 1, admissionWindows: 1 } });
   expect(await runMaintenance(app)).toEqual({ status: "complete", backlog: false,
-    removed: { trips: 1, sessions: 0, challenges: 0, rateAttempts: 0, guestPasses: 0 } });
+    removed: { trips: 1, sessions: 0, challenges: 0, rateAttempts: 0, guestPasses: 0, admissionWindows: 0 } });
   expect(await runMaintenance(app)).toEqual({ status: "complete", backlog: false,
-    removed: { trips: 0, sessions: 0, challenges: 0, rateAttempts: 0, guestPasses: 0 } });
+    removed: { trips: 0, sessions: 0, challenges: 0, rateAttempts: 0, guestPasses: 0, admissionWindows: 0 } });
   expect((await setup.query(`SELECT payload_state, trip_id, response_json FROM mutation_receipts WHERE request_key=$1`, [requestKey])).rows)
     .toEqual([{ payload_state: "expired", trip_id: null, response_json: null }]);
   expect((await setup.query(`SELECT 1 FROM expired_trip_scopes WHERE invite_digest=sha256(convert_to('expired-invite-v1:' || $1,'UTF8'))`,

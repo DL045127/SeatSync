@@ -12,6 +12,7 @@ export type ErrorCode =
   | "RESOURCE_INACTIVE"
   | "DATABASE_BUSY"
   | "DATABASE_UNAVAILABLE"
+  | "TRAFFIC_LIMIT"
   | "OUTCOME_UNKNOWN"
   | "DATASET_MISMATCH"
   // Address trips (docs/ARCHITECTURE-v2.md sections 3 and 6).
@@ -27,6 +28,7 @@ export type ErrorCode =
   | "ROUTING_UNAVAILABLE"
   | "MATCHING_UNAVAILABLE"
   | "CROSS_SITE_REQUEST"
+  | "UNTRUSTED_SOURCE"
   | "INTERNAL_ERROR";
 
 /** The committed outcome of a keyed mutation, as reported to the client. */

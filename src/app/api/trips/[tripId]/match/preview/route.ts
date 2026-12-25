@@ -1,4 +1,6 @@
-import { appPool, readEmptyBody, runTripPreview, readOrganizerRequest } from "../../../../http.ts";
+import { appPool, readEmptyBody, readOrganizerRequest, runTripPreview } from "../../../../http.ts";
+import { readMatchingRequest } from "../../../../matching.ts";
+import { PreviewDeadline } from "../../../../../../db/deadline.ts";
 import { publishPreview, readCurrentPreview } from "../../../../../../trips/preview.ts";
 
 
@@ -23,5 +25,6 @@ export async function POST(
   const bodyCheck = await readEmptyBody(request);
   if (bodyCheck instanceof Response) return bodyCheck;
   const { tripId } = await params;
-  return runTripPreview(() => publishPreview(appPool(), tripId, undefined, readOrganizerRequest(request)));
+  const deadline = new PreviewDeadline();
+  return runTripPreview(async () => publishPreview(appPool(), tripId, deadline, await readMatchingRequest(request, tripId, deadline)));
 }

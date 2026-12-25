@@ -1,4 +1,5 @@
-import { appPool, readJsonBody, readOrganizerRequest, runTripPreview } from "../../../../http.ts";
+import { appPool, readJsonBody, runTripPreview } from "../../../../http.ts";
+import { readMatchingRequest } from "../../../../matching.ts";
 import { PreviewDeadline } from "../../../../../../db/deadline.ts";
 import { publishSavedPlanPreview } from "../../../../../../trips/preview.ts";
 
@@ -10,6 +11,6 @@ export async function POST(request: Request, { params }: { params: Promise<{ tri
     const body = await readJsonBody(request, deadline);
     if (body instanceof Response) return body;
     const { tripId } = await params;
-    return publishSavedPlanPreview(appPool(), tripId, body, deadline, readOrganizerRequest(request));
+    return publishSavedPlanPreview(appPool(), tripId, body, deadline, await readMatchingRequest(request, tripId, deadline));
   });
 }

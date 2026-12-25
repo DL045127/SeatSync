@@ -1,5 +1,6 @@
 import { appPool, runMutation, readJsonBody, readRequestKey, runPreview, readMutationAccess, readOrganizerRequest } from "../http.ts";
 import { createTrip, listOrganizerTrips } from "../../../trips/service.ts";
+import { readTrafficIngress } from "../../../deployment/admission.ts";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -9,7 +10,9 @@ export async function POST(request: Request): Promise<Response> {
   if (key instanceof Response) return key;
   const body = await readJsonBody(request);
   if (body instanceof Response) return body;
-  return runMutation(key, () => createTrip(appPool(), key, body, readMutationAccess(request)));
+  return runMutation(key, () => createTrip(appPool(), key, body, {
+    ...readMutationAccess(request), ingress: readTrafficIngress(request),
+  }));
 }
 
 export function GET(request:Request) {
