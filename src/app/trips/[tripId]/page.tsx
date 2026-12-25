@@ -136,7 +136,7 @@ function EstimateDetails({ snapshot, saved = false }: { snapshot: Snapshot; save
 }
 
 function InviteLink({ inviteId }: { inviteId: string }) {
-  const path = `/join/${inviteId}`;
+  const path = `/join#invite=${inviteId}`;
   const [shareUrl, setShareUrl] = useState("");
   const [copied, setCopied] = useState(false);
   return (

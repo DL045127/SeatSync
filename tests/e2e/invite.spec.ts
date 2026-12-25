@@ -11,28 +11,45 @@ test("an invite lets guests join both roles and recovers a lost registration rep
   await expect(page.getByRole("heading", { name: "Volunteer day" })).toBeVisible();
   const organizer = new URL(page.url());
   const invite = new URL((await page.getByRole("link", { name: "Open invite" }).getAttribute("href"))!, organizer);
-  expect(invite.pathname.split("/").pop()).not.toBe(organizer.pathname.split("/").pop());
+  expect(invite.pathname).toBe("/join");
+  expect(invite.search).toBe("");
+  const inviteId = new URLSearchParams(invite.hash.slice(1)).get("invite")!;
+  expect(inviteId).not.toBe(organizer.pathname.split("/").pop());
 
   const context = await browser.newContext({ storageState: { cookies: [], origins: [] } });
   try {
     const guest = await context.newPage();
+    const requestTargets: string[] = [];
+    guest.on("request", request => {
+      const url = new URL(request.url());
+      requestTargets.push(url.pathname + url.search);
+    });
     await guest.goto(invite.href);
     await expect(guest.getByRole("heading", { name: "Volunteer day" })).toBeVisible();
+    const skip = guest.getByRole("button", { name: "Skip to main content" });
+    await skip.focus();
+    await skip.press("Enter");
+    await expect(guest.locator("#main-content")).toBeFocused();
+    expect(new URL(guest.url()).hash === invite.hash).toBe(true);
     await expect(guest.getByText(/Riverside Park/)).toBeVisible();
     await expect(guest.getByRole("heading", { name: "Register participants" })).toHaveCount(0);
     expect(await guest.locator("body").innerHTML()).not.toContain(organizer.pathname.split("/").pop());
-    const inviteId = invite.pathname.split("/").pop();
     expect((await guest.request.get(new URL("/api/trips/" + inviteId, invite).href, {
       headers: { "X-GroupRide-Protocol": "2", "X-GroupRide-Scope": "legacy" },
     })).status()).toBe(404);
     await guest.getByLabel("Name", { exact: true }).fill("Lee");
     await guest.getByRole("combobox", { name: "Pickup zone" }).selectOption("east");
 
-    const registration = "/api/invites/" + inviteId + "/requests";
+    const registration = "/api/guest/requests";
     let originalKey = "";
     await guest.route("**" + registration, async route => {
       originalKey = route.request().headers()["idempotency-key"];
-      const committed = await route.fetch();
+      const request = route.request().postDataJSON();
+      expect(request.inviteId).toBe(inviteId);
+      // Simulate a receipt committed using the former transport before the browser upgraded.
+      const committed = await guest.request.post(new URL(`/api/invites/${inviteId}/requests`, invite).href, {
+        headers: { "idempotency-key": originalKey }, data: request.payload,
+      });
       expect(committed.status()).toBe(201);
       await route.fulfill({ status: 503, json: { error: { code: "DATABASE_UNAVAILABLE" } } });
     }, { times: 1 });
@@ -41,8 +58,22 @@ test("an invite lets guests join both roles and recovers a lost registration rep
     await guest.reload();
     const replay = guest.waitForResponse(r => r.url().endsWith(registration));
     await guest.getByRole("button", { name: "Retry registration" }).click();
-    expect((await replay).request().headers()["idempotency-key"]).toBe(originalKey);
+    const replayed = await replay;
+    expect(replayed.request().headers()["idempotency-key"]).toBe(originalKey);
+    expect(replayed.headers()["idempotency-replayed"]).toBe("true");
     await expect(guest.getByText(/You joined as a passenger/)).toBeVisible();
+    const privateLink = new URL(await guest.getByLabel("Private registration link").inputValue());
+    expect(privateLink.pathname).toBe("/join");
+    const credentials = new URLSearchParams(privateLink.hash.slice(1));
+    expect(credentials.get("invite")).toBe(inviteId);
+    const registrationToken = credentials.get("leave")!.split(".")[1];
+    await expect(guest.getByText("Awaiting a saved plan from the organizer.")).toBeVisible();
+    expect(requestTargets).toContain("/api/guest/invitation");
+    expect(requestTargets).toContain("/api/guest/requests");
+    expect(requestTargets).toContain("/api/guest/status");
+    for (const target of requestTargets) {
+      expect(target.includes(inviteId) || target.includes(registrationToken)).toBe(false);
+    }
 
     const otherGuest = await context.newPage();
     await otherGuest.goto(invite.href);
@@ -77,11 +108,11 @@ test("address invite selections are scoped to the invite and a late guest trigge
   const organizerUrl = page.url();
   const id = new URL(organizerUrl).pathname.split("/").pop()!;
   await page.getByRole("link", { name: "Open invite" }).click();
-  const invite = new URL(page.url()).pathname.split("/").pop()!;
+  const invite = new URLSearchParams(new URL(page.url()).hash.slice(1)).get("invite")!;
   await page.getByRole("combobox", { name: "Join as" }).selectOption("drivers");
   await page.getByLabel("Name", { exact: true }).fill("Dana");
   await expect(page.getByLabel("Detour limit per passenger (minutes)")).toBeVisible();
-  const hit = page.waitForResponse(r => r.url().endsWith("/api/invites/" + invite + "/search"));
+  const hit = page.waitForResponse(r => r.url().endsWith("/api/guest/search"));
   await page.getByRole("combobox", { name: "Starting address" }).fill("delta");
   const reply = await (await hit).json();
   const token = reply.suggestions[0].token;
@@ -96,7 +127,7 @@ test("address invite selections are scoped to the invite and a late guest trigge
   await page.getByRole("button", { name: "Join as driver" }).click();
   await expect(page.getByText(/You joined as a driver/)).toBeVisible();
 
-  await page.goto("/join/" + invite);
+  await page.goto("/join#invite=" + invite);
   await page.getByLabel("Name", { exact: true }).fill("Pat");
   await page.getByRole("combobox", { name: "Pickup address" }).fill("pickup alpha");
   await page.getByRole("listbox").getByRole("option", { name: /Pickup Alpha —/ }).click();
@@ -116,7 +147,7 @@ test("address invite selections are scoped to the invite and a late guest trigge
 
   const lateGuest = await browser.newPage({ storageState: { cookies: [], origins: [] } });
   try {
-    await lateGuest.goto(new URL(`/join/${invite}`, organizerUrl).href);
+    await lateGuest.goto(new URL(`/join#invite=${invite}`, organizerUrl).href);
     await lateGuest.getByLabel("Name", { exact: true }).fill("Brooke");
     await lateGuest.getByRole("combobox", { name: "Pickup address" }).fill("pickup bravo");
     await lateGuest.getByRole("listbox").getByRole("option", { name: /Pickup Bravo —/ }).click();

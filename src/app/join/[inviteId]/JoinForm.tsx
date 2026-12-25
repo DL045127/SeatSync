@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { LIMITS, normalizeAddDriver, normalizeAddRequest, type GuestTripStatus } from "../../../contracts/index.ts";
+import { guestRequest, inviteFromFragment } from "../../guestTransport.ts";
 import { Attribution } from "../../locations/Attribution.tsx";
 import { LocationPicker, type Selection } from "../../locations/LocationPicker.tsx";
 import { claimSlot, clearPendingIfOwner, isTerminalForKey, markGuestPassCleanup, readPending, samePending, storageWritable, type StoredOperation } from "../../trips/pendingStore.ts";
@@ -17,14 +18,23 @@ const zones = new Set(["north", "east", "south", "west"]);
 type Registration = { role: "driver" | "passenger"; token: string };
 
 function registrationFromUrl(): Registration | null {
-  const match = /^#leave=(driver|passenger)\.([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.exec(window.location.hash);
+  const leaves = new URLSearchParams(window.location.hash.slice(1)).getAll("leave");
+  const match = leaves.length === 1 && /^(driver|passenger)\.([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.exec(leaves[0]);
   if (!match) return null;
   return { role: match[1].toLowerCase() === "driver" ? "driver" : "passenger", token: match[2].toLowerCase() };
 }
 
-function registrationUrl(registration: Registration): string {
+function matchesInvite(inviteId: string): boolean {
+  if (window.location.pathname === "/join") return inviteFromFragment(window.location.hash) === inviteId;
+  return window.location.pathname.replace(/\/$/, "").toLowerCase() === `/join/${inviteId}`;
+}
+
+function registrationUrl(registration: Registration, inviteId: string): string {
   const url = new URL(window.location.href);
-  url.hash = `leave=${registration.role}.${registration.token}`;
+  const fragment = new URLSearchParams();
+  if (url.pathname === "/join") fragment.set("invite", inviteId);
+  fragment.set("leave", `${registration.role}.${registration.token}`);
+  url.hash = fragment.toString();
   return url.href;
 }
 
@@ -88,6 +98,12 @@ export function JoinForm({ inviteId, mode, unavailable = false }: {
       setCompletedWithoutLink(null);
       setStatus(null);
       setError("");
+      setRole("requests");
+      setAddress(null);
+      setSelectedPass(null);
+      setRemember(false);
+      setPassNotice("");
+      setPickerReset(value => value + 1);
       const op = readPending();
       setPending(op?.scope === "guest" && matchesPage(op, route, registration) ? op : null);
     }
@@ -106,29 +122,23 @@ export function JoinForm({ inviteId, mode, unavailable = false }: {
       controller = undefined;
     }
     async function refresh() {
-      if (document.visibilityState !== "visible" || controller || !sameRegistration(joined, registrationFromUrl())) return;
+      if (document.visibilityState !== "visible" || controller || !matchesInvite(inviteId) || !sameRegistration(joined, registrationFromUrl())) return;
       clearTimeout(timer);
       const currentRequest = new AbortController();
       controller = currentRequest;
       const signal = AbortSignal.any([currentRequest.signal, AbortSignal.timeout(10_000)]);
       try {
-        const response = await fetch(route + "/status", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(joined),
-          cache: "no-store",
-          signal,
-        });
+        const response = await guestRequest(inviteId, "status", joined, { signal });
         const current = response.ok ? await response.json() as GuestTripStatus
           : response.status === 404 ? "invalid" : "error";
-        if (currentRequest.signal.aborted || !sameRegistration(joined, registrationFromUrl())) return;
+        if (currentRequest.signal.aborted || !matchesInvite(inviteId) || !sameRegistration(joined, registrationFromUrl())) return;
         setStatus(current);
         // A pending leave still needs its own receipt, even if status now says left.
         if (!visiblePending && typeof current === "object" && current.state !== "left") {
           timer = setTimeout(refresh, 5_000);
         }
       } catch {
-        if (!currentRequest.signal.aborted && sameRegistration(joined, registrationFromUrl())) setStatus("error");
+        if (!currentRequest.signal.aborted && matchesInvite(inviteId) && sameRegistration(joined, registrationFromUrl())) setStatus("error");
       } finally {
         if (controller === currentRequest) controller = undefined;
       }
@@ -149,7 +159,7 @@ export function JoinForm({ inviteId, mode, unavailable = false }: {
       window.removeEventListener("pageshow", refresh);
       window.removeEventListener("pagehide", stop);
     };
-  }, [joined, route, statusAttempt, unavailable, visiblePending, terminalStatus]);
+  }, [inviteId, joined, statusAttempt, unavailable, visiblePending, terminalStatus]);
 
   useEffect(() => {
     if (mode !== "address") return;
@@ -171,7 +181,7 @@ export function JoinForm({ inviteId, mode, unavailable = false }: {
     function storageChanged(event: StorageEvent) {
       if (event.key === guestPassKey || event.key === null) refreshPass();
     }
-    const retry = () => void retryGuestForgets(route);
+    const retry = () => void retryGuestForgets(inviteId);
     refreshPass();
     retry();
     window.addEventListener("storage", storageChanged);
@@ -187,17 +197,15 @@ export function JoinForm({ inviteId, mode, unavailable = false }: {
       document.removeEventListener("visibilitychange", refreshPass);
       window.removeEventListener("online", retry);
     };
-  }, [mode, route, selectedPass, guestPass?.expiresAt]);
+  }, [inviteId, joined, mode, selectedPass, guestPass?.expiresAt]);
 
   async function selectGuestPass(pass: GuestPass) {
     if (readGuestPass()?.secret !== pass.secret) return;
     setBusy(true);
     setPassNotice("");
     try {
-      const response = await fetch(route + "/place", {
-        method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ action: "use", secret: pass.secret }), cache: "no-store", signal: AbortSignal.timeout(5_000),
-      });
+      const response = await guestRequest(inviteId, "place", { action: "use", secret: pass.secret }, { signal: AbortSignal.timeout(5_000) });
+      if (!matchesInvite(inviteId)) return;
       if (response.status === 404) {
         await hideGuestPass(pass.secret, false);
         setGuestPass(readGuestPass());
@@ -235,7 +243,7 @@ export function JoinForm({ inviteId, mode, unavailable = false }: {
         setPickerReset(value => value + 1);
       }
       setPassNotice("Remembered address removed from this browser.");
-      void retryGuestForgets(route);
+      void retryGuestForgets(inviteId);
     } catch {
       setPassNotice("Couldn’t remove the remembered address from this browser.");
     }
@@ -256,7 +264,7 @@ export function JoinForm({ inviteId, mode, unavailable = false }: {
       try {
         if (await rememberGuestPass({ label: pass.label, secret: pass.secret, expiresAt },
           pass.previousRevision ?? pass.previousSecret ?? null, ownsSlot)) {
-          void retryGuestForgets(route);
+          void retryGuestForgets(inviteId);
           return { result: "saved", operation: op };
         }
       } catch {
@@ -269,30 +277,25 @@ export function JoinForm({ inviteId, mode, unavailable = false }: {
       setPending(cleanup);
     }
     if (!ownsSlot()) return { result: "retry", operation: op };
-    const discarded = await discardUninstalledPass(route, pass.secret);
+    const discarded = await discardUninstalledPass(inviteId, pass.secret);
     return { result: discarded ? "discarded" : "retry", operation: op };
   }
 
   async function send(op: StoredOperation) {
-    if (!matchesPage(op, route, registrationFromUrl())) return;
+    if (!matchesInvite(inviteId) || !matchesPage(op, route, registrationFromUrl())) return;
     if (op.scope !== "guest" || !samePending(readPending(false), op) || !storageWritable()) {
       setError("The saved request is missing, unreadable or changed. Retry is blocked.");
       return;
     }
-    const path = window.location.pathname;
-    const isCurrent = () => window.location.pathname === path && matchesPage(op, route, registrationFromUrl());
+    const isCurrent = () => matchesInvite(inviteId) && matchesPage(op, route, registrationFromUrl());
     setBusy(true);
     setError("");
     const leaving = op.canonicalRoute === route + "/leave";
+    const action = leaving ? "leave" : op.canonicalRoute.endsWith("/drivers") ? "drivers" : "requests";
     const uncertain = leaving ? "We couldn’t confirm that you left. Retry to check the same request."
       : "We couldn’t confirm your registration. Retry to check the same submission.";
     try {
-      const response = await fetch(op.canonicalRoute, {
-        method: "POST",
-        headers: { "content-type": "application/json", "idempotency-key": op.key },
-        body: JSON.stringify(op.normalizedBody),
-        cache: "no-store",
-      });
+      const response = await guestRequest(inviteId, action, op.normalizedBody, { key: op.key });
       const body = await response.json();
       if (!isTerminalForKey(op.key, body)) {
         if (isCurrent()) setError(body.error?.code === "TRAFFIC_LIMIT" ? "Too many requests. Wait and retry the saved registration." : uncertain);
@@ -339,7 +342,7 @@ export function JoinForm({ inviteId, mode, unavailable = false }: {
           const registeredRole = op.canonicalRoute.endsWith("/drivers") ? "driver" : "passenger";
           if (typeof body.leaveToken === "string") {
             const registration: Registration = { role: registeredRole, token: body.leaveToken };
-            window.history.replaceState(null, "", registrationUrl(registration));
+            window.history.replaceState(null, "", registrationUrl(registration, inviteId));
             setJoined(registration);
             setStatus(null);
             setJustJoined(true);
@@ -404,7 +407,7 @@ export function JoinForm({ inviteId, mode, unavailable = false }: {
 
   function submit(canonicalRoute: string, normalizedBody: unknown, guestPass?: PendingOperation["guestPass"]) {
     const op: StoredOperation = { key: crypto.randomUUID(), method: "POST", canonicalRoute, normalizedBody, tripId: null, scope: "guest", ...(guestPass ? { guestPass } : {}) };
-    if (!matchesPage(op, route, registrationFromUrl())) {
+    if (!matchesInvite(inviteId) || !matchesPage(op, route, registrationFromUrl())) {
       setBusy(false);
       return;
     }
@@ -462,7 +465,7 @@ export function JoinForm({ inviteId, mode, unavailable = false }: {
       {status && typeof status === "object" && <p role="status">{statusMessage(status, joined.role)}</p>}
       <p>Save this private link if you might need to leave later.</p>
       <label>Private registration link
-        <input readOnly value={registrationUrl(joined)} onFocus={event => event.target.select()} />
+        <input readOnly value={registrationUrl(joined, inviteId)} onFocus={event => event.target.select()} />
       </label>
       <button type="button" disabled={busy || !status || typeof status !== "object"} onClick={() => {
         if (window.confirm("Leave this trip and remove yourself from its active roster?")) submit(route + "/leave", joined);

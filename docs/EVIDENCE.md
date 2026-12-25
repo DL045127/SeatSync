@@ -4003,3 +4003,18 @@ Vercel documents a filter for the actual path, and the current invitation page a
 | `npm run build`, `npm run typecheck`, `npm run lint`, `git diff --check` | Passed. |
 
 All verification used fictional data and local services. Hosted acceptance and student review remain pending.
+
+## ISSUE-212 fragment-based guest invitation implementation
+
+The student requested an account-free guest flow with invitation credentials removed from Vercel HTTP paths. Preserve existing local invite workflows, separate registration credentials and exact pending-operation recovery. Verify the transport locally and leave actual hosted logs and second-device delivery open.
+
+The working diff over `12cddcf` changes organizer-generated invitations to `/join#invite=…`. The shared join document has no trip data before the client fetches it. The guest browser sends the invite ID plus the action payload to `/api/guest/:action` in JSON. Private registration links keep the independent `leave` fragment value. Local legacy paths remain usable and the hosted handlers reject them. Internal canonical route strings preserve the original receipt fingerprint and pending operation across transports. The guest screen resets form and pickup selection on a fragment navigation, rechecks pickup expiry, and leaves the credential intact when skipping to main content.
+
+Focused Chromium testing exercised registration receipts committed through the old API and recovered through the fixed API, late replies while moving between fragment links, private status and withdrawal, remembered pickup cleanup and expiry. The production authentication probe used a stored legacy-format pending request to verify a sanitized terminal `410` and slot release after purge on `/join#invite=…`. Hosted path, payload and response tracing with fictional credentials remains required before sharing. Student review is pending.
+
+| Check | Observed result |
+|---|---|
+| `npm run test:unit`, `npm run lint`, `npm run typecheck`, `git diff --check` | 512 unit tests passed, including hosted rejection of the legacy API and rejection of a credential supplied only in a query. Lint, types and whitespace passed. |
+| `npm run test:e2e` | All 69 Chromium workflows passed on the production loopback build before the final skip-control adjustment. The first targeted run had exposed stale form and timer state on same-document fragment changes. Corrected navigation, expiry and recovery cases passed the rerun and the full suite. |
+| `npm run test:e2e -- tests/e2e/invite.spec.ts` | Both invitation workflows passed after rebuilding with the final skip control. The browser focused the main content with the invite fragment intact and verified that invitation and registration credentials stayed out of the observed request paths and query strings. |
+| `npm run test:auth-http` | The production Chromium probe and 17-route organizer authorization matrix passed, including historical guest recovery on the fragment page. |

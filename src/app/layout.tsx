@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { SkipLink } from "./SkipLink.tsx";
 import "./globals.css";
 
 export const metadata = {
@@ -10,7 +11,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en">
       <body>
-        <a className="skip-link" href="#main-content">Skip to main content</a>
+        <SkipLink />
         <header className="site-header">
           <div className="header-inner" id="site-navigation">
             {/* Reload the document so returning home drops private trip state. */}

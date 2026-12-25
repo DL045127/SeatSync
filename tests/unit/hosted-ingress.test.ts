@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { POST as guestPost } from "../../src/app/api/invites/[inviteId]/[action]/route.ts";
+import { POST as legacyGuestPost } from "../../src/app/api/invites/[inviteId]/[action]/route.ts";
+import { POST as guestPost } from "../../src/app/api/guest/[action]/route.ts";
 import { readOrganizerRequest } from "../../src/app/api/http.ts";
 import { authRoute } from "../../src/auth/http.ts";
 import { buckets } from "../../src/auth/limits.ts";
@@ -113,12 +114,17 @@ test("hosted auth validates the origin and source before invoking OTP services",
 
 test("guest and organizer handlers require the canonical HTTPS ingress", async () => {
   const params = Promise.resolve({ inviteId: "fixture", action: "drivers" });
+  expect((await legacyGuestPost(request(), { params })).status).toBe(404);
   for (const overrides of [{ host: "alias.example.test" }, { "x-forwarded-proto": undefined }, { origin: undefined }]) {
     expect((await guestPost(request(overrides), { params })).status).toBe(403);
     expect(() => readOrganizerRequest(request(overrides))).toThrow("Untrusted organizer request.");
   }
   // The guest write advances to request-key validation without an organizer cookie.
   expect((await guestPost(request(), { params })).status).toBe(400);
+  const missingCredential = new Request(`${origin}/api/guest/invitation?inviteId=fixture`, {
+    method: "POST", headers: { ...trusted, origin, "content-type": "application/json" }, body: '{"payload":{}}',
+  });
+  expect((await guestPost(missingCredential, { params: Promise.resolve({ action: "invitation" }) })).status).toBe(400);
   const organizer = request({
     "x-groupride-protocol": "2", "x-groupride-session": "385babb5-9828-4580-981b-6a7db7b0587f",
     "x-groupride-organizer": "8d39ef84-c371-464d-82c6-650086352239", cookie: `__Host-groupride-session=${"A".repeat(43)}`,

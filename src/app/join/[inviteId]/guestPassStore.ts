@@ -1,3 +1,5 @@
+import { guestRequest } from "../../guestTransport.ts";
+
 export interface GuestPassIdentity {
   secret: string;
   label: string;
@@ -107,12 +109,9 @@ export function hideGuestPass(secret: string, forget: boolean): Promise<boolean>
   });
 }
 
-async function deleteGuestPass(route: string, secret: string): Promise<boolean> {
+async function deleteGuestPass(inviteId: string, secret: string): Promise<boolean> {
   try {
-    const response = await fetch(route + "/place", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ action: "forget", secret }), cache: "no-store", signal: AbortSignal.timeout(5_000),
-    });
+    const response = await guestRequest(inviteId, "place", { action: "forget", secret }, { signal: AbortSignal.timeout(5_000) });
     return response.ok;
   } catch {
     return false;
@@ -120,15 +119,15 @@ async function deleteGuestPass(route: string, secret: string): Promise<boolean> 
 }
 
 /** Transfer the only cleanup credential before releasing the registration slot. */
-export async function discardUninstalledPass(route: string, secret: string): Promise<boolean> {
+export async function discardUninstalledPass(inviteId: string, secret: string): Promise<boolean> {
   if (queueGuestForget(secret)) {
-    void retryGuestForgets(route);
+    void retryGuestForgets(inviteId);
     return true;
   }
-  return deleteGuestPass(route, secret);
+  return deleteGuestPass(inviteId, secret);
 }
 
-export async function retryGuestForgets(route: string) {
+export async function retryGuestForgets(inviteId: string) {
   for (const getStorage of [() => localStorage, () => sessionStorage]) {
     try {
       const storage = getStorage();
@@ -136,7 +135,7 @@ export async function retryGuestForgets(route: string) {
         if (!key.startsWith(forgetPrefix)) continue;
         const secret = key.slice(forgetPrefix.length);
         if (!passSecret.test(secret) || readStoredChoice().pass?.secret === secret) continue;
-        if (!await deleteGuestPass(route, secret)) break;
+        if (!await deleteGuestPass(inviteId, secret)) break;
         storage.removeItem(key);
       }
     } catch {

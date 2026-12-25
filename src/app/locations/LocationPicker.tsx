@@ -1,5 +1,6 @@
 "use client";
 
+import { guestRequest } from "../guestTransport.ts";
 import { NormalizationError } from "../../contracts/normalize.ts";
 import { GEOAPIFY_QUOTA_MESSAGE } from "../../contracts/geoapify-quota.ts";
 import { Attribution } from "./Attribution.tsx";
@@ -119,12 +120,13 @@ export function LocationPicker({
     const abort = new AbortController();
     controller.current = abort;
     try {
-      const res = await fetch(inviteId ? `/api/invites/${inviteId}/search` : "/api/locations/search", {
+      const payload = tripId ? { query: text, purpose, tripId } : { query: text, purpose };
+      const res = inviteId ? await guestRequest(inviteId, "search", payload, { signal: abort.signal }) : await fetch("/api/locations/search", {
         method: "POST",
-        headers: { "content-type": "application/json", ...(!inviteId && view?.headers) },
-        body: JSON.stringify(tripId ? { query: text, purpose, tripId } : { query: text, purpose }),
+        headers: { "content-type": "application/json", ...view?.headers },
+        body: JSON.stringify(payload),
         cache: "no-store",
-        signal: !inviteId && view ? AbortSignal.any([abort.signal, view.signal]) : abort.signal,
+        signal: view ? AbortSignal.any([abort.signal, view.signal]) : abort.signal,
       });
       const body = (await res.json().catch(() => ({}))) as SearchBody;
       if (!inviteId && !view?.active()) return;

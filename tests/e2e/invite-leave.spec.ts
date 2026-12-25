@@ -25,7 +25,7 @@ test("a late registration reply remains recoverable from the shared invite", asy
   const driverLink = await join(page, invite, "Dana", "driver");
   await page.goto(invite.href);
 
-  const register = "/api/invites/" + invite.pathname.split("/").pop() + "/requests";
+  const register = "/api/guest/requests";
   let reportCommit!: (receipt: { key: string; token: string }) => void;
   const committed = new Promise<{ key: string; token: string }>(resolve => { reportCommit = resolve; });
   let release!: () => void;
@@ -69,7 +69,9 @@ test("a late registration reply remains recoverable from the shared invite", asy
   expect(response.request().headers()["idempotency-key"]).toBe(key);
   expect(response.status()).toBe(201);
   const passengerLink = new URL(invite);
-  passengerLink.hash = "leave=passenger." + token;
+  const privateFragment = new URLSearchParams(passengerLink.hash.slice(1));
+  privateFragment.set("leave", "passenger." + token);
+  passengerLink.hash = privateFragment.toString();
   await expect(page.getByLabel("Private registration link")).toHaveValue(passengerLink.href);
   await expect(page.getByText("Awaiting a saved plan from the organizer.")).toBeVisible();
   const roster = await (await page.request.get(trip, { headers: await organizerHeaders(page) })).json();
@@ -107,9 +109,9 @@ test("ISSUE-210: open guest links refresh on return and while visible without a 
     // Switch the fragment in place. Only the new registration may receive updates.
     await guest.evaluate(hash => { location.hash = hash; }, driverLink.hash);
     await expect(guest.getByText("The saved plan assigns you 1 passenger.")).toBeVisible();
-    const [role, token] = passengerLink.hash.slice("#leave=".length).split(".");
-    const left = await guest.request.post(new URL("/api/invites/" + invite.pathname.split("/").pop() + "/leave", invite).href, {
-      headers: { "idempotency-key": crypto.randomUUID() }, data: { role, token },
+    const [role, token] = new URLSearchParams(passengerLink.hash.slice(1)).get("leave")!.split(".");
+    const left = await guest.request.post(new URL("/api/guest/leave", invite).href, {
+      headers: { "idempotency-key": crypto.randomUUID() }, data: { inviteId: new URLSearchParams(invite.hash.slice(1)).get("invite"), payload: { role, token } },
     });
     expect(left.status()).toBe(200);
     await guest.clock.fastForward(5_000);
@@ -132,21 +134,21 @@ test("private registration status and leave recovery stay scoped while the organ
   const { id } = await created.json();
   await page.goto("/trips/" + id);
   const invite = new URL((await page.getByRole("link", { name: "Open invite" }).getAttribute("href"))!, page.url());
-  const leave = "/api/invites/" + invite.pathname.split("/").pop() + "/leave";
+  const leave = "/api/guest/leave";
   const guest = await browser.newPage({ storageState: { cookies: [], origins: [] } });
   const returning = await browser.newPage({ storageState: { cookies: [], origins: [] } });
   try {
     const driverLink = await join(guest, invite, "Dana", "driver");
     const riderLink = await join(guest, invite, "Alex", "passenger");
-    expect(driverLink.hash).toMatch(/^#leave=driver\./);
-    expect(riderLink.hash).toMatch(/^#leave=passenger\./);
+    expect(new URLSearchParams(driverLink.hash.slice(1)).get("leave")).toMatch(/^driver\./);
+    expect(new URLSearchParams(riderLink.hash.slice(1)).get("leave")).toMatch(/^passenger\./);
 
     await returning.goto(invite.href);
     await expect(returning.getByRole("heading", { name: "Join this trip" })).toBeVisible();
     await expect(returning.getByRole("button", { name: "Leave trip" })).toHaveCount(0);
-    const [role, token] = riderLink.hash.slice("#leave=".length).split(".");
+    const [role, token] = new URLSearchParams(riderLink.hash.slice(1)).get("leave")!.split(".");
     const send = (data: unknown) => returning.request.post(new URL(leave, invite).href, {
-      headers: { "idempotency-key": crypto.randomUUID() }, data,
+      headers: { "idempotency-key": crypto.randomUUID() }, data: { inviteId: new URLSearchParams(invite.hash.slice(1)).get("invite"), payload: data },
     });
     expect((await send({ role })).status()).toBe(400);
     expect((await send({ role: "driver", token })).status()).toBe(404);
@@ -166,9 +168,10 @@ test("private registration status and leave recovery stay scoped while the organ
     await returning.goto(riderLink.href);
     await expect(returning.getByText("You have a saved ride assignment.")).toBeVisible();
     const statusUrl = new URL(leave.replace(/\/leave$/, "/status"), invite).href;
-    const scopedStatus = await returning.request.post(statusUrl, { data: { role, token } });
+    const inviteId = new URLSearchParams(invite.hash.slice(1)).get("invite");
+    const scopedStatus = await returning.request.post(statusUrl, { data: { inviteId, payload: { role, token } } });
     expect(await scopedStatus.json()).toEqual({ state: "saved_plan", assignedCount: 1 });
-    expect((await returning.request.post(statusUrl, { data: { role: "driver", token } })).status()).toBe(404);
+    expect((await returning.request.post(statusUrl, { data: { inviteId, payload: { role: "driver", token } } })).status()).toBe(404);
 
     let firstKey: string | undefined;
     await returning.route("**" + leave, async route => {
@@ -311,7 +314,7 @@ test("an older successful registration replay shows completion without a private
   const { id } = await created.json();
   await page.goto("/trips/" + id);
   const invite = new URL((await page.getByRole("link", { name: "Open invite" }).getAttribute("href"))!, page.url());
-  const register = "/api/invites/" + invite.pathname.split("/").pop() + "/requests";
+  const register = "/api/guest/requests";
 
   let key: string | undefined;
   await page.route("**" + register, async route => {
@@ -381,7 +384,7 @@ test("ISSUE-203: guest registration and leave retry require the unchanged stored
   }
   try {
     await guest.goto(invite.href);
-    const route = "/api/invites/" + invite.pathname.split("/").pop();
+    const route = "/api/guest";
     await guest.route("**"+route+"/drivers",r=>r.fulfill({status:503,json:{error:{code:"DATABASE_UNAVAILABLE"}}}),{times:1});
     await guest.getByLabel("Join as").selectOption("drivers");
     await guest.getByLabel("Name",{exact:true}).fill("Dana");

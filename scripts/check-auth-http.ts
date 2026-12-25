@@ -833,7 +833,7 @@ async function main() {
       } finally { await blocked.close(); }
       console.log("A failed v1-to-v2 storage write retained the original request bytes and blocked dispatch.");
       const guestPage=await context.newPage();
-      const guestUrl=origin+"/join/"+guestTrip.invite_id;
+      const guestUrl=origin+"/join#invite="+guestTrip.invite_id;
       const guestRoute=`/api/invites/${guestTrip.invite_id}/drivers`;
       await guestPage.goto(guestUrl);
       await guestPage.evaluate(({pendingKey,guestKey,guestBody,guestRoute})=>{
@@ -850,7 +850,7 @@ async function main() {
       } finally {await expirySetup.end();}
       await guestPage.reload();
       await guestPage.getByRole("heading",{name:"Trip invitation unavailable"}).waitFor();
-      const retried=guestPage.waitForResponse(response=>response.url()===origin+guestRoute && response.request().method()==="POST");
+      const retried=guestPage.waitForResponse(response=>response.url()===origin+"/api/guest/drivers" && response.request().method()==="POST");
       await guestPage.getByRole("button",{name:"Retry registration"}).click();
       const expired=await retried;
       assert.equal(expired.status(),410);
