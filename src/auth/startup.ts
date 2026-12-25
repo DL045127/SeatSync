@@ -4,12 +4,12 @@ import { authConfig, assertAuthLaunch } from "./config.ts";
 import { authTransaction, bindAuthConfig, sweepAuth } from "./service.ts";
 
 const runtime = globalThis as typeof globalThis & { groupRideAuthStartup?: Promise<void> };
-export function startAuth(databaseUrl: string): Promise<void> {
+export function startAuth(databaseUrl: string, hosted = false): Promise<void> {
   async function initialize() {
     const config = authConfig();
-    assertAuthLaunch(config);
+    if (!hosted) assertAuthLaunch(config);
     if (config.mode === "fixture") await clearFixtureMail();
-    const pool = createPool(databaseUrl, 1);
+    const pool = createPool(databaseUrl, 1, hosted);
     try {
       await authTransaction(pool, "write", async client => {
         // Confirm that authentication migrations and the role are ready even
@@ -23,8 +23,9 @@ export function startAuth(databaseUrl: string): Promise<void> {
         `);
         if (config.mode !== "off") await bindAuthConfig(client, config);
       });
-      await sweepAuth(pool);
+      if (!hosted) await sweepAuth(pool);
     } finally { await pool.end(); }
+    if (hosted) return;
     const sweep = async () => {
       const cleanup = createPool(databaseUrl, 1);
       try { await sweepAuth(cleanup); }
@@ -33,6 +34,13 @@ export function startAuth(databaseUrl: string): Promise<void> {
     };
     setTimeout(sweep, 60_000).unref();
   }
-  runtime.groupRideAuthStartup ??= initialize();
+  runtime.groupRideAuthStartup ??= initialize().catch((error: unknown) => {
+    if (hosted) {
+      delete runtime.groupRideAuthStartup;
+      // PostgreSQL connection errors can contain deployment details.
+      throw new Error("Hosted authentication startup could not verify the configured database.");
+    }
+    throw error;
+  });
   return runtime.groupRideAuthStartup;
 }

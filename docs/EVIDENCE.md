@@ -3947,3 +3947,22 @@ Geoapify’s terms require OpenStreetMap attribution, Geoapify attribution on th
 On 2026-11-24 the project owner chose Geoapify’s published guidance as the basis for the GroupRide free-plan pilot. Address Autocomplete expressly permits storing suggestions and results. For Route Matrix the owner applies the platform-wide permission to store API results. The pilot may send suggestions to the organizer in 30-minute tokens, keep selected public building addresses and coordinates until guarded offline reset, and keep timestamped travel durations and no-route observations until that reset for same-trip rematching and display of saved estimates. This is the project’s reading of the published guidance. [Address Autocomplete](https://www.geoapify.com/address-autocomplete/) · [Platform FAQ](https://www.geoapify.com/) · [Route Matrix](https://www.geoapify.com/route-matrix-api/)
 
 The pilot will show linked Geoapify credit, OpenStreetMap attribution and applicable source-specific credits alongside suggestions, previews and saved estimates. Search and routing share the account allowance of 3,000 credits per day and up to five requests per second. Budget matrix calls by credits, including applicable surcharges. Defer calls when the remaining free allowance is insufficient. ISSUE-045 is closed for this pilot. L-18 still requires the free project, server key and operating budget to be confirmed before live queries. [Terms](https://www.geoapify.com/terms-and-conditions/) · [Free plan and attribution](https://www.geoapify.com/pricing/)
+
+## DEPLOY-2 hosted authentication implementation
+
+The student requested hosted startup and authentication preparation after linking GitHub to the private Vercel project. Scope for this episode is local implementation and verification of Vercel HTTPS ingress, authentication limits, secure sessions and account-free guest access. Neon provisioning, hosted verification and live Resend delivery are deferred. Student review is pending.
+
+The working diff over `9c10562` replaces the hosted startup stop with a Vercel-runtime check, reuses the existing database and auth key binding, and keeps periodic purges out of hosted startup. Organizer and guest entry points check the canonical HTTPS host. Hosted writes also require its exact origin. OTP routes validate the single Vercel client IP before sending or verifying a code. IPv4 and mapped IPv6 share a bucket, and other IPv6 addresses use /64 buckets. The guest route still applies its invitation or registration scope independently of organizer sessions.
+
+| Command | Observed result |
+|---|---|
+| `npm run test:unit` | 510 passed, including the five new hosted startup, ingress, cookie, source and loopback checks. |
+| `npm run test:concurrency` | 360 PostgreSQL integration tests passed. |
+| `npm run test:matching` | 80 matching tests passed. |
+| `node --import tsx scripts/check-hosted-db.ts` | Disposable PostgreSQL 18 applied 18 migrations and verified the role guards and portable restore. One source exhausted its issuance budget, another issued and verified a challenge, and a third shared the mailbox limit. The transport captured the fictional code in memory. |
+| `npm run build`, `npm run lint`, `npm run typecheck`, `git diff --check` | Passed. |
+| `npm run test:auth-http` | Production loopback browser and HTTP probe passed, including the 17-route authorization matrix, pending-operation recovery, local source limits, account isolation and audit checks. |
+| `npm run test:readiness` | Production and development returned 200. Intentional local dataset drift returned 503. |
+| `npm run test:e2e` | All 69 Chromium workflows passed against the production loopback build. |
+
+Tests used loopback services, the designated disposable test database or a disposable PostgreSQL container, and fictional identities. No hosted deployment, real SMTP send or demo dataset reset was performed. Complete the hosted gate on a protected Vercel project after Neon setup. Verify the platform overwrites the trusted header, the approved sender delivers and a guest can complete the invitation workflow from a second device. Check provider request paths before distributing invitations. Student review is pending.

@@ -3,6 +3,8 @@ import { audit } from "../../auth/audit.ts";
 import { authConfig } from "../../auth/config.ts";
 import { tripCaller } from "../../auth/authorization.ts";
 import type { RequestDeadline } from "../../db/deadline.ts";
+import { deploymentEnvironment } from "../../deployment/config.ts";
+import { trustedHostedAuthority } from "../../deployment/ingress.ts";
 // HTTP translation shared by the JSON route handlers. It extracts the request
 // key, parses the body, invokes a service function, and maps results and typed
 // errors to Response objects. No domain decisions live here.
@@ -124,6 +126,9 @@ export function rejectUntrustedHost(request: Request, env: Env = process.env): R
       requestId: randomUUID(),
     },
   });
+  if (deploymentEnvironment(env) !== "local") {
+    return trustedHostedAuthority(request.headers, env) ? undefined : refuse();
+  }
   const host = request.headers.get("host");
   // Host is a bare authority. Match its default port under the configured
   // scheme, even when a reverse proxy forwarded the request over HTTP.
@@ -145,9 +150,8 @@ export function rejectUntrustedHost(request: Request, env: Env = process.env): R
  *  - `Sec-Fetch-Site`, when present, must be `same-origin` or `none`. `same-site`
  *    (another port on the same host) and `cross-site` are refused.
  *  - `Origin`, when present, must be exactly one of the trusted FULL origins.
- * Requests carrying neither header are allowed: the evaluation scripts and the
- * integration suites use Node `fetch`, which sends neither, and a browser always
- * sends at least one on a write.
+ * Hosted callers must send the exact configured origin. Local evaluation and
+ * integration requests may omit both headers.
  */
 export function rejectCrossSite(request: Request, env: Env = process.env): Response | undefined {
   const refuse = () => errorResponse(403, {
@@ -160,6 +164,9 @@ export function rejectCrossSite(request: Request, env: Env = process.env): Respo
   const site = request.headers.get("sec-fetch-site");
   if (site !== null && site !== "same-origin" && site !== "none") return refuse();
   const origin = request.headers.get("origin");
+  if (deploymentEnvironment(env) !== "local") {
+    return origin !== null && origin === env.GROUPRIDE_AUTH_ORIGIN ? undefined : refuse();
+  }
   if (origin !== null) {
     const normalized = asBareOrigin(origin);
     if (normalized === undefined || !trustedOrigins(request, env).has(normalized)) return refuse();
@@ -417,7 +424,7 @@ export { appPool };
 
 export function readOrganizerRequest(request: Request) {
   const origin = authConfig().origin;
-  const env = { GROUPRIDE_TRUSTED_ORIGINS: origin };
+  const env = deploymentEnvironment() === "local" ? { GROUPRIDE_TRUSTED_ORIGINS: origin } : process.env;
   if (rejectUntrustedHost(request,env) || (request.method !== "GET" &&
     (request.headers.get("origin") !== origin || rejectCrossSite(request,env)))) {
     throw new AuthDenial(403,"CROSS_SITE_REQUEST","Untrusted organizer request.");

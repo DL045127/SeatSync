@@ -4,12 +4,17 @@ export async function register() {
   const mode = deploymentEnvironment();
   if (mode === "local" && !process.env.DATABASE_URL) return;
 
+  const hosted = mode !== "local";
+  if (hosted) {
+    const { isVercelRuntime } = await import("./deployment/ingress.ts");
+    if (!isVercelRuntime()) throw new Error("Hosted web startup requires Vercel system environment variables.");
+  }
   const { appDatabaseUrl, createPool } = await import("./db/pool.ts");
-  const { startTripExpiry } = await import("./trips/expiry.ts");
   const databaseUrl = appDatabaseUrl();
-  if (mode !== "local") throw new Error("Hosted web startup requires the DEPLOY-2 ingress configuration.");
   const { startAuth } = await import("./auth/startup.ts");
-  await startAuth(databaseUrl);
+  await startAuth(databaseUrl, hosted);
+  if (hosted) return;
+  const { startTripExpiry } = await import("./trips/expiry.ts");
   await startTripExpiry(databaseUrl);
   if (process.env.GROUPRIDE_ADDRESS_PROVIDER !== "fixture") return;
   const { purgeGuestPasses } = await import("./locations/place-passes.ts");

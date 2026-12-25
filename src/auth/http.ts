@@ -3,6 +3,8 @@ import { audit } from "./audit.ts";
 import { appPool } from "../db/pool.ts";
 import { readJsonBody, rejectCrossSite } from "../app/api/http.ts";
 import { expectedSessionSchema, instanceSchema } from "../contracts/auth.ts";
+import { deploymentEnvironment } from "../deployment/config.ts";
+import { trustedHostedAuthority, vercelAuthSource } from "../deployment/ingress.ts";
 import { authConfig } from "./config.ts";
 import { mailTransport } from "./mail.ts";
 import { activity, probeSession, requestCode, signOut, verifyCode } from "./service.ts";
@@ -32,12 +34,20 @@ export async function authRoute(request: Request, action: Action): Promise<Respo
 async function handleAuthRoute(request: Request, action: Action): Promise<Response> {
   try {
     const config = authConfig();
+    const hosted = deploymentEnvironment() !== "local";
     const authority = new URL(config.origin).host;
-    if (request.headers.get("host") !== authority) return fail(403, "CROSS_SITE_REQUEST", "Untrusted host.");
+    if (hosted ? !trustedHostedAuthority(request.headers) : request.headers.get("host") !== authority) {
+      return fail(403, "CROSS_SITE_REQUEST", "Untrusted host.");
+    }
     if (action !== "session") {
       if (request.headers.get("origin") !== config.origin || rejectCrossSite(request, { GROUPRIDE_TRUSTED_ORIGINS: config.origin })) {
         return fail(403, "CROSS_SITE_REQUEST", "Untrusted origin.");
       }
+    }
+    const emailAction = action === "email/request" || action === "email/verify";
+    const source = hosted && emailAction ? vercelAuthSource(request.headers) : undefined;
+    if (hosted && emailAction && !source) {
+      return fail(403, "UNTRUSTED_SOURCE", "Could not verify the source of this sign-in request.");
     }
     const token = cookieToken(request, config);
     const pool = appPool();
@@ -50,18 +60,18 @@ async function handleAuthRoute(request: Request, action: Action): Promise<Respon
     let raw = await readJsonBody(request);
     if (raw instanceof Response) {
       const failure = await raw.clone().json().catch(() => null);
-      if ((action === "email/request" || action === "email/verify") && failure?.error?.message === "Request body is not valid JSON.") raw = undefined;
+      if (emailAction && failure?.error?.message === "Request body is not valid JSON.") raw = undefined;
       else return raw;
     }
-    if (action === "email/request" || action === "email/verify") {
+    if (emailAction) {
       if (config.mode === "off") return fail(503, "MAIL_UNAVAILABLE", "Email sign-in is unavailable.");
       const result = action === "email/request"
         ? await requestCode(pool, config, async mail => {
           try { await mailTransport(config)(mail); }
           catch (error) { audit("delivery", 503); throw error; }
           audit("delivery", 202);
-        }, token, raw)
-        : await verifyCode(pool, config, token, raw);
+        }, token, raw, source)
+        : await verifyCode(pool, config, token, raw, source);
       const headers = new Headers();
       if (result.retryAfter) headers.set("Retry-After", String(result.retryAfter));
       if (result.cookie) headers.set("Set-Cookie", sessionCookie(config, result.cookie.token, result.cookie.maxAge));

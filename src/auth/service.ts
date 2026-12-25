@@ -49,10 +49,10 @@ function validChallenge(row: Challenge | undefined, email: string, expected: str
     && row.expires_at > now && row.failed_attempts < 5 && !row.consumed_at && !row.superseded_at;
 }
 
-export async function requestCode(pool: Pool, config: EnabledAuthConfig, transport: MailTransport, token: string | undefined, raw: unknown): Promise<Result<unknown>> {
+export async function requestCode(pool: Pool, config: EnabledAuthConfig, transport: MailTransport, token: string | undefined, raw: unknown, source?: string): Promise<Result<unknown>> {
   const parsed = emailRequestSchema.safeParse(raw);
   const body = parsed.success ? parsed.data : undefined;
-  const selected = buckets(config, "issue", body?.email);
+  const selected = buckets(config, "issue", body?.email, source);
   const decision = await authTransaction(pool, "write", async client => {
     await bindAuthConfig(client, config);
     await lockBuckets(client, selected);
@@ -86,10 +86,10 @@ export async function requestCode(pool: Pool, config: EnabledAuthConfig, transpo
   return decision.response;
 }
 
-export async function verifyCode(pool: Pool, config: EnabledAuthConfig, token: string | undefined, raw: unknown): Promise<Result<unknown>> {
+export async function verifyCode(pool: Pool, config: EnabledAuthConfig, token: string | undefined, raw: unknown, source?: string): Promise<Result<unknown>> {
   const parsed = emailVerifySchema.safeParse(raw);
   const body = parsed.success ? parsed.data : undefined;
-  const selected = buckets(config, "verify", body?.email);
+  const selected = buckets(config, "verify", body?.email, source);
   const result = await authTransaction(pool, "write", async client => {
     await bindAuthConfig(client, config);
     await lockBuckets(client, selected);

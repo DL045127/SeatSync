@@ -1,8 +1,10 @@
 // Disposable PostgreSQL rehearsal. This process never reads a deployment URL.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import { authConfig } from "../src/auth/config.ts";
+import { authTransaction, bindAuthConfig, requestCode, verifyCode } from "../src/auth/service.ts";
 import { checkHostedDatabase, migrateHostedDatabase } from "../src/db/hosted-setup.ts";
 import { datasetLock } from "../src/db/local-target.ts";
 import { createPool } from "../src/db/pool.ts";
@@ -53,6 +55,37 @@ async function main() {
       assert.equal(await migrateHostedDatabase(setup, "staging"), 0);
       await assert.rejects(migrateHostedDatabase(app, "staging"), /does not match/);
       assert.equal(await checkHostedDatabase(app, "staging"), 18);
+      const auth = authConfig({
+        GROUPRIDE_EMAIL_MODE: "smtp", GROUPRIDE_AUTH_ORIGIN: "https://staging.example.test",
+        GROUPRIDE_AUTH_HMAC_KEY: randomBytes(32).toString("base64url"),
+        GROUPRIDE_RATE_HMAC_KEY: randomBytes(32).toString("base64url"),
+        GROUPRIDE_AUTH_KEY_VERSION: "1", GROUPRIDE_RATE_KEY_VERSION: "1",
+        GROUPRIDE_SMTP_FROM: "sender@example.test", GROUPRIDE_SMTP_HOST: "smtp.example.test",
+        GROUPRIDE_SMTP_PORT: "465", GROUPRIDE_SMTP_TLS: "implicit",
+        GROUPRIDE_SMTP_USER: "fictional", GROUPRIDE_SMTP_PASSWORD: password,
+      });
+      assert.equal(auth.mode, "smtp");
+      await authTransaction(app, "write", client => bindAuthConfig(client, auth));
+      const email = "hosted-rehearsal@example.test";
+      const exhausted = "192.0.2.10";
+      const allowed = "192.0.2.11";
+      let code = "";
+      let deliveries = 0;
+      const transport: Parameters<typeof requestCode>[2] = async message => { code = message.code; deliveries++; };
+      for (let attempt = 0; attempt < 20; attempt++) {
+        assert.equal((await requestCode(app, auth, transport, undefined, null, exhausted)).status, 400);
+      }
+      const input = { email, expectedInstance: null };
+      assert.equal((await requestCode(app, auth, transport, undefined, input, exhausted)).status, 429);
+      const issued = await requestCode(app, auth, transport, undefined, input, allowed);
+      assert.equal(issued.status, 202);
+      assert.equal((await requestCode(app, auth, transport, undefined, input, "192.0.2.12")).status, 429);
+      assert.equal(deliveries, 1);
+      const challengeId = (issued.body as { challengeId: string }).challengeId;
+      const verified = await verifyCode(app, auth, undefined, { ...input, challengeId, code, attemptId: randomUUID() }, allowed);
+      assert.equal(verified.status, 200);
+      assert.ok(verified.cookie);
+      console.log("PostgreSQL authentication passed for isolated source limits, shared mailbox limits and session issuance using a fake transport.");
       await assert.rejects(migrateHostedDatabase(setup, "staging"), /Disconnect the runtime role/);
       const held = await app.connect();
       try {

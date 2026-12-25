@@ -14,15 +14,13 @@ const sourceWindows = (kind: Kind) => [{ seconds: 3600, max: kind === "issue" ? 
 function subject(key: Buffer, kind: Kind, scope: Scope, value: string) {
   return createHmac("sha256", key).update(JSON.stringify(["auth-limit-v1", kind, scope, value])).digest();
 }
-export function buckets(config: EnabledAuthConfig, kind: Kind, email?: string): Bucket[] {
+export function buckets(config: EnabledAuthConfig, kind: Kind, email?: string, source = "unknown"): Bucket[] {
   function bucket(scope: Scope, value: string, windows: Window[]): Bucket {
     const digests = [subject(config.rateKey, kind, scope, value)];
     if (config.previousRateKey) digests.push(subject(config.previousRateKey, kind, scope, value));
     return { kind, scope, digests, windows };
   }
-  // Next route handlers have no trusted direct socket. A forged forwarded
-  // header cannot enlarge the local deployment's single source allowance.
-  const result = [bucket("source", "unknown", sourceWindows(kind))];
+  const result = [bucket("source", source, sourceWindows(kind))];
   if (email) {
     result.push(bucket("email", email, kind === "issue" ? issueEmail : verifyEmail));
     if (kind === "issue") result.push(bucket("global", "sender", [{ seconds: 86400, max: 100 }]));
