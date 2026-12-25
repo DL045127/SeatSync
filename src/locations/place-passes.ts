@@ -104,6 +104,16 @@ export async function manageGuestPass(pool: Pool, rawInviteId: string, raw: unkn
   return { httpStatus: 200, body };
 }
 
+export async function purgeGuestPassBatch(client: PoolClient): Promise<number> {
+  const result = await client.query(`
+    DELETE FROM place_passes WHERE pass_hash IN (
+      SELECT pass_hash FROM place_passes
+      WHERE last_used_at <= statement_timestamp() - interval '180 days'
+      ORDER BY last_used_at,pass_hash LIMIT 1000 FOR UPDATE SKIP LOCKED
+    )`);
+  return result.rowCount ?? 0;
+}
+
 /** Opportunistic removal is independent of routing and registration results. */
 export async function purgeGuestPasses(pool: Pool) {
   const deadline = new RequestDeadline(200, () => new TransientFailure("DATABASE_BUSY", "Pass cleanup timed out."));
@@ -111,12 +121,7 @@ export async function purgeGuestPasses(pool: Pool) {
     await withTransaction(pool, "write", async client => {
       await client.query("SELECT pg_advisory_xact_lock_shared($1::int,$2::int)", [...datasetLock]);
       await assertDataset(client);
-      await client.query(`
-        DELETE FROM place_passes WHERE pass_hash IN (
-          SELECT pass_hash FROM place_passes
-          WHERE last_used_at <= statement_timestamp() - interval '180 days'
-          ORDER BY last_used_at,pass_hash LIMIT 1000 FOR UPDATE SKIP LOCKED
-        )`);
+      await purgeGuestPassBatch(client);
     }, deadline, { lockTimeoutMs: 50 });
   } catch {
     // Expiry is enforced at use even if cleanup could not run.

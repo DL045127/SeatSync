@@ -1,0 +1,10 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "schedules": {
+    "groupride-cleanup": {
+      "schedule": "0 * * * *",
+      "path": "/api/maintenance/cleanup",
+      "requestMethod": "POST"
+    }
+  }
+}

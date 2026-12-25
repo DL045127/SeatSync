@@ -3966,3 +3966,19 @@ The working diff over `9c10562` replaces the hosted startup stop with a Vercel-r
 | `npm run test:e2e` | All 69 Chromium workflows passed against the production loopback build. |
 
 Tests used loopback services, the designated disposable test database or a disposable PostgreSQL container, and fictional identities. No hosted deployment, real SMTP send or demo dataset reset was performed. Complete the hosted gate on a protected Vercel project after Neon setup. Verify the platform overwrites the trusted header, the approved sender delivers and a guest can complete the invitation workflow from a second device. Check provider request paths before distributing invitations. Student review is pending.
+
+## DEPLOY-3 scheduled maintenance implementation
+
+The student requested DEPLOY-3 implementation and local verification while Neon is deferred. This episode covers hourly Vercel scheduling, authentication, bounded cleanup, overlap and failure handling, and preservation of request-time expiry and local workflows. Hosted execution and student review are pending.
+
+The working diff over `97f6cfd` declares the hourly Vercel Schedule and adds a hosted POST handler authenticated with `CRON_SECRET`. The cleanup transaction takes the shared dataset guard and a distinct advisory job lock. It uses the existing purge rules for trips, authentication records and guest passes. Trip cleanup retains terminal receipt evidence. Cleanup reports only aggregate counts and whether eligible records remain. The existing loopback startup and request-time expiry paths were exercised by regression checks.
+
+| Command | Observed result |
+|---|---|
+| `npm run test:unit` | 512 passed. The two maintenance route tests checked the hourly POST configuration, rejection before cleanup, credential handling, skip status and sanitized failures. |
+| `npm run test:concurrency` | 363 PostgreSQL tests passed. New cases verified a 301-trip backlog across multiple runs, all five data categories, live session retention, identical post-purge guest retry, an overlapping run, a locked trip, dataset guard contention and retry after rollback. |
+| `npm run test:auth-http` | Production loopback Chromium probe and all 17 organizer route checks passed, including receipt recovery after purge and session expiry. |
+| `npm run test:readiness` | Production and development returned 200. Intentional dataset drift returned 503. |
+| `npm run build`, `npm run typecheck`, `npm run lint`, `git diff --check` | Passed. |
+
+All cleanup verification used local tests with fictional data or request doubles. ISSUE-215 remains open for a manual and an automatic Vercel invocation under deployment protection with the intended Neon staging dataset. Student review is pending.

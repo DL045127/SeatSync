@@ -180,14 +180,17 @@ export async function signOut(pool: Pool, token: string | undefined, expected: s
   });
 }
 
-export async function sweepAuth(pool: Pool) {
-  await authTransaction(pool, "write", async client => {
-    await client.query(`DELETE FROM organizer_email_challenges WHERE id IN (
+export async function purgeAuthBatch(client: PoolClient) {
+  const challenges = await client.query(`DELETE FROM organizer_email_challenges WHERE id IN (
       SELECT id FROM organizer_email_challenges WHERE expires_at <= clock_timestamp()
         OR consumed_at IS NOT NULL OR superseded_at IS NOT NULL ORDER BY id LIMIT 100 FOR UPDATE SKIP LOCKED)`);
-    await client.query(`DELETE FROM organizer_sessions WHERE id IN (
+  const sessions = await client.query(`DELETE FROM organizer_sessions WHERE id IN (
       SELECT id FROM organizer_sessions WHERE idle_expires_at <= clock_timestamp()
         OR absolute_expires_at <= clock_timestamp() OR revoked_at IS NOT NULL ORDER BY id LIMIT 100 FOR UPDATE SKIP LOCKED)`);
-  });
+  return { challenges: challenges.rowCount ?? 0, sessions: sessions.rowCount ?? 0 };
+}
+
+export async function sweepAuth(pool: Pool) {
+  await authTransaction(pool, "write", purgeAuthBatch);
   await authTransaction(pool, "write", sweepRateAttempts);
 }

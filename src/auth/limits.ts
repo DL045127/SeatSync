@@ -86,24 +86,26 @@ export async function admit(client: PoolClient, selected: Bucket[], now: Date, v
   return 0;
 }
 
-export async function sweepRateAttempts(client: PoolClient) {
-  // Lock one digest at a time in the same namespace as admission. Each
-  // transaction handles a bounded batch; concurrently active scopes are skipped.
+export async function sweepRateAttempts(client: PoolClient, digestLimit = 100): Promise<number> {
+  // Use the same advisory keys as admission and skip concurrently active scopes.
   const rows = await client.query<{ subject_digest: Buffer }>(`
     SELECT DISTINCT subject_digest FROM organizer_auth_attempts
     WHERE occurred_at <= clock_timestamp() - interval '24 hours'
-    ORDER BY subject_digest LIMIT 100
-  `);
+    ORDER BY subject_digest LIMIT $1
+  `, [digestLimit]);
   const locks = [...new Set(rows.rows.map(row => row.subject_digest.readInt32BE(0)))].sort((a, b) => a - b);
+  let removed = 0;
   for (const lock of locks) {
     const acquired = await client.query<{ acquired: boolean }>(
       "SELECT pg_try_advisory_xact_lock($1::int,$2::int) AS acquired", [namespace, lock]);
     if (!acquired.rows[0].acquired) continue;
     for (const { subject_digest: digest } of rows.rows.filter(row => row.subject_digest.readInt32BE(0) === lock)) {
-      await client.query(`DELETE FROM organizer_auth_attempts WHERE ctid IN (
+      const result = await client.query(`DELETE FROM organizer_auth_attempts WHERE ctid IN (
         SELECT ctid FROM organizer_auth_attempts WHERE subject_digest = $1
         AND occurred_at <= clock_timestamp() - interval '24 hours' LIMIT 100
       )`, [digest]);
+      removed += result.rowCount ?? 0;
     }
   }
+  return removed;
 }

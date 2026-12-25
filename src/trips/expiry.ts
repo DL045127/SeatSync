@@ -1,8 +1,13 @@
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { assertDataset } from "../db/dataset.ts";
 import { datasetLock } from "../db/local-target.ts";
 import { createPool } from "../db/pool.ts";
 import { withTransaction } from "../db/transaction.ts";
+
+export async function purgeExpiredTripBatch(client: PoolClient): Promise<number> {
+  const result = await client.query<{ removed: number }>("SELECT public.purge_expired_trips() AS removed");
+  return result.rows[0].removed;
+}
 
 export async function purgeExpiredTrips(pool: Pool): Promise<number> {
   return withTransaction(pool, "write", async client => {
@@ -11,8 +16,7 @@ export async function purgeExpiredTrips(pool: Pool): Promise<number> {
     );
     if (!lock.rows[0].acquired) return 0;
     await assertDataset(client);
-    const result = await client.query<{ removed: number }>("SELECT public.purge_expired_trips() AS removed");
-    return result.rows[0].removed;
+    return purgeExpiredTripBatch(client);
   });
 }
 
