@@ -28,29 +28,41 @@ const tripTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeS
 function TripList({ addressesEnabled }: { addressesEnabled: boolean }) {
   const view = useOrganizerView();
   const [trips, setTrips] = useState<TripSummary[]>([]);
-  const [cursor, setCursor] = useState<string | null>(null);
+  const [more, setMore] = useState(false);
+  const [pages, setPages] = useState(0);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const loading = useRef(false);
-  const load = useCallback(async (after?: string, deliberate = false) => {
+  const load = useCallback(async (pageCount: number, deliberate: boolean) => {
     if (view?.state.kind !== "signed-in" || !view.active() || loading.current) return;
     loading.current = true;
     setBusy(true);
     setError("");
     try {
-      const response = await fetch("/api/trips" + (after ? "?cursor=" + encodeURIComponent(after) : ""), {
-        headers: view.headers, cache: "no-store", signal: view.signal,
-      });
-      if (response.status === 401 || response.status === 409) {
-        if (view.active()) view.recheck();
-        return;
+      // Departures can move across the previous cursor in either direction.
+      // Publish the refreshed pages together so a failed read keeps the old list.
+      const rows = new Map<string, TripSummary>();
+      let after: string | null = null;
+      for (let index = 0; index < pageCount; index++) {
+        const response = await fetch("/api/trips" + (after ? "?cursor=" + encodeURIComponent(after) : ""), {
+          headers: view.headers, cache: "no-store", signal: view.signal,
+        });
+        if (response.status === 401 || response.status === 409) {
+          if (view.active()) view.recheck();
+          return;
+        }
+        if (!response.ok) throw new Error("Could not load your trips.");
+        const result = await response.json() as { trips: TripSummary[]; nextCursor: string | null };
+        if (!view.active()) return;
+        for (const trip of result.trips) rows.set(trip.id, trip);
+        after = result.nextCursor;
+        if (!after) break;
       }
-      if (!response.ok) throw new Error("Could not load your trips.");
-      const result = await response.json() as { trips: TripSummary[]; nextCursor: string | null };
-      if (!view.active()) return;
-      setTrips(previous => after ? [...previous, ...result.trips] : result.trips);
-      setCursor(result.nextCursor);
+      setTrips([...rows.values()].sort((a, b) =>
+        Date.parse(a.departAt) - Date.parse(b.departAt) || a.id.localeCompare(b.id)));
+      setPages(pageCount);
+      setMore(after !== null);
       setReady(true);
       if (deliberate) view.renewActivity();
     } catch {
@@ -60,7 +72,7 @@ function TripList({ addressesEnabled }: { addressesEnabled: boolean }) {
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    void load(undefined, view?.beginNavigation() ?? false);
+    void load(1, view?.beginNavigation() ?? false);
   }, [load, view]);
 
   const [creating, setCreating] = useState(false);
@@ -139,7 +151,7 @@ function TripList({ addressesEnabled }: { addressesEnabled: boolean }) {
       {!deleting && <button disabled={busy} onClick={() => void remove(deletion, true)}>Retry deletion</button>}
     </div>}
     {!ready && !error && <p role="status">Loading trips…</p>}
-    {ready && !trips.length && !cursor && <p className="card empty-trips">You have no active trips.</p>}
+    {ready && !trips.length && !more && <p className="card empty-trips">You have no active trips.</p>}
     {trips.length > 0 && <ul className="home-list">
       {trips.map(trip => <li key={trip.id} className="card trip-row">
         <div>
@@ -160,7 +172,7 @@ function TripList({ addressesEnabled }: { addressesEnabled: boolean }) {
       </li>)}
     </ul>}
     {error && <p role="alert">{error}</p>}
-    {(cursor || error) && <button disabled={busy || deleting} onClick={() => void load(cursor ?? undefined, !error)}>
+    {(more || error) && <button disabled={busy || deleting} onClick={() => void load(pages + 1, !error)}>
       {error ? "Retry loading trips" : "Load more trips"}
     </button>}
   </main>;

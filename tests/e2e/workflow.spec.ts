@@ -1262,4 +1262,44 @@ test.describe("isolated trip lists", () => {
       await guest.close();
     }
   });
+
+  test("ISSUE-220: retrying Load more reconciles moves across the cursor in both directions", async ({ page }) => {
+    await page.goto("/my-trips");
+    const headers = await organizerHeaders(page);
+    const ids: string[] = [];
+    for (let day = 1; day <= 26; day++) {
+      const response = await page.request.post("/api/trips", {
+        headers: { ...headers, "idempotency-key": crypto.randomUUID() },
+        data: {
+          name: "Bus " + day, destinationLabel: "Union",
+          departAt: "2030-02-" + String(day).padStart(2, "0") + "T12:00Z",
+        },
+      });
+      expect(response.status()).toBe(201);
+      ids.push((await response.json()).id);
+    }
+    await page.reload();
+    const rows = page.locator(".trip-row");
+    await expect(rows).toHaveCount(25);
+    const other = await page.context().newPage();
+    for (const [index, date] of [[0, "2030-03-01"], [25, "2030-01-01"]] as const) {
+      await other.goto("/trips/" + ids[index]);
+      await other.getByRole("button", { name: "Edit trip details" }).click();
+      await fillDeparture(other, date, "12:00");
+      await other.getByRole("button", { name: "Save trip details" }).click();
+      await expect(other.locator(".page-heading time")).toHaveAttribute("datetime", date + "T12:00:00.000Z");
+    }
+    await page.bringToFront();
+    await page.route("**/api/trips?cursor=*", route => route.fulfill({ status: 503 }), { times: 1 });
+    await page.getByRole("button", { name: "Load more trips" }).click();
+    const retry = page.getByRole("button", { name: "Retry loading trips" });
+    await expect(retry).toBeVisible();
+    await expect(rows.first().locator("h3")).toHaveText("Bus 1");
+    await retry.click();
+    await expect(rows).toHaveCount(26);
+    await expect(rows.first().locator("h3")).toHaveText("Bus 26");
+    await expect(rows.last().locator("h3")).toHaveText("Bus 1");
+    await expect(rows.last().locator("time").first()).toHaveAttribute("datetime", "2030-03-01T12:00:00.000Z");
+    expect(new Set(await rows.locator("a").evaluateAll(links => links.map(link => link.getAttribute("href")))).size).toBe(26);
+  });
 });
