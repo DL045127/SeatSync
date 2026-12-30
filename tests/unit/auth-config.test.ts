@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { expect, test } from "vitest";
 import { authConfig, assertAuthLaunch } from "../../src/auth/config.ts";
-import { deploymentEnvironment, validateDeploymentEnvironment } from "../../src/deployment/config.ts";
+import { deploymentEnvironment, tripCreationMode, validateDeploymentEnvironment } from "../../src/deployment/config.ts";
 
 const env = {
   GROUPRIDE_EMAIL_MODE: "fixture", GROUPRIDE_AUTH_ORIGIN: "http://127.0.0.1:3100",
@@ -20,13 +20,23 @@ test("deployment selection preserves local defaults and rejects unsafe hosted co
   const staging = {
     ...env, GROUPRIDE_ENVIRONMENT: "staging", GROUPRIDE_AUTH_FIXTURE_LOCAL: undefined,
     GROUPRIDE_EMAIL_MODE: "smtp", GROUPRIDE_AUTH_ORIGIN: "https://staging.example.test",
-    GROUPRIDE_ADDRESS_PROVIDER: "off", DATABASE_URL: "postgresql://app@db.example.test/staging",
+    GROUPRIDE_ADDRESS_PROVIDER: "geoapify", GEOAPIFY_API_KEY: "fictional-provider-key",
+    GROUPRIDE_SELECTION_SECRET: randomBytes(32).toString("base64url"),
+    DATABASE_URL: "postgresql://app@db.example.test/staging",
     GROUPRIDE_SMTP_HOST: "mail.example.test", GROUPRIDE_SMTP_PORT: "465", GROUPRIDE_SMTP_TLS: "implicit",
     GROUPRIDE_SMTP_FROM: "sender@example.test", GROUPRIDE_SMTP_USER: "fictional", GROUPRIDE_SMTP_PASSWORD: "fixture-only",
   };
+  expect(tripCreationMode({ GROUPRIDE_ADDRESS_PROVIDER: "off" })).toBe("zone");
+  expect(tripCreationMode({ GROUPRIDE_ADDRESS_PROVIDER: "fixture" })).toBe("choice");
+  expect(tripCreationMode({ GROUPRIDE_ADDRESS_PROVIDER: "geoapify" })).toBe("choice");
+  expect(tripCreationMode(staging)).toBe("address");
+  expect(tripCreationMode({ ...staging, GROUPRIDE_ENVIRONMENT: "production" })).toBe("address");
   expect(validateDeploymentEnvironment(staging)).toBe("staging");
   expect(validateDeploymentEnvironment({ ...staging, GROUPRIDE_ENVIRONMENT: "production" })).toBe("production");
   for (const change of [
+    { GROUPRIDE_ADDRESS_PROVIDER: "off" }, { GEOAPIFY_API_KEY: undefined }, { GEOAPIFY_API_KEY: " " },
+    { GROUPRIDE_SELECTION_SECRET: undefined }, { GROUPRIDE_SELECTION_SECRET: "short" },
+    { GROUPRIDE_SELECTION_SECRET: staging.GROUPRIDE_AUTH_HMAC_KEY },
     { GROUPRIDE_ADDRESS_PROVIDER: "fixture" }, { GROUPRIDE_ADDRESS_PROVIDER: undefined },
     { GROUPRIDE_EMAIL_MODE: "fixture" }, { GROUPRIDE_USE_TEST_DATABASE: "1" },
     { GROUPRIDE_LOCAL_DIR: "/tmp/example" }, { GROUPRIDE_AUTH_ORIGIN: "http://localhost:3000" },

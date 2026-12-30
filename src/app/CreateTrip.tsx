@@ -1,5 +1,6 @@
 "use client";
 
+import type { TripCreationMode } from "../deployment/config.ts";
 import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { DepartureFields } from "./trips/DepartureFields.tsx";
 import { normalizeCreateTrip, type NormalizedCreateTrip } from "../contracts/index.ts";
@@ -11,7 +12,7 @@ import {
   type OperationResponse, type StoredOperation,
 } from "./trips/pendingStore.ts";
 
-export function CreateTrip({ addressesEnabled, onDismiss }: { addressesEnabled: boolean; onDismiss?: () => void }) {
+export function CreateTrip({ creationMode, onDismiss }: { creationMode: TripCreationMode; onDismiss?: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const element = dialog.current!;
@@ -29,9 +30,9 @@ export function CreateTrip({ addressesEnabled, onDismiss }: { addressesEnabled: 
   const session = view?.state.kind === "signed-in" ? view.state.session : null;
   const [name, setName] = useState("");
   const [destinationLabel, setDestinationLabel] = useState("");
-  const [mode, setMode] = useState<"zone" | "address">("zone");
+  const [mode, setMode] = useState<"zone" | "address">(creationMode === "address" ? "address" : "zone");
   const [addressCreationDisabled, setAddressCreationDisabled] = useState(false);
-  const showTripType = addressesEnabled && !addressCreationDisabled;
+  const showTripType = creationMode === "choice" && !addressCreationDisabled;
   const [venue, setVenue] = useState<Selection | null>(null);
   const [pickerReset, setPickerReset] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -81,7 +82,7 @@ export function CreateTrip({ addressesEnabled, onDismiss }: { addressesEnabled: 
           setVenue(null);
           setPickerReset(value => value + 1);
         }
-        if (result.error?.code === "ADDRESS_CREATION_DISABLED") {
+        if (creationMode === "choice" && result.error?.code === "ADDRESS_CREATION_DISABLED") {
           setAddressCreationDisabled(true);
           setMode("zone");
           setVenue(null);

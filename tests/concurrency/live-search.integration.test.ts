@@ -770,3 +770,34 @@ test("D pilot rehearsal: signed US search, venue bias, matrix, disconnected rema
     env.dispose();
   }
 });
+
+test("hosted address-only creation accepts a signed Geoapify venue", async () => {
+  await resetTestDatabase();
+  const env = useFixtureEnvironment();
+  const pool = createPool(APP, 2);
+  const stub = vi.spyOn(transport, "requestProviderJson").mockResolvedValue({
+    status: 200, retryAfter: null, data: { results: [building("10", "Example Hall")] },
+  });
+  try {
+    const caller = await fixtureOrganizer(pool);
+    vi.stubEnv("GROUPRIDE_ENVIRONMENT", "staging");
+    vi.stubEnv("GROUPRIDE_ADDRESS_PROVIDER", "geoapify");
+    vi.stubEnv("GROUPRIDE_SELECTION_SECRET", Buffer.from(key()).toString("base64url"));
+    vi.stubEnv("GEOAPIFY_API_KEY", "fictional-key");
+    const venue = await selectLocations(pool, { purpose: "venue", query: "Example Hall" },
+      undefined, undefined, undefined, caller);
+    const created = await trips.createTrip(pool, key(), {
+      name: "Hosted venue", locationMode: "address", departAt: "2030-03-05T17:30:00-06:00",
+      venueSelectionToken: venue.body.suggestions[0].token,
+    }, { caller, ingress: { source: "192.0.2.1", key: Buffer.alloc(32, 7) } });
+    expect(created.httpStatus).toBe(201);
+    const trip = await trips.getTripSnapshot(pool, (created.body as { id: string }).id, caller);
+    expect(trip?.venue).toMatchObject({ label: "Example Hall", detail: "10 Example Road" });
+    expect(stub).toHaveBeenCalledTimes(1);
+  } finally {
+    stub.mockRestore();
+    await pool.end();
+    env.dispose();
+    vi.unstubAllEnvs();
+  }
+});

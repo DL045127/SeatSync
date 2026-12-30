@@ -28,7 +28,7 @@ import {
   type GuestTripStatus,
 } from "../contracts/index.ts";
 import { saveGuestPass } from "../locations/place-passes.ts";
-import { addressProvider } from "../locations/config.ts";
+import { tripCreationMode } from "../deployment/config.ts";
 import { verifyAttachment } from "../locations/selection-service.ts";
 import { parseStoredSnapshot, type LocationSnapshot } from "../locations/snapshot.ts";
 import { isSharedPickupAlgorithm, parseSummary, type EstimateSummary } from "./address-evidence.ts";
@@ -289,11 +289,13 @@ export function createTrip(
   access: MutationAccess = {},
 ): Promise<MutationResponse> {
   const body = normalizeCreateTrip(rawBody);
+  const mode = tripCreationMode();
+  const allowed = mode === "choice" || mode === (isAddressCreateTrip(body) ? "address" : "zone");
   const key = normalizeUuid(requestKey);
   return runKeyedMutation({
     pool,
     access,
-    admission: isAddressCreateTrip(body) && addressProvider() === "off" ? undefined : "create",
+    admission: allowed ? "create" : undefined,
     request: {
       requestKey: key,
       method: "POST",
@@ -307,7 +309,7 @@ export function createTrip(
       if (!organizerId) throw authRequired();
       let trip: repo.TripRow;
       if (isAddressCreateTrip(body)) {
-        if (addressProvider() === "off") {
+        if (!allowed) {
           throw new TerminalBusinessError(422, "ADDRESS_CREATION_DISABLED", "Address trip creation is disabled. Choose Zones to create a new trip.");
         }
         const venue = await verifyAttachment(client, body.venueSelectionToken, { purpose: "venue", tripId: null });
@@ -316,6 +318,10 @@ export function createTrip(
           venueLocation: venue, organizerId,
         });
       } else {
+        if (!allowed) {
+          throw new TerminalBusinessError(422, "ZONE_CREATION_DISABLED",
+            "New trips require a venue address. Reload and select a venue from the search results.");
+        }
         trip = await repo.insertTrip(client, { ...body, organizerId });
       }
       return {

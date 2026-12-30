@@ -6,7 +6,7 @@ import type { TargetName } from "./master-key.ts";
 export type AddressProvider = "off" | "fixture" | "geoapify";
 
 /** Unknown or empty values fail closed to `off`. */
-export function addressProvider(env: NodeJS.ProcessEnv = process.env): AddressProvider {
+export function addressProvider(env: Readonly<Record<string, string | undefined>> = process.env): AddressProvider {
   const value = env.GROUPRIDE_ADDRESS_PROVIDER;
   return value === "fixture" || value === "geoapify" ? value : "off";
 }

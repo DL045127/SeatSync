@@ -461,3 +461,31 @@ describe("commit trusts only evidence that matches the current roster", () => {
     expect((await admin.query("SELECT 1 FROM match_previews")).rowCount).toBe(1); // nothing partial published
   });
 });
+
+test("hosted creation rejects new Zones trips but replays existing successes and rejections", async () => {
+  const access = { caller: await fixtureOrganizer(pool) };
+  const zone = { name: "Existing trip", departAt: "2030-10-10T09:30Z", destinationLabel: "Union" };
+  const original = key();
+  const created = await createTrip(pool, original, zone, access);
+  expect(created.httpStatus).toBe(201);
+  const fixtureToken = await tokenFor(pool, "Event Hall", "venue");
+  vi.stubEnv("GROUPRIDE_ENVIRONMENT", "staging");
+  vi.stubEnv("GROUPRIDE_ADDRESS_PROVIDER", "geoapify");
+  vi.stubEnv("GROUPRIDE_SELECTION_SECRET", Buffer.from(key()).toString("base64url"));
+  expect(await createTrip(pool, original, zone, access)).toMatchObject({
+    httpStatus: 201, replayed: true, body: created.body,
+  });
+  const fresh = key();
+  const rejected = await createTrip(pool, fresh, zone, access);
+  expect(rejected).toMatchObject({
+    httpStatus: 422, replayed: false,
+    body: { error: { code: "ZONE_CREATION_DISABLED" }, operation: { key: fresh, outcome: "not_applied" } },
+  });
+  expect(await createTrip(pool, key(), {
+    name: "Stale venue", departAt: zone.departAt, locationMode: "address", venueSelectionToken: fixtureToken,
+  }, access)).toMatchObject({ httpStatus: 422, body: { error: { code: "LOCATION_SELECTION_INVALID" } } });
+  vi.stubEnv("GROUPRIDE_ENVIRONMENT", "local");
+  expect(await createTrip(pool, fresh, zone, access)).toMatchObject({ httpStatus: 422, replayed: true, body: rejected.body });
+  expect((await pool.query("SELECT id FROM trips WHERE organizer_id = $1", [access.caller.organizerId])).rows)
+    .toEqual([{ id: (created.body as { id: string }).id }]);
+});

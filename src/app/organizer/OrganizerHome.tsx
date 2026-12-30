@@ -2,6 +2,7 @@
 
 // Organizer navigation uses document loads so private component state cannot survive a route change.
 
+import type { TripCreationMode } from "../../deployment/config.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CreateTrip } from "../CreateTrip.tsx";
 import { OrganizerNav, SessionView, useOrganizerView } from "./SessionView.tsx";
@@ -25,7 +26,7 @@ const statusText = { open: "Open for registration", assigned: "Plan saved", need
 
 const tripTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
-function TripList({ addressesEnabled }: { addressesEnabled: boolean }) {
+function TripList({ creationMode }: { creationMode: TripCreationMode }) {
   const view = useOrganizerView();
   const [trips, setTrips] = useState<TripSummary[]>([]);
   const [more, setMore] = useState(false);
@@ -141,7 +142,7 @@ function TripList({ addressesEnabled }: { addressesEnabled: boolean }) {
         {pending?.canonicalRoute === "/api/trips" ? "Resume creation" : "Create trip"}
       </button>
     </div>
-    {creating && <CreateTrip addressesEnabled={addressesEnabled} onDismiss={() => {
+    {creating && <CreateTrip creationMode={creationMode} onDismiss={() => {
       setCreating(false);
       setSlot(readPending());
     }} />}
@@ -194,11 +195,11 @@ function Landing({ tripsPage = false }: { tripsPage?: boolean }) {
   </main>;
 }
 
-function HomeContent({ tripsPage, addressesEnabled }: { tripsPage: boolean; addressesEnabled: boolean }) {
+function HomeContent({ tripsPage, creationMode }: { tripsPage: boolean; creationMode: TripCreationMode }) {
   const view = useOrganizerView();
-  return view?.state.kind === "signed-in" ? <TripList addressesEnabled={addressesEnabled} /> : <Landing tripsPage={tripsPage} />;
+  return view?.state.kind === "signed-in" ? <TripList creationMode={creationMode} /> : <Landing tripsPage={tripsPage} />;
 }
 
-export function OrganizerHome({ tripsPage = false, addressesEnabled }: { tripsPage?: boolean; addressesEnabled: boolean }) {
-  return <SessionView><HomeContent tripsPage={tripsPage} addressesEnabled={addressesEnabled} /></SessionView>;
+export function OrganizerHome({ tripsPage = false, creationMode }: { tripsPage?: boolean; creationMode: TripCreationMode }) {
+  return <SessionView><HomeContent tripsPage={tripsPage} creationMode={creationMode} /></SessionView>;
 }

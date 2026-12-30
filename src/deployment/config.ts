@@ -1,3 +1,5 @@
+import { parseMasterText } from "../locations/master-key.ts";
+import { addressProvider } from "../locations/config.ts";
 import { authConfig } from "../auth/config.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -13,13 +15,26 @@ export function deploymentEnvironment(env: Env = process.env): "local" | "stagin
   throw new Error("Select a valid GROUPRIDE_ENVIRONMENT. Hosted Vercel requires staging or production.");
 }
 
+export type TripCreationMode = "zone" | "address" | "choice";
+
+export function tripCreationMode(env: Env = process.env): TripCreationMode {
+  if (deploymentEnvironment(env) !== "local") return "address";
+  return addressProvider(env) === "off" ? "zone" : "choice";
+}
+
 /** Validate hosted settings before opening any connections or starting workers. */
 export function validateDeploymentEnvironment(env: Env = process.env) {
   const mode = deploymentEnvironment(env);
   if (mode === "local") return mode;
-  if (env.GROUPRIDE_ADDRESS_PROVIDER !== "off" || env.GROUPRIDE_EMAIL_MODE !== "smtp" ||
+  if (env.GROUPRIDE_ADDRESS_PROVIDER !== "geoapify" || env.GROUPRIDE_EMAIL_MODE !== "smtp" ||
       env.GROUPRIDE_USE_TEST_DATABASE || env.GROUPRIDE_AUTH_FIXTURE_LOCAL || env.GROUPRIDE_LOCAL_DIR) {
-    throw new Error("Hosted GroupRide requires Zones only, SMTP and no local fixture or database overrides.");
+    throw new Error("Hosted GroupRide requires Geoapify, SMTP and no local fixture or database overrides.");
+  }
+  if (!env.GEOAPIFY_API_KEY?.trim()) throw new Error("Hosted GroupRide requires GEOAPIFY_API_KEY.");
+  const selection = parseMasterText(env.GROUPRIDE_SELECTION_SECRET ?? "").toString("base64url");
+  if ([env.GROUPRIDE_AUTH_HMAC_KEY, env.GROUPRIDE_RATE_HMAC_KEY, env.GROUPRIDE_PREVIOUS_RATE_HMAC_KEY,
+    env.GEOAPIFY_API_KEY.trim(), env.CRON_SECRET].includes(selection)) {
+    throw new Error("Hosted GroupRide requires an independent GROUPRIDE_SELECTION_SECRET.");
   }
   const auth = authConfig(env);
   const origin = new URL(auth.origin);
