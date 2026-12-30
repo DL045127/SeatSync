@@ -4,7 +4,7 @@
 // trip, so tests do not interfere.
 
 import { expect, type Page } from "@playwright/test";
-import { test, legacyTrip, organizerHeaders } from "./organizer.ts";
+import { test, freshOrganizer, legacyTrip, organizerHeaders } from "./organizer.ts";
 import { fillDeparture } from "./departure.ts";
 
 /** Create a trip from the creation form and land on its trip page. */
@@ -1231,4 +1231,35 @@ test("My Trips opens a creation dialog and provides header navigation on phone s
   await expect(page.getByRole("heading", { name: "Navigation check" })).toBeVisible();
   await back.click();
   await expect(page).toHaveURL("/my-trips");
+});
+
+test.describe("isolated trip lists", () => {
+  test.use({ storageState: async ({ browser }, provide) => provide(await freshOrganizer(browser)) });
+
+  test("ISSUE-219: a restored invitation rechecks deletion before showing the form", async ({ page, browser }) => {
+    await createTrip(page, "Restored invitation");
+    const invite = await page.getByRole("link", { name: "Open invite" }).getAttribute("href");
+    const guest = await browser.newPage({ storageState: { cookies: [], origins: [] } });
+    try {
+      await guest.goto(new URL(invite!, page.url()).href);
+      const heading = guest.getByRole("heading", { name: "Restored invitation" });
+      await expect(heading).toBeVisible();
+      await page.goto("/my-trips");
+      page.once("dialog", dialog => void dialog.accept());
+      const remove = page.getByRole("button", { name: "Delete Restored invitation" });
+      await remove.click();
+      await expect(remove).toHaveCount(0);
+
+      await guest.route("**/api/guest/invitation", route => route.fulfill({ status: 503 }), { times: 1 });
+      await guest.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+      const retry = guest.getByRole("button", { name: "Retry invitation" });
+      await expect(retry).toBeVisible();
+      await expect(heading).toHaveCount(0);
+      await retry.click();
+      await expect(guest.getByRole("heading", { name: "Trip invitation unavailable" })).toBeVisible();
+      await expect(guest.getByRole("button", { name: "Join as passenger" })).toHaveCount(0);
+    } finally {
+      await guest.close();
+    }
+  });
 });

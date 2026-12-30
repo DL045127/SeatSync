@@ -8,19 +8,25 @@ type Invitation = { name: string; destinationLabel: string; departAt: string; lo
 
 export function GuestInvitation() {
   const [inviteId, setInviteId] = useState<string | null>();
+  const [restoration, setRestoration] = useState(0);
   useEffect(() => {
     const read = () => setInviteId(inviteFromFragment(window.location.hash));
+    function restore(event: PageTransitionEvent) {
+      read();
+      // The same fragment can now refer to a deleted, expired or edited trip.
+      if (event.persisted) setRestoration(value => value + 1);
+    }
     read();
     window.addEventListener("hashchange", read);
-    window.addEventListener("pageshow", read);
+    window.addEventListener("pageshow", restore);
     return () => {
       window.removeEventListener("hashchange", read);
-      window.removeEventListener("pageshow", read);
+      window.removeEventListener("pageshow", restore);
     };
   }, []);
   if (inviteId === undefined) return <p role="status">Loading invitation…</p>;
   if (!inviteId) return <h1>Trip invitation unavailable</h1>;
-  return <InvitationDetails key={inviteId} inviteId={inviteId} />;
+  return <InvitationDetails key={inviteId + ":" + restoration} inviteId={inviteId} />;
 }
 
 function InvitationDetails({ inviteId }: { inviteId: string }) {
