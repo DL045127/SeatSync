@@ -408,3 +408,90 @@ test("ISSUE-203: guest registration and leave retry require the unchanged stored
     expect(await guest.evaluate(key=>sessionStorage.getItem(key),slot)).toBeNull();
   } finally {await guest.close();}
 });
+
+test("ISSUE-218: saved links are opt-in, scoped and never used automatically for a damaged link", async ({ page, browser }) => {
+  await page.goto("/my-trips");
+  const headers = await organizerHeaders(page);
+  async function createInvite(name: string) {
+    const response = await page.request.post("/api/trips", {
+      headers: { ...headers, "idempotency-key": crypto.randomUUID() },
+      data: { name, destinationLabel: "Union", departAt: "2030-04-10T09:30Z" },
+    });
+    expect(response.status()).toBe(201);
+    await page.goto("/trips/" + (await response.json()).id);
+    return new URL((await page.getByRole("link", { name: "Open invite" }).getAttribute("href"))!, page.url());
+  }
+  const invite = await createInvite("Saved registration");
+  const other = await createInvite("Separate registration");
+  const context = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+  try {
+    const guest = await context.newPage();
+    const privateLink = await join(guest, invite, "Sam", "passenger");
+    const remember = guest.getByRole("button", { name: "Remember registration on this browser" });
+    await expect(remember).toBeVisible();
+    const returning = await context.newPage();
+    const form = returning.getByRole("heading", { name: "Join this trip" });
+    const view = returning.getByRole("button", { name: "View saved registration" });
+    await returning.goto(invite.href);
+    await expect(form).toBeVisible();
+    await guest.evaluate(() => {
+      const write = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key, value) {
+        if (this === localStorage) {
+          Storage.prototype.setItem = write;
+          throw new DOMException("Storage disabled", "SecurityError");
+        }
+        write.call(this, key, value);
+      };
+    });
+    await remember.click();
+    await expect(guest.getByText(/Couldn’t update the saved registration/)).toBeVisible();
+    await expect(form).toBeVisible();
+    await remember.click();
+    await expect(view).toBeVisible();
+    await returning.goto(other.href);
+    await expect(form).toBeVisible();
+    let requests = 0;
+    returning.on("request", request => {
+      if (/\/api\/guest\/(status|requests|drivers|leave)$/.test(request.url())) requests++;
+    });
+    for (const broken of [privateLink.href.slice(0, -5), privateLink.href + "&leave=bad", invite.href + "&lea"]) {
+      await returning.goto(broken);
+      await expect(returning.getByRole("heading", { name: /incomplete or invalid/ })).toBeVisible();
+      await expect(form).toHaveCount(0);
+      await expect(view).toBeVisible();
+    }
+    await returning.goto(invite.href);
+    await expect(returning.getByRole("button", { name: "Register someone else" })).toBeVisible();
+    await expect(form).toHaveCount(0);
+    expect(requests).toBe(0);
+    await view.click();
+    await expect(returning.getByText("Awaiting a saved plan from the organizer.")).toBeVisible();
+    expect(returning.url() === privateLink.href).toBe(true);
+
+    await returning.goto(invite.href);
+    await returning.getByRole("button", { name: "Register someone else" }).click();
+    await returning.getByLabel("Name", { exact: true }).fill("Pat");
+    await returning.getByRole("combobox", { name: "Pickup zone" }).selectOption("east");
+    await returning.getByRole("button", { name: "Join as passenger" }).click();
+    await expect(returning.getByRole("button", { name: /Replace saved registration/ })).toBeVisible();
+    await returning.goto(invite.href);
+    await view.click();
+    await expect(returning.getByRole("button", { name: "Forget saved registration" })).toBeVisible();
+    expect(returning.url() === privateLink.href).toBe(true);
+    await returning.getByRole("button", { name: "Forget saved registration" }).click();
+    await expect(remember).toBeVisible();
+    await returning.goto(invite.href);
+    await expect(form).toBeVisible();
+    await remember.click();
+    await expect(view).toBeVisible();
+    guest.once("dialog", dialog => void dialog.accept());
+    await guest.getByRole("button", { name: "Leave trip" }).click();
+    await expect(guest.getByRole("heading", { name: "You left the trip" })).toBeVisible();
+    await expect(form).toBeVisible();
+    await returning.goto(privateLink.href.slice(0, -4));
+    await expect(returning.getByRole("heading", { name: /incomplete or invalid/ })).toBeVisible();
+    await expect(view).toHaveCount(0);
+    await expect(form).toHaveCount(0);
+  } finally { await context.close(); }
+});

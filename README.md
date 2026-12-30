@@ -245,6 +245,10 @@ On the dashboard of an active trip, select **Copy invite link** and share that l
 
 After registering through an invite, save the **Private registration link** on the confirmation screen. Open that link to check whether you are waiting for a plan, assigned, or have already left. While visible, an active registration checks for changes every five seconds and when you return to the tab. Click **Leave trip** to remove your own active registration. Guests who joined before this link was added can ask the organizer to remove them.
 
+On a personal device, choose **Remember registration on this browser** after the status check. Anyone who uses this browser profile can then view the registration or leave the trip. Reopen the shared invitation to **View saved registration** or **Register someone else**. One registration can be saved per trip. Save a separate copy of the first private link before replacing it. **Forget saved registration** removes the browser shortcut and keeps the registration active. Close private tabs and clear browser history on a shared device.
+
+If a private link is incomplete, use the saved registration if available or open the original full link. A link missing the entire private part looks like a shared invitation. If you already joined and have no saved link, ask the organizer to check the roster before registering again.
+
 If you switch links before the registration confirmation appears, return to the shared invite in the same tab and click **Retry registration** to recover your confirmation and private link.
 
 Keep dashboard and private registration links confidential. Anyone with the shared invitation can register. Use a separate browser profile on the same machine for the guest experience. Enabled email modes require direct HTTP loopback. Adding a trusted origin alone cannot enable remote sign-in. Review [operating limits and rollout](docs/ARCHITECTURE-v2.md#operating-limits-and-rollout) before shared hosting.

@@ -13,15 +13,14 @@ import {
   rememberGuestPass, renewGuestPass, retryGuestForgets, type GuestPass,
 } from "./guestPassStore.ts";
 
+import {
+  changeRegistration, registrationFromFragment, registrationKey, sameRegistration, savedRegistration, type Registration,
+} from "./registrationStore.ts";
+
 const zones = new Set(["north", "east", "south", "west"]);
 
-type Registration = { role: "driver" | "passenger"; token: string };
-
-function registrationFromUrl(): Registration | null {
-  const leaves = new URLSearchParams(window.location.hash.slice(1)).getAll("leave");
-  const match = leaves.length === 1 && /^(driver|passenger)\.([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.exec(leaves[0]);
-  if (!match) return null;
-  return { role: match[1].toLowerCase() === "driver" ? "driver" : "passenger", token: match[2].toLowerCase() };
+function registrationFromUrl() {
+  return registrationFromFragment(window.location.hash);
 }
 
 function matchesInvite(inviteId: string): boolean {
@@ -40,12 +39,8 @@ function registrationUrl(registration: Registration, inviteId: string): string {
 
 type RegistrationStatus = GuestTripStatus | "invalid" | "error";
 
-function sameRegistration(a: Registration | null, b: Registration | null): boolean {
-  return a?.role === b?.role && a?.token === b?.token;
-}
-
-function matchesPage(op: PendingOperation, route: string, registration: Registration | null): boolean {
-  if (op.method !== "POST") return false;
+function matchesPage(op: PendingOperation, route: string, registration: Registration | null | "invalid"): boolean {
+  if (registration === "invalid" || op.method !== "POST") return false;
   if (op.canonicalRoute !== route + "/leave") {
     return !registration && (op.canonicalRoute === route + "/drivers" || op.canonicalRoute === route + "/requests");
   }
@@ -79,6 +74,9 @@ export function JoinForm({ inviteId, mode, unavailable = false }: {
   const [pending, setPending] = useState<StoredOperation | null>(null);
   const [busy, setBusy] = useState(false);
   const [joined, setJoined] = useState<Registration | null>(null);
+  const [link, setLink] = useState<"loading" | "invalid" | "ready">("loading");
+  const [saved, setSaved] = useState<Registration | null>(null);
+  const [registerAnother, setRegisterAnother] = useState(false);
   const [justJoined, setJustJoined] = useState(false);
   const [completedWithoutLink, setCompletedWithoutLink] = useState<Registration["role"] | null>(null);
   const [status, setStatus] = useState<RegistrationStatus | null>(null);
@@ -93,7 +91,12 @@ export function JoinForm({ inviteId, mode, unavailable = false }: {
   useEffect(() => {
     function readLink() {
       const registration = registrationFromUrl();
-      setJoined(registration);
+      setLink(registration === "invalid" ? "invalid" : "ready");
+      setJoined(registration === "invalid" ? null : registration);
+      setRegisterAnother(false);
+      const stored = savedRegistration(inviteId);
+      if (unavailable && stored) void changeRegistration(inviteId, stored, null);
+      setSaved(stored);
       setJustJoined(false);
       setCompletedWithoutLink(null);
       setStatus(null);
@@ -107,10 +110,19 @@ export function JoinForm({ inviteId, mode, unavailable = false }: {
       const op = readPending();
       setPending(op?.scope === "guest" && matchesPage(op, route, registration) ? op : null);
     }
+    function syncSaved(event: StorageEvent) {
+      if (event.key === null || event.key === registrationKey(inviteId)) {
+        setSaved(savedRegistration(inviteId));
+      }
+    }
     readLink();
     window.addEventListener("hashchange", readLink);
-    return () => window.removeEventListener("hashchange", readLink);
-  }, [route]);
+    window.addEventListener("storage", syncSaved);
+    return () => {
+      window.removeEventListener("hashchange", readLink);
+      window.removeEventListener("storage", syncSaved);
+    };
+  }, [inviteId, route, unavailable]);
 
   useEffect(() => {
     if (!joined || unavailable || terminalStatus) return;
@@ -132,6 +144,9 @@ export function JoinForm({ inviteId, mode, unavailable = false }: {
         const current = response.ok ? await response.json() as GuestTripStatus
           : response.status === 404 ? "invalid" : "error";
         if (currentRequest.signal.aborted || !matchesInvite(inviteId) || !sameRegistration(joined, registrationFromUrl())) return;
+        if (current === "invalid" || (typeof current === "object" && current.state === "left")) {
+          void changeRegistration(inviteId, joined, null).then(() => setSaved(savedRegistration(inviteId)));
+        }
         setStatus(current);
         // A pending leave still needs its own receipt, even if status now says left.
         if (!visiblePending && typeof current === "object" && current.state !== "left") {
@@ -316,6 +331,7 @@ export function JoinForm({ inviteId, mode, unavailable = false }: {
       if (response.ok) {
         if (leaving) {
           setJustJoined(false);
+          if (joined) void changeRegistration(inviteId, joined, null).then(() => setSaved(savedRegistration(inviteId)));
           setStatus({ state: "left" });
         } else {
           if (current.guestPass) {
@@ -422,6 +438,21 @@ export function JoinForm({ inviteId, mode, unavailable = false }: {
     void send(op);
   }
 
+  async function updateSaved(next: Registration | null) {
+    if (!matchesInvite(inviteId)) return;
+    if (next && !sameRegistration(next, registrationFromUrl())) return;
+    const changed = await changeRegistration(inviteId, saved, next);
+    if (!matchesInvite(inviteId)) return;
+    setSaved(savedRegistration(inviteId));
+    if (!changed) {
+      setError("Couldn’t update the saved registration. Check browser storage or changes in another tab.");
+      return;
+    }
+    setError("");
+  }
+
+  if (link === "loading") return null;
+
   if (visiblePending) {
     const leaving = visiblePending.canonicalRoute === route + "/leave";
     return (
@@ -439,6 +470,29 @@ export function JoinForm({ inviteId, mode, unavailable = false }: {
   }
 
   if (unavailable) return error ? <p role="alert">{error}</p> : null;
+
+  if (link === "invalid" || (!joined && saved && !registerAnother && !completedWithoutLink)) {
+    return <section className="card notice">
+      {link === "invalid" ? <>
+        <h2>This private registration link is incomplete or invalid</h2>
+        <p>Open the full private link or ask the organizer to check your registration.</p>
+      </> : <h2>This browser has a saved registration</h2>}
+      {saved && <>
+        <button type="button" className="primary" onClick={() => {
+          const current = savedRegistration(inviteId);
+          if (!matchesInvite(inviteId) || !sameRegistration(saved, current)) {
+            setSaved(current);
+            setError("The saved registration changed. Check the current choice.");
+            return;
+          }
+          window.location.hash = new URL(registrationUrl(saved, inviteId)).hash;
+        }}>View saved registration</button>
+        {link === "ready" && <button type="button" onClick={() => setRegisterAnother(true)}>Register someone else</button>}
+        <button type="button" onClick={() => void updateSaved(null)}>Forget saved registration</button>
+      </>}
+      {error && <p role="alert">{error}</p>}
+    </section>;
+  }
 
   if (joined && typeof status === "object" && status?.state === "left") {
     return <section className="card notice"><h2>You left the trip</h2>{passControls}{passNotice && <p role="status">{passNotice}</p>}</section>;
@@ -467,6 +521,15 @@ export function JoinForm({ inviteId, mode, unavailable = false }: {
       <label>Private registration link
         <input readOnly value={registrationUrl(joined, inviteId)} onFocus={event => event.target.select()} />
       </label>
+      {status && typeof status === "object" && (sameRegistration(saved, joined) ? <>
+        <p>Saved in this browser. Forgetting the link won’t remove you from the trip.</p>
+        <button type="button" onClick={() => void updateSaved(null)}>Forget saved registration</button>
+      </> : <>
+        <p>Only save on a personal device. Anyone using this browser can view this registration or leave the trip.</p>
+        <button type="button" onClick={() => void updateSaved(joined)}>
+          {saved ? "Replace saved registration for this trip" : "Remember registration on this browser"}
+        </button>
+      </>)}
       <button type="button" disabled={busy || !status || typeof status !== "object"} onClick={() => {
         if (window.confirm("Leave this trip and remove yourself from its active roster?")) submit(route + "/leave", joined);
       }}>Leave trip</button>
