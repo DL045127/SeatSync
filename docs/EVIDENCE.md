@@ -4024,3 +4024,53 @@ Focused Chromium testing exercised registration receipts committed through the o
 The student reported that the Vercel build of the new `/join` route failed while prerendering with no hosted `GROUPRIDE_ENVIRONMENT` configured. The requested correction is to keep the build independent of runtime staging configuration while preserving request-time ingress validation. Student review is pending.
 
 `VERCEL=1 VERCEL_ENV=production GROUPRIDE_ENVIRONMENT='' DATABASE_URL='' NEXT_TELEMETRY_DISABLED=1 npm run build` reproduced the same error on `f0789ec`. The same command passed on the working diff after marking `/join` as request-time rendered, and the build listed `/join` as dynamic. All 512 unit tests, ESLint and both production Chromium invite workflows passed, including account-free registration, old receipt recovery and private registration links. Whitespace checks passed. The protected Vercel build and hosted runtime still require separate verification.
+
+## ISSUE-211 hosted runtime check
+
+On 2026-12-30 at 20:00–20:01 UTC, anonymous requests to the supplied Vercel hostname returned Next.js HTML 500 for `/`, `/api/health` and `/api/auth/session`. The sign-in shell and road image returned 200. A repeat health request at 20:01:24 UTC still failed. In checkout `5210f7b` the health handler normally returns JSON 200 or 503. The symptoms suggest failure before the handler. The deployed revision and exception remain unverified.
+
+With synthetic Vercel production markers the local configuration validator rejected an unset deployment profile and then a staging profile without the required hosted settings. These checks do not establish which values are deployed. Inspect the first runtime exception, confirm the active environment and check Neon through migration 019 if the exception points to database startup. No live mail, configuration changes or database commands were used.
+
+## Fresh Neon staging database
+
+The student requested fresh staging and deployment of the generated keys. On 2026-12-30 the authenticated Vercel CLI identified the existing deployment as `5210f7b`. The scoped logs contained 26 instrumentation errors with the deployment environment validation message. The project had no GroupRide variables in the serving target. Vercel Authentication was enabled for all deployments and an anonymous health request redirected with HTTP 302. The five generated settings and staging configuration were stored in the protected target. The existing database URL is integration-managed. A proposed change to it was blocked before execution by automatic approval review.
+
+A fresh standalone Neon PostgreSQL 18 project in AWS us-east-1 uses separate restricted setup and runtime roles. The direct migration applied 19 migrations and validated zone data. The pooled role check passed in 1345 ms and concurrent reruns took 1326 and 1368 ms. Local hosted startup against this new database bound the generated key fingerprints and returned HTTP 200 ready with address mode off. No application email was sent. These checks do not verify hosted startup, a cold wake-up or a portable restore. Student review remains pending.
+
+## Protected staging redeployment
+
+After the student confirmed the prior database was empty and disposable, the existing project's serving target was switched to the new pooled staging connection. The previous database was preserved. The application profile remains staging. Vercel built revision `5210f7b` successfully, reported READY and assigned the original domain. This verifies the ISSUE-217 build correction. Protected GET /api/health returned HTTP 200 with JSON and the address provider off. The CLI created an automation access grant during that check. It was revoked and a follow-up confirmed zero remaining grants, Vercel Authentication for all deployments and an anonymous health redirect (HTTP 302).
+
+The protected homepage and session still need browser verification. No sign-in code was requested. The configured Resend onboarding sender is for restricted testing. Verify sender scope and the remaining ISSUE-211 and ISSUE-212 gates before expanding access. Student review pending.
+
+## Staging workflow review
+
+The student requested a multi-agent review of deployed user journeys on `5210f7b`. Three agents reviewed organizer, guest and matching behavior. Tests used fictional identities and local fixture mail. Human review is pending.
+
+Vercel reported the serving deployment ready with protection on all deployments and zero automation grants. Unauthenticated GETs to all seven page templates (random IDs for both dynamic routes), the profile view, health, session and trips redirected to Vercel with HTTP 302. This confirms the access barrier. It leaves the protected application and second-device guest flow unverified. The hourly POST schedule was active. The five most recent failed executions inspected predated this deployment, with the last at 20:02 UTC and the deployment ready at 20:26 UTC on December 30. No job was triggered. No live sign-in, protection change or hosted test write was performed.
+
+An isolated archive of the serving revision used PostgreSQL 18.7 on loopback port 55433 with the local target guard adjusted for that port. Type checking, lint, two setup tests, 512 unit tests, 80 matching tests, the database smoke test, 366 PostgreSQL integration tests, all 69 production-build Chromium workflows, the authentication HTTP probe and readiness passed. Agent-focused checks overlap these totals.
+
+Three temporary Chromium probes ran with Addresses disabled in the isolated copy. The initial harness checked a commit too early and auto-dismissed Leave. After waiting for the unknown outcome and accepting the confirmation, all three probes completed. They included diagnostic observations of known-bad behavior, so completion does not clear the following findings.
+
+- The current guest registration and matching commit endpoints each succeeded before the browser received a simulated 503. Retrying after reload reused the same key and received a replay receipt. The roster contained one passenger. The saved assignment survived reload, appeared on a 375px guest screen and cleared after departure. Mobile resend cooldown and changing email also worked.
+- ISSUE-218 reproduced with both a truncated token and duplicate leave parameters. Both displayed Join as passenger. No duplicate submission was attempted.
+- ISSUE-219 reproduced with a synthetic persisted pageshow event after deletion. The shared invitation retained the heading with zero invitation reads over 600 ms. Reload showed unavailable. Actual browser cache restoration remains unverified.
+- ISSUE-220 reproduced against PostgreSQL after a simulated second-page 503 and retry. Chromium displayed 27 rows with 26 distinct links. Reload and pagination restored 26 rows.
+- ISSUE-221 reproduced with a simulated 429 and a 60-second retry hint. Chromium enabled Retry preview immediately and omitted the supplied wait message.
+
+## Invitation restoration and trip pagination
+
+The student requested fixes for ISSUE-219 and ISSUE-220 and an explanation of partial guest links. Scope is invitation restoration, organizer list pagination and regressions on the working diff over `5210f7b`. ISSUE-218 behavior stays unchanged. Human review pending.
+
+Working diff over `5210f7b`, GuestInvitation blob `300a32651c89` and OrganizerHome blob `ab2fda509cd8`. Added isolated organizer fixtures and two Chromium regressions. A simulated persisted pageshow after deletion hid stale details through a forced 503 and retry, which showed the expired or missing invitation. Two trips moved across the old page boundary in opposite directions. A failed second page kept the old list, then retry showed 26 unique links in the expected order with the new departure.
+
+Lint, type checking, 512 unit tests and the isolated production build passed. The two focused regressions and a wider run of 41 repository Chromium cases plus one temporary Back navigation probe passed with local fixture mail and PostgreSQL on port 55433. Browser Back showed the deletion, but Chromium reported `persisted=false` even with the cache enabled. A native cache hit remains unverified. The full browser and PostgreSQL integration suites were not rerun for this UI diff. No hosted changes or real email. Human review pending.
+
+## Remembered guest registrations
+
+The student requested ISSUE-218 recovery for guests revisiting an invitation in the same browser, including an option to register another person. Scope is browser-side recovery, damaged-link handling and focused regressions. Keep private links, pending-operation identity, server authorization and separate remembered pickup choices intact. Human review pending.
+
+Working diff over `5210f7b`, JoinForm blob `48ddbee7d126` and registrationStore blob `57fe9089c9ce`. Saving requires a deliberate choice because the credential also permits departure. One saved registration per invitation is available to the same browser profile. A valid private link still selects its own registration. A fully missing private component cannot identify a prior guest without a saved choice.
+
+Type checking, lint, 512 unit tests, the production build and all nine invite and leave Chromium cases passed against an isolated PostgreSQL 18.7 instance on port 55433 and fixture mail. The first blocked-storage assertion matched two alert elements. Targeting the warning text resolved the test ambiguity. The new regression covered opt-in, denied storage, separate invitations, cross-tab choices, damaged and repeated parameters, no automatic guest status or mutation requests before selection, a second passenger, Forget and departure. No deployment, live mail or changes to server authorization. The full Chromium and database suites were not rerun. Human review pending.
