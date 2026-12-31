@@ -211,8 +211,11 @@ describe("rounding, no-route and missing observations", () => {
     // No route from a pickup to the venue excludes that pickup from every driver.
     const noRouteHome = legsFor(roster, (from, to) => (from.id === Q2.id && to.id === V.id ? null : seconds1(from, to)));
     const home = projectAddressMatchInput(roster, noRouteHome).input.edges;
-    expect(home.every((e) => e.passengerId === P1)).toBe(true);
-    expect(home.length).toBeGreaterThan(0);
+    expect(home).toHaveLength(2);
+    expect(home).toEqual(expect.arrayContaining([
+      { driverId: D1, passengerId: P1, cost: minutes(5) },
+      { driverId: D2, passengerId: P1, cost: minutes(1) },
+    ]));
   });
 
   test("a missing required leg is an invariant failure, not a free edge", () => {
@@ -273,8 +276,7 @@ describe("evidence validation proves the stored legs match the CURRENT roster", 
 
   test("matching evidence decodes to the same legs", () => {
     const legs = validateEvidence(JSON.parse(JSON.stringify(good())), roster, POLICY);
-    expect(legs.size).toBe(requiredPairs(roster).length);
-    expect(legs.get(legKey(S1.id, V.id))?.seconds).toBe(minutes(20));
+    expect(new Map([...legs.values()].map(leg => [`${leg.from}>${leg.to}`, leg.seconds]))).toEqual(times1);
   });
 
   type Mutate = (e: ReturnType<typeof good>) => unknown;

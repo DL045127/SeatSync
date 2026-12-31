@@ -102,7 +102,10 @@ describe("M-04 edge presence semantics", () => {
 
 describe("M-05 tie handling and stable output", () => {
   it("repeated and permuted input yields identical output", () => {
-    const input = randomCase(7, { compatibility: 0.9 });
+    const input = fromMatrix({
+      capacities: [1, 1],
+      driverRowsPassengerColumns: [[2, 2, 3], [2, 2, 3]],
+    });
     const permuted: MatchInput = {
       drivers: [...input.drivers].reverse(),
       passengers: [...input.passengers].reverse(),
@@ -111,6 +114,8 @@ describe("M-05 tie handling and stable output", () => {
     const a = minCostFlowMatch(input);
     const b = minCostFlowMatch(input);
     const c = minCostFlowMatch(permuted);
+    expect(a).toMatchObject(oracleObjective(input));
+    assertFeasible(input, a);
     expect(a).toEqual(b); // deterministic
     expect(c.matchedCount).toBe(a.matchedCount);
     expect(c.totalCost).toBe(a.totalCost);

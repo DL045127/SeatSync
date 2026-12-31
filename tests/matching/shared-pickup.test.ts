@@ -99,7 +99,9 @@ test("distinct stops use flow, and canonical ordering stabilizes tied shared sol
     stops: [...input.stops].reverse().map(stop => ({ ...stop, passengerIds: [...stop.passengerIds].reverse() })),
     edges: [...input.edges].reverse() });
   expect(first).toEqual(reordered);
-  expect(first.plan.charges.every(charge => charge.cost === 0)).toBe(true);
+  expect(first.plan).toMatchObject({ matchedCount: 4, totalCost: 0 });
+  expect(first.plan.assignments).toHaveLength(4);
+  validateCharges(input, first.plan);
 });
 
 test("admission is bounded and deadline cancellation allows a fresh worker to finish queued work", async () => {

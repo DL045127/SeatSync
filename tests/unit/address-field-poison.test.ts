@@ -36,14 +36,16 @@ const summary = () =>
   JSON.parse(JSON.stringify(buildSummary("fixture", POLICY, requiredPairs(roster).map((p) => legs.get(legKey(p.from.id, p.to.id))!), { fetched: 3, reused: 0 }))) as unknown;
 
 const BAD_TIME = ["2026-19-42T35:73:65.000Z", "2026-02-30T00:00:00.000Z", "2026-11-24T24:00:00.000Z", "not a time", 5, {}];
-const BAD_UUID = ["", "not-a-uuid", uuid(1).toUpperCase(), 5, null, {}];
+const BAD_UUID = ["", "not-a-uuid", "ABCDEF01-0000-4000-8000-000000000001", 5, null, {}];
+// The current schema uses coordinate endpoints. An old location UUID is invalid here.
+const BAD_ENDPOINT = ["", "not-a-coordinate", uuid(101), 5, null, {}];
 // Values of the wrong type or out of range for each field NAME. Every leaf field must appear here.
 const POISON: Record<string, unknown[]> = {
   schema: ["address-evidence-1", "", 5, null],
   policy: ["", 5, null, "x".repeat(201)],
   id: BAD_UUID,
-  from: BAD_UUID,
-  to: BAD_UUID,
+  from: BAD_ENDPOINT,
+  to: BAD_ENDPOINT,
   providerRef: ["", 5, null, "x".repeat(121)],
   lon: [181, -181, "1", null, 1e999],
   lat: [91, -91, "1", null, 1e999],
@@ -122,7 +124,9 @@ describe("every stored field is guarded", () => {
             test(`${where} <- poison #${i} (${JSON.stringify(poison)?.slice(0, 30)})`, () => {
               for (const [vname, run] of validators) {
                 const doc = setAt(make(), path, (parent, key) => { parent[key] = poison; });
-                expect(() => run(doc), vname).toThrow();
+                // A later roster mismatch would hide a permissive ID parser.
+                const error = name(path) === "id" ? /evidence is malformed/ : undefined;
+                expect(() => run(doc), vname).toThrow(error);
               }
             });
           });

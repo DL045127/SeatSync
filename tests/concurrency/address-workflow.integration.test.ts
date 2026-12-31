@@ -168,7 +168,7 @@ test("participant toggles rematch shared pickups offline and saved exclusions su
   expect((await commitPreview(pool, tripId, key(), { previewId: moved.previewId })).httpStatus).toBe(200);
   const saved = (await getTripSnapshot(pool, tripId))!;
   expect(saved.planExclusions).toEqual(two.exclusions);
-  expect(saved.requests.every(p => p.active)).toBe(true);
+  expect(saved.requests.filter(p => p.active).map(p => p.id).sort()).toEqual(riders);
   await expect(publishPlanParticipantChange(pool, tripId, { ...request, previewId: moved.previewId }))
     .rejects.toMatchObject({ code: "STALE_VERSION", currentVersion: saved.version });
   const { body: reopened } = await publishSavedPlanPreview(pool, tripId, { baseVersion: saved.version });

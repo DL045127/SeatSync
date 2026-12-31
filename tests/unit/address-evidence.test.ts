@@ -27,6 +27,15 @@ const S2 = at(3);
 const Q1 = at(4);
 const Q2 = at(5);
 
+// Independent of the pair builders used to populate the stored fixture.
+const required = [
+  legKey(S1.id, V.id), legKey(S1.id, Q1.id), legKey(S1.id, Q2.id),
+  legKey(Q1.id, V.id), legKey(Q2.id, V.id),
+];
+const allRetained = [
+  ...required, legKey(S2.id, V.id), legKey(S2.id, Q1.id), legKey(S2.id, Q2.id),
+].sort();
+
 /** X1 offers a seat; X2 offers none (dormant); two active passengers. */
 function roster(overrides: Partial<AddressRoster> = {}): AddressRoster {
   return {
@@ -67,15 +76,15 @@ describe("validateEvidence (commit time: the evidence must match the CURRENT ros
 
   test("accepts the retained legs, including a dormant driver's, and returns them all", () => {
     const legs = validateEvidence(stored(r), r, POLICY);
-    expect(legs.size).toBe(retentionPairs(r).length);
-    expect(requiredPairs(r).every((p) => legs.has(legKey(p.from.id, p.to.id)))).toBe(true);
-    // The dormant driver's legs ARE stored (they are retained) but were never required.
-    expect(legs.has(legKey(S2.id, Q1.id))).toBe(true);
+    expect([...legs.keys()].sort()).toEqual(allRetained);
+    expect(requiredPairs(r).map(p => legKey(p.from.id, p.to.id)).sort()).toEqual([...required].sort());
   });
 
   test("a retained (dormant) leg may be absent: only REQUIRED legs are mandatory", () => {
     const e = mutate(r, (x) => { x.legs = x.legs.filter((l) => !(l.from === coordinateKey(S2) && l.to === coordinateKey(Q1))); });
-    expect(validateEvidence(e, r, POLICY).size).toBe(retentionPairs(r).length - 1);
+    expect([...validateEvidence(e, r, POLICY).keys()].sort()).toEqual(
+      allRetained.filter(key => key !== legKey(S2.id, Q1.id)),
+    );
   });
 
   test.each<[string, (e: Evidence) => void]>([
@@ -125,8 +134,7 @@ describe("validateCandidate (reuse: an EARLIER preview offered to a later roster
       ],
     });
     const { legs } = validateCandidate(earlier, later, POLICY);
-    expect(legs.size).toBe(retentionPairs(r).length); // every stored leg of the earlier preview
-    expect(legs.has(legKey(S1.id, Q1.id))).toBe(true);
+    expect([...legs.keys()].sort()).toEqual(allRetained);
   });
 
   test.each<[string, (e: Evidence) => void]>([

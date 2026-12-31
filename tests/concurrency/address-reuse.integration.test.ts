@@ -429,7 +429,9 @@ describe("L-09: retention, restoration and pruning", () => {
     await addSyntheticDriver(pool, tripId, "D19", D[19], 1, 120);
     await publishPreview(pool, tripId);
     expect(routing.stats.cells).toBe(50 + 1); // the 20th driver: 50 driver->pickup + 1 driver->venue
-    expect(routing.stats.requested.every((r) => r.startsWith(`${D[19].ref}>`))).toBe(true);
+    expect([...routing.stats.requested].sort()).toEqual(
+      [...P, V].map(target => `${D[19].ref}>${target.ref}`).sort(),
+    );
 
     routing.reset();
     await setSeats(tripId, driverIds[2], 0); // a capacity cut
@@ -457,7 +459,10 @@ describe("L-09: retention, restoration and pruning", () => {
     await addSyntheticPassenger(pool, tripId, "P49", P[49]);
     await publishPreview(pool, tripId);
     expect(routing.stats.cells).toBe(20 + 1); // 20 driver->pickup + 1 pickup->venue
-    expect(routing.stats.requested.every((r) => r.includes(P[49].ref))).toBe(true);
+    expect([...routing.stats.requested].sort()).toEqual([
+      ...D.map(driver => `${driver.ref}>${P[49].ref}`),
+      `${P[49].ref}>${V.ref}`,
+    ].sort());
   }, 60_000);
 });
 

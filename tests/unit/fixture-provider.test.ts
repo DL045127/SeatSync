@@ -13,6 +13,7 @@ describe("catalog data", () => {
   const routable = places.filter((p) => p.precision === "building" || p.precision === "entrance");
 
   test("every selectable place routes to every selectable place at another site", () => {
+    expect.hasAssertions();
     for (const a of routable) {
       for (const b of routable) {
         if (a.id === b.id || sameSite(a.id, b.id)) continue;
@@ -50,6 +51,7 @@ describe("catalog data", () => {
   });
 
   test("invented, conspicuously fictional labels", () => {
+    expect.hasAssertions();
     for (const place of places) expect(place.label.startsWith("GROUPRIDE FIXTURE — ")).toBe(true);
   });
 });
@@ -89,12 +91,13 @@ describe("search", () => {
   });
 
   test("a venue bias ranks nearby places first and the order is deterministic", () => {
-    const venue = fixturePlace("fx-event-hall")!;
-    const near = fixtureSearch({ query: "pickup", bias: { lon: venue.lon, lat: venue.lat }, limit: 5 });
-    const again = fixtureSearch({ query: "pickup", bias: { lon: venue.lon, lat: venue.lat }, limit: 5 });
-    expect(near).toEqual(again);
-    const distance = (c: { lat: number; lon: number }) => Math.hypot(c.lat - venue.lat, c.lon - venue.lon);
-    for (let i = 1; i < near.length; i += 1) expect(distance(near[i])).toBeGreaterThanOrEqual(distance(near[i - 1]));
+    const venue = fixturePlace("fx-charlie")!;
+    const input = { query: "pickup", bias: { lon: venue.lon, lat: venue.lat }, limit: 5 };
+    const near = fixtureSearch(input);
+    expect(near.map(place => place.providerRef)).toEqual([
+      "fx-charlie", "fx-alpha", "fx-alpha-annex", "fx-foxtrot", "fx-bravo",
+    ]);
+    expect(fixtureSearch(input)).toEqual(near);
   });
 
   test("candidates carry explicit coordinates, country and attribution", () => {

@@ -362,11 +362,11 @@ test("preview and saved plans group passenger rows by driver", async ({ page }) 
     await expect(plan.getByRole("article", { name: "Sam" })).toContainText("No passengers assigned.");
   }
   const rows = await saved.getByRole("listitem").allTextContents();
-  const names = rows.map(row => row.split("cost")[0].trim());
-  expect(new Set(names).size).toBe(3);
-  const unassigned = passengerNames.find(name => !names.includes(name));
-  expect(unassigned).toBeDefined();
-  await expect(page.getByTestId("saved-unassigned")).toHaveText(`Unassigned: ${unassigned}`);
+  const names = await saved.locator(".plan-passenger-name").allTextContents();
+  expect(names).toHaveLength(3);
+  const missing = passengerNames.filter(name => !names.includes(name));
+  expect(missing).toHaveLength(1);
+  await expect(page.getByTestId("saved-unassigned")).toHaveText(`Unassigned: ${missing[0]}`);
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload();
@@ -680,15 +680,13 @@ test("WF-2: editing available seats clears the plan and rematch saves a valid re
 
   // ISSUE-024 evidence: assert the ACTUAL unmatched rider by name. Exactly one
   // of Ira/Jo is assigned and the other is unassigned; derive from the view.
-  const assignedText = (await page.getByTestId("saved-assignments").textContent()) ?? "";
-  const unassignedText = (await page.getByTestId("saved-unassigned").textContent()) ?? "";
-  const riders = ["Ira", "Jo"];
-  const assignedRider = riders.find((r) => assignedText.includes(r));
-  const unassignedRider = riders.find((r) => r !== assignedRider);
-  expect(assignedRider).toBeDefined();
-  expect(unassignedRider).toBeDefined();
-  expect(unassignedText).toContain(unassignedRider as string);
-  expect(unassignedText).not.toContain(assignedRider as string);
+  const assigned = page.getByTestId("saved-assignments").locator(".plan-passenger-name");
+  await expect(assigned).toHaveCount(1);
+  const name = await assigned.textContent();
+  expect(["Ira", "Jo"]).toContain(name);
+  await expect(page.getByTestId("saved-unassigned")).toHaveText(
+    name === "Ira" ? "Unassigned: Jo" : "Unassigned: Ira",
+  );
 });
 
 test("WF-3: two organizer clients, stale commit gives a review/refresh flow without silent overwrite", async ({ browser, organizerState }) => {
@@ -926,10 +924,19 @@ for (const committed of [false, true]) {
     } finally { await other.close(); }
     await page.bringToFront();
 
-    const requests: {key:string;body:unknown;recovery:string|undefined}[] = [];
+    const requests: { scope: string; recovery: string; sameKey: boolean; body: unknown }[] = [];
     page.on("request", request => {
-      if (request.url().endsWith(route)) requests.push({key:request.headers()["idempotency-key"],body:request.postDataJSON(),recovery:request.headers()["x-groupride-recovery"]});
+      if (!request.url().endsWith(route)) return;
+      const headers = request.headers();
+      requests.push({
+        scope: headers["x-groupride-scope"] ?? (headers["x-groupride-organizer"] ? "organizer" : "missing"),
+        recovery: headers["x-groupride-recovery"],
+        sameKey: headers["idempotency-key"] === key,
+        body: request.postDataJSON(),
+      });
     });
+    // The original tab still sees a legacy trip. Its rejected probe must fall back to the owner.
+    const probes = ["legacy", "organizer"].map(scope => ({ scope, recovery: "probe", sameKey: true, body }));
     const reply = page.waitForResponse(response=>response.url().endsWith(route) && response.status()===(committed?201:409));
     await page.getByRole("button",{name:"Retry",exact:true}).click();
     const result = await reply;
@@ -937,7 +944,7 @@ for (const committed of [false, true]) {
       expect((await result.json()).error.code).toBe("NO_RECEIPT");
       await expect(page.getByRole("button",{name:"Apply earlier change"})).toBeVisible();
       expect(await page.evaluate(key=>sessionStorage.getItem(key),slot)).toBe(saved);
-      expect(requests.every(request=>request.recovery==="probe")).toBe(true);
+      expect(requests).toEqual(probes);
       const before = await (await page.request.get(`/api/trips/${id}`,{headers:await organizerHeaders(page)})).json();
       expect(before.drivers).toHaveLength(0);
       page.once("dialog",dialog=>void dialog.accept());
@@ -948,9 +955,9 @@ for (const committed of [false, true]) {
     await expect(page.getByRole("button",{name:"Retry",exact:true})).toHaveCount(0);
     await expect(page.getByText(/Earlier driver \(east\)/)).toBeVisible();
     expect(await page.evaluate(key=>sessionStorage.getItem(key),slot)).toBeNull();
-    expect(requests.length).toBeGreaterThan(0);
-    expect(requests.every(request=>request.key===key && JSON.stringify(request.body)===JSON.stringify(body))).toBe(true);
-    expect(requests.at(-1)?.recovery).toBe(committed?"probe":"adopt");
+    expect(requests).toEqual(committed ? probes : [
+      ...probes, { scope: "organizer", recovery: "adopt", sameKey: true, body },
+    ]);
     const final = await (await page.request.get(`/api/trips/${id}`,{headers:await organizerHeaders(page)})).json();
     expect(final.drivers).toHaveLength(1);
   });

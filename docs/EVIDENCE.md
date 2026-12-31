@@ -4110,3 +4110,22 @@ The student requested root-cause analysis and a fix for the failed browser job i
 The working diff over `9f79468` (probe blob `a6415d02c938`) seeds the original bytes and intercepts writes together in one pre-navigation Playwright init script. It checks that the v2 write was attempted, the warning appeared, the original bytes survived, the recovery button was absent and no creation POST occurred. No application, timeout or retry policy changed. The production authentication HTTP probe and readiness passed on an isolated PostgreSQL 18.7 Compose project. Ten additional Chromium navigations held the session response until after page load, confirmed a legacy slot before releasing the response and passed all corrected assertions. Type checking, lint and 512 unit tests passed. The temporary timing harness initially referenced the wrong normalization module and interfered with the browser suite rebuild. Its import was corrected and the harness excluded from the build.
 
 The clean browser rebuild and all 72 Chromium cases passed. No live provider calls or hosted data changes were needed. The full PostgreSQL integration suite was not rerun for this test-only change. A GitHub run containing the fix is still pending. The separate TypeScript 7 lint failure on PR 3 is tracked in ISSUE-226.
+
+## Test assertion review
+
+The student requested removal or correction of tautological tests, with counts and verification. Review the automated suites and probes, preserve independent oracles and distinguish this work from ISSUE-225. Human review pending.
+
+ISSUE-227 covers the test diff over `9f79468`. A TypeScript syntax scan of tracked tests and scripts flagged potential self-comparisons, constants and missing assertions for manual review. Before-and-after reads, event counters and reproducibility checks can detect real differences. No whole test was removed. The review strengthened 51 executed cases in nine files, counted once per runner case even when several assertions changed. ISSUE-225 is separate.
+
+| Suite | Amended | Defect the check can detect |
+|---|---:|---|
+| Unit | 42 | Five ID fields with six invalid values each must fail schema validation before roster comparison. Four endpoint cases exercise malformed coordinates and legacy location IDs. Eight other cases cover required and retained legs, decoded durations, no-route edges, empty catalog loops and biased search order. |
+| Matching | 2 | A repeatable but infeasible or suboptimal tie result, or missing zero-cost pickup charges. |
+| PostgreSQL | 3 | Dropped active riders or missing, duplicated or reversed routing requests. |
+| Chromium | 4 | A missing or invented passenger, an incorrect unassigned name, a misplaced recovery probe or an extra adoption. |
+
+In disposable copies, four faults escaped the previous assertions and failed the amended ones. Omitting a dormant driver's venue leg failed two cases, returning no pickup results failed one, accepting uppercase UUIDs failed five and clearing the solver's charge list failed one. These nine negative controls sample the changes. They do not establish mutation coverage for the whole repository.
+
+Type checking, lint, 512 unit tests, 80 matching tests and 45 PostgreSQL tests in the address reuse and workflow files passed. The initial Chromium workflow run passed 31 cases and rejected both ISSUE-202 scenarios because the new expectation assumed one probe. The original tab retains a legacy snapshot after a separate tab claims the trip. The corrected expectation checks the legacy probe followed by the organizer probe with the original key and body. Only a missing receipt permits an explicit adoption.
+
+All 72 Chromium cases passed after correction, including both ISSUE-202 paths. The test patch fingerprint from `git diff tests | git hash-object --stdin` was `8d0e5daab989`. The full PostgreSQL suite and a new GitHub run remain pending. Human review is pending.
