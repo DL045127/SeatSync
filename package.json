@@ -42,14 +42,14 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@playwright/test": "1.65.1",
-    "@types/node": "26.6.11",
+    "@playwright/test": "1.66.1",
+    "@types/node": "26.6.12",
     "@types/pg": "8.15.5",
     "@types/react": "19.2.2",
     "@types/react-dom": "19.2.2",
     "eslint": "9.39.1",
-    "eslint-config-next": "16.4.6",
-    "tsx": "4.23.15",
+    "eslint-config-next": "16.5.3",
+    "tsx": "4.23.16",
     "typescript": "5.9.3",
     "vitest": "4.1.12"
   }
