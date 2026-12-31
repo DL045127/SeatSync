@@ -33,7 +33,7 @@
     "eval:shared-pickup": "node scripts/eval-shared-pickup.ts"
   },
   "dependencies": {
-    "highs": "1.16.0",
+    "highs": "1.16.1",
     "next": "16.4.6",
     "nodemailer": "11.1.0",
     "pg": "8.23.0",
