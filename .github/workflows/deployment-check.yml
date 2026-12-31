@@ -1,0 +1,67 @@
+name: Vercel deployment
+on:
+  status:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  smoke:
+    name: Protected staging
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.context == 'Vercel' && github.event.sender.login == 'vercel[bot]' &&
+        github.event.sha == github.sha && github.event.state != 'pending'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Require successful Vercel deployment
+        if: github.event_name == 'status' && github.event.state != 'success'
+        run: |
+          echo "::error::Vercel did not deploy the current main commit."
+          exit 1
+      - name: Verify staging protection and optional authenticated readiness
+        env:
+          STAGING_PROBE_SECRET: ${{ secrets.STAGING_PROBE_SECRET }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync } from 'node:fs';
+          import { setTimeout as delay } from 'node:timers/promises';
+          const origin = 'https://seat-sync-sigma.vercel.app';
+          const secret = process.env.STAGING_PROBE_SECRET;
+          const summary = text => appendFileSync(process.env.GITHUB_STEP_SUMMARY, text + '\n');
+          async function check(path, authenticated) {
+            for (let n = 0; n < 3; n++) {
+              try {
+                const response = await fetch(origin + path, {
+                  redirect: 'manual',
+                  signal: AbortSignal.timeout(15000),
+                  headers: authenticated ? { 'x-vercel-protection-bypass': secret } : {},
+                });
+                if (!authenticated) {
+                  const location = new URL(response.headers.get('location') ?? '/', origin);
+                  if (response.status === 302 && location.origin === 'https://vercel.com') return;
+                } else if (response.status === 200 &&
+                    response.headers.get('x-groupride-address-provider') === 'geoapify' &&
+                    (await response.json()).status === 'ready') {
+                  return;
+                }
+              } catch {
+                // No response bodies, redirect URLs or request headers in the log.
+              }
+              if (n < 2) await delay(3000);
+            }
+            throw new Error(authenticated ? 'Staging readiness failed' : 'Expected Vercel protection for ' + path);
+          }
+          await Promise.all(['/', '/api/health'].map(path => check(path, false)));
+          summary('Vercel Authentication protected the homepage and health route.');
+          if (secret) {
+            await check('/api/health', true);
+            summary('Application and database ready. Geoapify mode selected.');
+          } else {
+            const message = 'Protection only. Application readiness skipped because STAGING_PROBE_SECRET is unset.';
+            console.log('::warning::' + message);
+            summary(message);
+          }
+          NODE

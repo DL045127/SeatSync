@@ -123,6 +123,24 @@ Open [sign-in](http://127.0.0.1:3000/sign-in) and use your own authorized inbox.
 5. From the trip dashboard, open the profile dropdown and choose **View profile**. Use the upper-left arrow to return to the dashboard. Reopen the profile and press browser Back to confirm it returns to the same trip. Use the arrow again to return to **My Trips**, then choose **Sign out** from the profile dropdown. Press Back and confirm that a previous signed-in organizer page returns you to sign-in. Sign back in and confirm your active trip returns. Try a narrow phone viewport. Record confusing steps without including email codes, personal addresses or private links.
 6. On a disposable trip, choose **Delete** in **My Trips**. Cancel first and check the trip stays listed. Confirm deletion and check that the trip disappears and the invite no longer works. Deletion is irreversible. If confirmation is interrupted, use **Retry deletion** in the same tab.
 
+### Continuous integration and deployment
+
+[GroupRide CI](.github/workflows/ci.yml) runs on pull requests into `main`, merge queues, pushes to `main` and manual dispatch. Three GitHub-hosted runners install the locked dependencies using the version in `.node-version`. The **GroupRide checks** job requires all three suites to pass.
+
+| Suite | Checks |
+|---|---|
+| Code | Setup guards, ESLint, TypeScript, units and matching |
+| PostgreSQL | Fresh Compose database, migrations, database smoke test and full concurrency suite |
+| Browser | Independent Compose database, production build, authentication, readiness and Chromium workflows |
+
+CI uses `.env.example`, local test mail and offline provider doubles. Never add Neon, Resend, Geoapify or application keys to the test jobs. Browser failure output is limited to test locations because traces and assertion dumps can contain guest links. Reproduce failures with the [local commands](#automated-tests).
+
+**Merge policy.** After the first successful pull request run, require a pull request and the **GroupRide checks** status from GitHub Actions in a branch rule for `main`. Require the branch to be current before merging. A direct push can trigger Vercel before the push checks finish. Check the repository settings separately because the workflow cannot enforce branch protection.
+
+**Deployment.** Vercel's existing Git integration deploys `main` to protected staging. Keep hosted migrations manual using the [hosted database procedure](#hosted-postgresql-setup). The [deployment check](.github/workflows/deployment-check.yml) listens for the Vercel bot's final commit status on the current `main` revision. It can also be run from Actions on `main`. It fails on a failed deployment or missing Vercel Authentication at the fixed staging hostname. Without `STAGING_PROBE_SECRET` the summary explicitly reports protection only. If an operator authorizes a Vercel automation bypass, store it as that Actions secret for the staging probe. The probe then requires the health route to report ready and Geoapify mode. It sends the header only to the fixed HTTPS health URL and never follows redirects. Do not use the cron, database or Geoapify credentials for this purpose. This check reports failures after deployment. Rollback and public release remain manual.
+
+[Weekly maintenance](.github/workflows/scheduled-tests.yml) runs Mondays at 09:23 UTC and on demand. It checks npm advisories at high severity or above and runs the matching evaluation independently. [Dependabot](.github/dependabot.yml) proposes weekly npm and Actions updates for review.
+
 ### Automated tests
 
 Stop all GroupRide servers first, including the manual Resend session. These commands use the disposable **test** database and can replace its contents. Run one at a time and stop on failure. The production browser suite uses port 3100, readiness uses 3102 and the auth probe uses 3103. Install Chromium once per Playwright installation.

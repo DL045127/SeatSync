@@ -1,0 +1,92 @@
+name: GroupRide CI
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Verify ${{ matrix.suite }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [code, postgres, browser]
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+      COMPOSE_PROJECT_NAME: groupride-ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci --no-audit
+      - name: Use local settings and fictional credentials
+        run: cp .env.example .env
+      - name: Static checks and solver tests
+        if: matrix.suite == 'code'
+        run: |
+          npm run test:setup
+          npm run lint
+          npm run typecheck
+          npm run test:unit
+          npm run test:matching
+      - name: Start isolated PostgreSQL and apply migrations
+        if: matrix.suite != 'code'
+        run: |
+          docker compose up -d --wait --wait-timeout 120 db
+          npm run db:migrate -- test
+      - name: Database and concurrency
+        if: matrix.suite == 'postgres'
+        run: |
+          npm run test:database
+          npm run test:concurrency
+      - name: Production build and Chromium installation
+        if: matrix.suite == 'browser'
+        run: |
+          npx playwright install --with-deps chromium
+          npm run build
+      # These suites reset the same disposable database. Never overlap them.
+      - name: Authentication and readiness
+        if: matrix.suite == 'browser'
+        run: |
+          npm run test:auth-http
+          npm run test:readiness
+      - name: Browser journeys
+        if: matrix.suite == 'browser'
+        run: |
+          # Failure dumps may include private links. Publish only test source locations.
+          log="$RUNNER_TEMP/playwright.log"
+          if ! npm run test:e2e -- --trace off > "$log" 2>&1; then
+            grep -v "✓" "$log" | grep -Eo 'tests/e2e/[a-zA-Z0-9_.-]+\.spec\.ts:[0-9]+:[0-9]+' | sort -u || true
+            echo "::error::Browser suite failed. Reproduce locally with npm run test:e2e."
+            exit 1
+          fi
+          tail -n 1 "$log"
+      - name: Remove the runner's disposable database
+        if: always() && matrix.suite != 'code'
+        run: docker compose down --volumes
+
+  required:
+    name: GroupRide checks
+    if: always()
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require every suite to pass
+        run: test "${{ needs.verify.result }}" = success
