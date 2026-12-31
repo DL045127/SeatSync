@@ -3,6 +3,7 @@ import * as trips from "../../src/trips/service.ts";
 // search tokens and durable writes that the browser uses.
 import { setTimeout as delay } from "node:timers/promises";
 import * as transport from "../../src/geoapify/transport.ts";
+import { GeoapifyRateLimit, processLimit } from "../../src/geoapify/quota.ts";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -698,6 +699,10 @@ test("D pilot rehearsal: signed US search, venue bias, matrix, disconnected rema
   vi.stubEnv("GROUPRIDE_ADDRESS_PROVIDER", "geoapify");
   vi.stubEnv("GROUPRIDE_SELECTION_SECRET", Buffer.alloc(32, 7).toString("base64url"));
   vi.stubEnv("GEOAPIFY_API_KEY", "fictional");
+  // Search and routing must share the 429 cooldown, but only within this rehearsal.
+  const limit = new GeoapifyRateLimit();
+  const acquire = vi.spyOn(processLimit, "acquire").mockImplementation(limit.acquire.bind(limit));
+  const quota = vi.spyOn(processLimit, "quotaResponse").mockImplementation(limit.quotaResponse.bind(limit));
   const redirect = vi.spyOn(transport, "requestProviderJson").mockImplementation((url, signal, body) => {
     expect(url.origin).toBe("https://api.geoapify.com");
     return request(new URL(`http://127.0.0.1:${port}${url.pathname}${url.search}`), signal, body);
@@ -762,6 +767,8 @@ test("D pilot rehearsal: signed US search, venue bias, matrix, disconnected rema
     expect(queries).toHaveLength(4);
     expect(matrices).toBe(2);
   } finally {
+    acquire.mockRestore();
+    quota.mockRestore();
     redirect.mockRestore();
     vi.unstubAllEnvs();
     server.closeAllConnections();
