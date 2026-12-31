@@ -816,20 +816,30 @@ async function main() {
       console.log("Fresh creation leaves the slot empty; legacy probe clears a proven receipt and retains an unresolved one.");
       const blocked = await context.newPage();
       try {
-        await blocked.goto(origin + "/create");
         const raw = JSON.stringify({ key: oldKey, method: "POST", canonicalRoute: "/api/trips", normalizedBody: oldBody, tripId: null });
-        await blocked.evaluate(({key,raw}) => sessionStorage.setItem(key, raw), {key:pendingKey,raw});
-        await blocked.addInitScript(key => {
+        let creationRequests = 0;
+        blocked.on("request", request => {
+          if (request.method() === "POST" && request.url() === origin + "/api/trips") creationRequests++;
+        });
+        // Session verification can mount CreateTrip after the load event. Seed
+        // and intercept in one script before any application code can migrate.
+        await blocked.addInitScript(({ key, raw }) => {
+          sessionStorage.setItem(key, raw);
           const set = Storage.prototype.setItem;
           Storage.prototype.setItem = function(name, value) {
-            if (this === sessionStorage && name === key) throw new DOMException("Test quota", "QuotaExceededError");
+            if (this === sessionStorage && name === key) {
+              if (JSON.parse(value).version === 2) set.call(this, "test.migrationAttempted", "yes");
+              throw new DOMException("Test quota", "QuotaExceededError");
+            }
             set.call(this, name, value);
           };
-        }, pendingKey);
-        await blocked.reload();
+        }, { key: pendingKey, raw });
+        await blocked.goto(origin + "/create");
         await blocked.getByRole("alert").filter({hasText:"Creation is blocked"}).waitFor();
+        assert.equal(await blocked.evaluate(() => sessionStorage.getItem("test.migrationAttempted")), "yes");
         assert.equal(await blocked.evaluate(key => sessionStorage.getItem(key),pendingKey),raw);
         assert.equal(await blocked.getByRole("button",{name:"Check earlier creation"}).count(),0);
+        assert.equal(creationRequests, 0);
       } finally { await blocked.close(); }
       console.log("A failed v1-to-v2 storage write retained the original request bytes and blocked dispatch.");
       const guestPage=await context.newPage();
